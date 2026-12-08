@@ -1,0 +1,29 @@
+姓名: 构建安装包
+在……之上:
+推:
+分支机构: [主要的]
+workflow_dispatch:
+招聘:
+建立:
+连续的: Ubuntu-最新
+步骤:
+      - uses: 操作/结帐@v4
+      - uses: 操作/设置-Java@v4
+和……一起:
+分布: temurin
+java版: '17'
+      - uses: android-actions/setup-android@v3
+      - 姓名: 安装Android SDK35
+跑: |
+yes|sdkmanager-licenses>/dev/null||true
+sdkmanager"平台；android-35""构建工具；35.0.0"
+      - uses: gradle/操作/设置-gradle@v4
+和……一起:
+gradle-version: '8.9'
+      - 姓名: 构建调试安装包
+跑: gradle组件调试--stacktrace
+      - uses: 操作/上载工件@v4
+和……一起:
+姓名: 英文Overlay Assistant-debug-apk
+路径: app/build/outputs/apk/debug/*.apk
+if-no-file-found: 错误
