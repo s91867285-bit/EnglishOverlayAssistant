@@ -32,7 +32,6 @@ import androidx.core.content.ContextCompat
 import com.example.englishoverlay.ai.AIService
 import com.example.englishoverlay.common.AiStatus
 import com.example.englishoverlay.common.AppState
-import com.example.englishoverlay.common.TextCleaner
 import com.example.englishoverlay.overlay.OverlayService
 import com.example.englishoverlay.translation.TranslationService
 import kotlinx.coroutines.CancellationException
@@ -301,8 +300,20 @@ class ScreenCaptureService : Service() {
 
             serviceScope.launch {
                 try {
-                    val raw = ocrEngine?.recognize(scaled) ?: ""
-                    handleOcrResult(raw)
+                    val startedAt = SystemClock.elapsedRealtime()
+                    val blocks = ocrEngine?.recognizeBlocks(scaled) ?: emptyList()
+                    val result = OcrPipeline.process(
+                        blocks, scaled.width, scaled.height, AppState.ballNorm
+                    )
+                    result.elapsedMs = SystemClock.elapsedRealtime() - startedAt
+                    AppState.ocrDebugResult.value = result
+                    if (AppState.ocrDebugEnabled.value) {
+                        // 调试开启时保留最近一帧（仅本地内存，不上传）。
+                        val copy = scaled.copy(Bitmap.Config.ARGB_8888, false)
+                        AppState.ocrDebugBitmap?.recycle()
+                        AppState.ocrDebugBitmap = copy
+                    }
+                    handleOcrResult(result)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -342,10 +353,13 @@ class ScreenCaptureService : Service() {
         return Bitmap.createScaledBitmap(bitmap, MAX_OCR_WIDTH, targetHeight, true)
     }
 
-    /** OCR 结果写 AppState，并异步触发 AI 纠错/翻译（不阻塞帧循环）。 */
-    private fun handleOcrResult(raw: String) {
-        AppState.rawOcrText.value = raw
-        val segments = TextCleaner.clean(raw)
+    /**
+     * 流水线结果写 AppState，并异步触发 AI 纠错/翻译（不阻塞帧循环）。
+     * 原始 OCR 与候选分开保存；AI 只接收已筛选候选 segments。
+     */
+    private fun handleOcrResult(result: OcrPipelineResult) {
+        AppState.rawOcrText.value = result.rawText
+        val segments = result.segments
 
         if (segments.isEmpty()) {
             emptyStreak++
@@ -386,6 +400,7 @@ class ScreenCaptureService : Service() {
                 if (AppState.segments.value != segments) return@launch
                 AppState.correctedText.value = result.corrected
                 AppState.translationText.value = result.translation
+                AppState.ocrDebugResult.value?.afterAiText = result.corrected
                 AppState.aiStatus.value = when {
                     !aiEnabled -> AiStatus.DISABLED
                     result.translation.isNotBlank() || result.corrected.isNotBlank() -> AiStatus.DONE

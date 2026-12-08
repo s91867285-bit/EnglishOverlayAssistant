@@ -12,6 +12,7 @@
   <activity android:name=".settings.AiSettingsActivity" android:exported="false"/>
   <activity android:name=".memory.MemoryLibraryActivity" android:exported="false"/>
   <activity android:name=".review.ReviewActivity" android:exported="false"/>
+  <activity android:name=".ocr.OcrDebugActivity" android:exported="false"/>
   <service android:name=".overlay.OverlayService" android:exported="false"/>
   <service android:name=".ocr.ScreenCaptureService" android:exported="false" android:foregroundServiceType="mediaProjection"/>
  </application>

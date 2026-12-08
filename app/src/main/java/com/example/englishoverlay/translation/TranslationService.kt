@@ -9,10 +9,8 @@ object TranslationService {
    val result=AIService.chat(AIPrompts.correctionTranslation(segments)).getOrNull()
    val json=result?.let{AIResultParser.extractJson(it.text)}
    if(json!=null) {
-    val words=mutableListOf<WordNote>(); val arr=json.optJSONArray("keyWords")
-    if(arr!=null) for(i in 0 until arr.length()){val o=arr.optJSONObject(i)?:continue; words+=WordNote(o.optString("word"),o.optString("meaning"),o.optString("partOfSpeech"))}
     val uncertain=mutableListOf<String>(); val ua=json.optJSONArray("uncertainParts"); if(ua!=null)for(i in 0 until ua.length())uncertain+=ua.optString(i)
-    return ProcessedText(original,json.optString("corrected",original),json.optString("translation"),uncertain,words)
+    return ProcessedText(original,json.optString("corrected",original),json.optString("translation"),uncertain)
    }
   }
   return ProcessedText(original,original,roughTranslate(original))
@@ -21,7 +19,5 @@ object TranslationService {
   val tokens=Regex("[A-Za-z']+|[^A-Za-z']+").findAll(sentence).map{m-> if(m.value.firstOrNull()?.isLetter()==true) dictionary[m.value.lowercase()]?:m.value else m.value}.joinToString("")
   if(tokens==sentence) "" else tokens
  }.trim()
- suspend fun explainWord(word:String,context:String):String = AIService.chat(AIPrompts.wordExplanation(word,context)).getOrNull()?.text ?: "$word：${dictionary[word.lowercase()] ?: "暂未收录本地释义"}"
- suspend fun explainSentence(sentence:String):String = AIService.chat(AIPrompts.sentenceExplanation(sentence)).getOrNull()?.text ?: "句子：$sentence\n可在 AI 设置中配置服务以获得详细句子讲解。"
  suspend fun organize(items:List<String>):String = AIService.chat(AIPrompts.organize(items)).getOrNull()?.text ?: "本地整理：共 ${items.size} 条记录。\n"+items.distinct().joinToString("\n")
 }

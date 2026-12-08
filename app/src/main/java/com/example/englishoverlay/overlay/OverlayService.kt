@@ -40,7 +40,6 @@ import com.example.englishoverlay.common.AppState
 import com.example.englishoverlay.memory.MemoryRepository
 import com.example.englishoverlay.ocr.ScreenCaptureService
 import com.example.englishoverlay.speech.SpeechHub
-import com.example.englishoverlay.translation.TranslationService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -79,12 +78,10 @@ class OverlayService : Service() {
     private var tvEnglish: TextView? = null
     private var tvTranslation: TextView? = null
     private var tvAiStatus: TextView? = null
-    private var tvExplain: TextView? = null
     private var btnPlay: Button? = null
     private var btnMemory: Button? = null
     private var btnCollapse: Button? = null
     private var btnClose: Button? = null
-    private var btnExplain: Button? = null
 
     // 悬浮球控件
     private var ballCore: View? = null
@@ -99,7 +96,6 @@ class OverlayService : Service() {
 
     /** 记忆 session 的串行操作链（开始/结束/保存排队执行，避免竞态）。 */
     private var memoryJob: Job? = null
-    private var explainJob: Job? = null
     private var closing = false
 
     /** 防重复保存：同一文本 2 秒内只存一次（朗读照常）。 */
@@ -151,7 +147,6 @@ class OverlayService : Service() {
 
     override fun onDestroy() {
         isPanelVisible = false
-        explainJob?.cancel()
         scanAnimator?.cancel()
         rgbAnimator?.cancel()
         snapAnimator?.cancel()
@@ -161,6 +156,7 @@ class OverlayService : Service() {
         panelView?.let { runCatching { windowManager.removeView(it) } }
         ballView = null
         panelView = null
+        AppState.ballNorm = null
         scope.cancel()
         super.onDestroy()
     }
@@ -205,6 +201,7 @@ class OverlayService : Service() {
         ballView = view
         ballParams = params
         windowManager.addView(view, params)
+        publishBallNorm()
     }
 
     private fun createPanel() {
@@ -212,31 +209,26 @@ class OverlayService : Service() {
         tvEnglish = view.findViewById(R.id.tvEnglish)
         tvTranslation = view.findViewById(R.id.tvTranslation)
         tvAiStatus = view.findViewById(R.id.tvAiStatus)
-        tvExplain = view.findViewById(R.id.tvExplain)
         btnPlay = view.findViewById(R.id.btnPlay)
         btnMemory = view.findViewById(R.id.btnMemory)
         btnCollapse = view.findViewById(R.id.btnCollapse)
         btnClose = view.findViewById(R.id.btnClose)
-        btnExplain = view.findViewById(R.id.btnExplain)
 
         panelBorder = RgbBorderDrawable(cornerRadiusPx = dp(20).toFloat(), strokePx = dp(2).toFloat())
         view.background = panelBorder
         view.findViewById<TextView>(R.id.tvAiStatus).background =
             roundedDrawable(Color.parseColor("#26314A"), dp(12))
 
-        listOf(tvEnglish, tvTranslation, tvExplain).forEach { tv ->
+        listOf(tvEnglish, tvTranslation).forEach { tv ->
             tv?.movementMethod = ScrollingMovementMethod()
             tv?.isVerticalScrollBarEnabled = true
         }
-        // 点英文文本触发讲解（与 btnExplain 相同行为）。
-        tvEnglish?.setOnClickListener { explainCurrent() }
 
         btnPlay?.setOnClickListener { onPlayClicked() }
         btnMemory?.setOnClickListener { onMemoryClicked() }
         btnCollapse?.setOnClickListener { collapsePanel() }
         btnClose?.setOnClickListener { closeOverlay() }
-        btnExplain?.setOnClickListener { explainCurrent() }
-        listOf(btnPlay, btnMemory, btnCollapse, btnClose, btnExplain).forEach { btn ->
+        listOf(btnPlay, btnMemory, btnCollapse, btnClose).forEach { btn ->
             btn?.let {
                 it.background = roundedDrawable(buttonColor(it.id), dp(14))
                 attachElastic(it)
@@ -261,7 +253,6 @@ class OverlayService : Service() {
 
     private fun buttonColor(id: Int): Int = when (id) {
         R.id.btnPlay -> Color.parseColor("#0EA5E9")
-        R.id.btnExplain -> Color.parseColor("#7C3AED")
         R.id.btnMemory -> Color.parseColor("#164E63")
         R.id.btnClose -> Color.parseColor("#3B1D2A")
         else -> Color.parseColor("#26314A")
@@ -443,37 +434,6 @@ class OverlayService : Service() {
         val id = MemoryRepository.startSession()
         AppState.currentSessionId.value = id
         return id
-    }
-
-    private fun explainCurrent() {
-        val sentence = currentSentence()
-        if (sentence.isEmpty()) {
-            toast("暂无可讲解内容，先对准英文等待识别")
-            return
-        }
-        explainJob?.cancel()
-        tvExplain?.visibility = View.VISIBLE
-        tvExplain?.text = "正在讲解…"
-        explainJob = scope.launch {
-            try {
-                val result = TranslationService.explainSentence(sentence)
-                tvExplain?.text = result.ifBlank { "暂无讲解结果" }
-                tvExplain?.scrollTo(0, 0)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.e(TAG, "explainSentence failed", e)
-                tvExplain?.text = "讲解失败：${e.message}"
-            }
-        }
-    }
-
-    /** 当前句：纠错/分段文本的第一句。 */
-    private fun currentSentence(): String {
-        val text = currentEnglishText()
-        if (text.isEmpty()) return ""
-        return text.split(Regex("(?<=[.!?])\\s+")).firstOrNull()?.trim().orEmpty()
-            .ifEmpty { text }
     }
 
     /** 关闭：结束记忆（如在记忆中）、停止朗读与屏幕识别、移除悬浮窗。 */
@@ -710,7 +670,7 @@ class OverlayService : Service() {
                             .coerceIn(0, (screenWidth() - dp(48)).coerceAtLeast(0))
                         params.y = (startY + dy).toInt()
                             .coerceIn(0, (screenHeight() - dp(48)).coerceAtLeast(0))
-                        if (onMoved != null) onMoved() else safeUpdateLayout(view, params)
+                        if (onMoved != null) onMoved() else { safeUpdateLayout(view, params); publishBallNorm() }
                     }
                     true
                 }
@@ -727,6 +687,18 @@ class OverlayService : Service() {
         }
     }
 
+    /** 上报悬浮球归一化位置，OCR 流水线据此排除悬浮球自身区域。 */
+    private fun publishBallNorm() {
+        val p = ballParams ?: return
+        val sw = screenWidth().coerceAtLeast(1)
+        val sh = screenHeight().coerceAtLeast(1)
+        AppState.ballNorm = floatArrayOf(
+            (p.x + dp(32)).toFloat() / sw,
+            (p.y + dp(32)).toFloat() / sh,
+            dp(32).toFloat() / sw
+        )
+    }
+
     private fun snapBallToEdge(view: View, params: WindowManager.LayoutParams) {
         val targetX = if (params.x + view.width / 2 < screenWidth() / 2) {
             0
@@ -740,6 +712,7 @@ class OverlayService : Service() {
             addUpdateListener { anim ->
                 params.x = anim.animatedValue as Int
                 safeUpdateLayout(view, params)
+                publishBallNorm()
             }
             start()
         }

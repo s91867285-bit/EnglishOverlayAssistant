@@ -196,6 +196,22 @@
             android:layout_marginTop="8dp"
             android:text="清除密钥" />
 
+        <androidx.appcompat.widget.SwitchCompat
+            android:id="@+id/switchOcrDebug"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="20dp"
+            android:text="OCR 调试模式（默认关，截图仅本地处理）"
+            android:textColor="#E2E8F0"
+            android:textSize="15sp" />
+
+        <Button
+            android:id="@+id/btnOcrDebug"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="打开 OCR 调试页" />
+
         <TextView
             android:id="@+id/tvAiTestResult"
             android:layout_width="match_parent"

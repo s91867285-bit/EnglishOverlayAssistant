@@ -40,6 +40,40 @@ class OcrEngine {
         }
     }
 
+    /**
+     * 识别并返回带坐标的文字行（V2 流水线输入）。
+     * 坐标为输入 Bitmap 坐标系；置信度取行内元素均值。
+     */
+    suspend fun recognizeBlocks(bitmap: Bitmap): List<OcrTextBlock> {
+        check(!closed) { "OcrEngine already closed" }
+        val image = InputImage.fromBitmap(bitmap, 0)
+        return suspendCancellableCoroutine { cont ->
+            recognizer.process(image)
+                .addOnSuccessListener { visionText ->
+                    if (!cont.isActive) return@addOnSuccessListener
+                    val blocks = mutableListOf<OcrTextBlock>()
+                    for (block in visionText.textBlocks) {
+                        for (line in block.lines) {
+                            val box = line.boundingBox ?: continue
+                            val confidences = line.elements.mapNotNull { it.confidence }
+                            val confidence = if (confidences.isEmpty()) -1f
+                                else confidences.average().toFloat()
+                            blocks += OcrTextBlock(
+                                text = line.text,
+                                left = box.left, top = box.top,
+                                right = box.right, bottom = box.bottom,
+                                confidence = confidence
+                            )
+                        }
+                    }
+                    cont.resume(blocks)
+                }
+                .addOnFailureListener { e ->
+                    if (cont.isActive) cont.resumeWithException(e)
+                }
+        }
+    }
+
     /** 释放 ML Kit 识别器，之后不可再调用 [recognize]。 */
     fun close() {
         if (!closed) {

@@ -1,5 +1,6 @@
 package com.example.englishoverlay.settings
 
+import android.content.Intent
 import android.os.Bundle
 import android.view.View
 import android.widget.AdapterView
@@ -18,6 +19,8 @@ import com.example.englishoverlay.ai.AIConfig
 import com.example.englishoverlay.ai.AIConfigStore
 import com.example.englishoverlay.ai.AIProviderType
 import com.example.englishoverlay.ai.AIService
+import com.example.englishoverlay.common.AppState
+import com.example.englishoverlay.ocr.OcrDebugActivity
 import java.util.Locale
 import kotlinx.coroutines.launch
 
@@ -89,6 +92,20 @@ class AiSettingsActivity : AppCompatActivity() {
             override fun onStopTrackingTouch(seekBar: SeekBar?) = Unit
         })
 
+        val switchOcrDebug = findViewById<SwitchCompat>(R.id.switchOcrDebug)
+        switchOcrDebug.isChecked = AppState.ocrDebugEnabled.value
+        switchOcrDebug.setOnCheckedChangeListener { _, checked ->
+            AppState.ocrDebugEnabled.value = checked
+            getSharedPreferences("debug", MODE_PRIVATE).edit()
+                .putBoolean("ocr_debug", checked).apply()
+            if (!checked) {
+                AppState.ocrDebugBitmap?.recycle()
+                AppState.ocrDebugBitmap = null
+            }
+        }
+        findViewById<Button>(R.id.btnOcrDebug).setOnClickListener {
+            startActivity(Intent(this, OcrDebugActivity::class.java))
+        }
         btnTestConnection.setOnClickListener { testConnection() }
         findViewById<Button>(R.id.btnSaveAi).setOnClickListener { save() }
         findViewById<Button>(R.id.btnClearKey).setOnClickListener { clearKey() }
