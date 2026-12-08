@@ -84,7 +84,7 @@ object AIService {
  fun init(context:Context){app=context.applicationContext}
  fun config():AIConfig=AIConfigStore(app?:throw IllegalStateException("AIService 未初始化")).load()
  private fun provider(c:AIConfig):AIProvider=when(c.provider){AIProviderType.GEMINI->GeminiProvider();AIProviderType.CLAUDE->ClaudeProvider();else->OpenAICompatibleProvider()}
- suspend fun chat(request:AIRequest):Result<AIResponse> = runCatching {
+ suspend fun chat(request:AIRequest):Result<AIResponse> = runCatching<AIResponse> {
   val c=config(); if(!c.enabled)throw AIError.Disabled(); if(c.apiKey.isBlank())throw AIError.NoKey()
   val key=java.security.MessageDigest.getInstance("SHA-256").digest((c.provider.name+c.model+request.systemPrompt+request.userPrompt).toByteArray()).joinToString(""){"%02x".format(it)}
   cache[key]?.let{return@runCatching it}

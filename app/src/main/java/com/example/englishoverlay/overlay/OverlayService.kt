@@ -271,7 +271,7 @@ class OverlayService : Service() {
 
     private fun observeState() {
         scope.launch {
-            AppState.segments.distinctUntilChanged().collect { segments ->
+            AppState.segments.collect { segments ->
                 refreshTexts()
                 if (firstSegmentsEmission) {
                     firstSegmentsEmission = false
@@ -298,7 +298,7 @@ class OverlayService : Service() {
             }
         }
         scope.launch {
-            AppState.isScanning.distinctUntilChanged().collect { scanning ->
+            AppState.isScanning.collect { scanning ->
                 if (scanning) startScanAnimation() else stopScanAnimation()
             }
         }
