@@ -90,11 +90,13 @@ object AIService {
   cache[key]?.let{return@runCatching it}
   mutex.withLock { val wait=1000-(System.currentTimeMillis()-lastCall); if(wait>0)delay(wait); lastCall=System.currentTimeMillis() }
   var attempt=0
-  while(true) { try { val result=withTimeout(c.timeoutSec*1000){withContext(Dispatchers.IO){provider(c).chat(c,request)}}; cache[key]=result; return@runCatching result }
+  while(true) {
+   try { val result=withTimeout(c.timeoutSec*1000){withContext(Dispatchers.IO){provider(c).chat(c,request)}}; cache[key]=result; return@runCatching result }
    catch(e:CancellationException){if(e is kotlinx.coroutines.TimeoutCancellationException) throw AIError.Timeout() else throw e}
    catch(e:AIError.Http){ if(e.code==429)throw AIError.RateLimited(); if(e.code>=500&&attempt<2){attempt++;delay(500L*attempt)}else throw e}
    catch(e:Exception){if(attempt<2 && (e is IOException)){attempt++;delay(500L*attempt)}else throw AIError.Network(e.message?: "网络请求失败")}
   }
+  @Suppress("UNREACHABLE_CODE") throw AIError.Network("网络请求失败")
  }
  suspend fun testConnection(config:AIConfig):Result<String> = runCatching { if(config.apiKey.isBlank())throw AIError.NoKey(); val r=withTimeout(config.timeoutSec*1000){withContext(Dispatchers.IO){provider(config).chat(config,AIRequest("只回复 OK","连接测试",false))}}; r.text.take(120) }
  fun cancelAll(){cache.clear()}
