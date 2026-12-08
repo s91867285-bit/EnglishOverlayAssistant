@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 悬浮球：无文字。ring 为扫描音波扩散圈，core 为球体，ivBallIcon 为音波图标；
+     圆形/渐变 drawable 由 OverlayService 程序化设置。 -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/ballRoot"
+    android:layout_width="64dp"
+    android:layout_height="64dp">
+
+    <View
+        android:id="@+id/vRingOuter"
+        android:layout_width="60dp"
+        android:layout_height="60dp"
+        android:layout_gravity="center"
+        android:alpha="0" />
+
+    <View
+        android:id="@+id/vRingInner"
+        android:layout_width="54dp"
+        android:layout_height="54dp"
+        android:layout_gravity="center"
+        android:alpha="0" />
+
+    <FrameLayout
+        android:id="@+id/vBallCore"
+        android:layout_width="48dp"
+        android:layout_height="48dp"
+        android:layout_gravity="center"
+        android:elevation="6dp">
+
+        <ImageView
+            android:id="@+id/ivBallIcon"
+            android:layout_width="26dp"
+            android:layout_height="26dp"
+            android:layout_gravity="center"
+            android:contentDescription="英语悬浮助手" />
+    </FrameLayout>
+</FrameLayout>

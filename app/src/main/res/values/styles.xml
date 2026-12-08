@@ -1,0 +1,6 @@
+<resources>
+ <style name="Theme.EnglishOverlay" parent="Theme.MaterialComponents.DayNight.NoActionBar">
+  <item name="colorPrimary">#536DFE</item><item name="colorPrimaryVariant">#304FFE</item><item name="colorSecondary">#00D4FF</item>
+  <item name="android:fontFamily">sans</item><item name="android:windowLightStatusBar">false</item><item name="android:statusBarColor">#10131C</item><item name="android:navigationBarColor">#10131C</item>
+ </style>
+</resources>

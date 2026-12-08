@@ -1,0 +1,373 @@
+package com.example.englishoverlay.memory
+
+import android.os.Bundle
+import android.view.LayoutInflater
+import android.view.View
+import android.view.ViewGroup
+import android.widget.Button
+import android.widget.TextView
+import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.app.AppCompatActivity
+import androidx.lifecycle.lifecycleScope
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
+import com.example.englishoverlay.R
+import com.example.englishoverlay.translation.TranslationService
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlinx.coroutines.launch
+
+class MemoryLibraryActivity : AppCompatActivity() {
+
+    private lateinit var rvSessions: RecyclerView
+    private lateinit var tvEmpty: TextView
+    private lateinit var tvLibraryStatus: TextView
+    private lateinit var btnReprocessPending: Button
+    private val adapter = SessionAdapter()
+
+    private var sessions: List<MemorySession> = emptyList()
+    private var itemsBySession: Map<Long, List<MemoryItem>> = emptyMap()
+    private val expandedIds = mutableSetOf<Long>()
+    private var expansionInitialized = false
+    private var busy = false
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_memory_library)
+
+        rvSessions = findViewById(R.id.rvSessions)
+        tvEmpty = findViewById(R.id.tvEmpty)
+        tvLibraryStatus = findViewById(R.id.tvLibraryStatus)
+        btnReprocessPending = findViewById(R.id.btnReprocessPending)
+
+        rvSessions.layoutManager = LinearLayoutManager(this)
+        rvSessions.adapter = adapter
+
+        findViewById<Button>(R.id.btnClearAll).setOnClickListener {
+            if (sessions.isEmpty()) {
+                toast("记忆库已经是空的")
+            } else {
+                confirm("全部清空", "将删除全部会话、条目与复习记录，且无法恢复。确定清空？") {
+                    lifecycleScope.launch {
+                        runCatching { MemoryRepository.clearAll() }
+                            .onSuccess { toast("已清空记忆库") }
+                            .onFailure { toast("清空失败：${it.message}") }
+                    }
+                }
+            }
+        }
+        btnReprocessPending.setOnClickListener { reprocessAllPending() }
+
+        lifecycleScope.launch {
+            MemoryRepository.sessions().collect { list ->
+                sessions = list
+                if (!expansionInitialized && list.isNotEmpty()) {
+                    expandedIds += list.first().id
+                    expansionInitialized = true
+                }
+                expandedIds.retainAll(list.map { it.id }.toSet())
+                rebuild()
+            }
+        }
+        lifecycleScope.launch {
+            MemoryRepository.allItemsFlow().collect { items ->
+                itemsBySession = items.groupBy { it.sessionId }
+                    .mapValues { (_, v) -> v.sortedBy { it.createdAt } }
+                rebuild()
+            }
+        }
+    }
+
+    private fun rebuild() {
+        val rows = mutableListOf<Row>()
+        for (session in sessions) {
+            val items = itemsBySession[session.id].orEmpty()
+            val expanded = session.id in expandedIds
+            rows += Row.Header(session, items.size, expanded)
+            if (expanded) items.forEach { rows += Row.Item(it) }
+        }
+        adapter.submit(rows)
+        tvEmpty.visibility = if (sessions.isEmpty()) View.VISIBLE else View.GONE
+        rvSessions.visibility = if (sessions.isEmpty()) View.GONE else View.VISIBLE
+        val totalItems = itemsBySession.values.sumOf { it.size }
+        val pending = itemsBySession.values.flatten()
+            .count { it.status != MemoryItem.STATUS_DONE }
+        tvLibraryStatus.text =
+            "共 ${sessions.size} 个会话、$totalItems 条记录" +
+                if (pending > 0) "，其中 $pending 条待处理/失败" else ""
+    }
+
+    // ---- 操作 ----
+
+    private fun toggleSession(sessionId: Long) {
+        if (!expandedIds.remove(sessionId)) expandedIds += sessionId
+        rebuild()
+    }
+
+    private fun deleteSession(session: MemorySession) {
+        confirm(
+            "删除整组",
+            "将删除该会话及其全部条目、相关复习记录，且无法恢复。确定删除？"
+        ) {
+            lifecycleScope.launch {
+                runCatching { MemoryRepository.deleteSession(session.id) }
+                    .onSuccess { toast("已删除该组") }
+                    .onFailure { toast("删除失败：${it.message}") }
+            }
+        }
+    }
+
+    private fun deleteItem(item: MemoryItem) {
+        confirm("删除此条", "确定删除这条记忆及其复习记录？") {
+            lifecycleScope.launch {
+                runCatching { MemoryRepository.deleteItem(item.id) }
+                    .onSuccess { toast("已删除") }
+                    .onFailure { toast("删除失败：${it.message}") }
+            }
+        }
+    }
+
+    /**
+     * AI 整理 / 重新整理：只把摘要写入 session.aiSummary，
+     * 条目的原文、修正、翻译一概不改动。
+     */
+    private fun organizeSession(session: MemorySession) {
+        val items = itemsBySession[session.id].orEmpty()
+        if (items.isEmpty()) {
+            toast("该会话没有条目，无可整理")
+            return
+        }
+        if (busy) return
+        busy = true
+        tvLibraryStatus.text = "AI 整理中…（原文不会被改动）"
+        lifecycleScope.launch {
+            val texts = items.map { it.correctedText.ifBlank { it.originalText } }
+            val summary = runCatching { TranslationService.organize(texts) }.getOrNull()
+            busy = false
+            if (summary.isNullOrBlank()) {
+                toast("整理失败：AI 未启用、未配置 Key 或网络异常。原文未被改动。")
+                rebuild()
+            } else {
+                runCatching { MemoryRepository.updateSessionSummary(session.id, summary) }
+                    .onSuccess {
+                        expandedIds += session.id
+                        toast("整理完成")
+                    }
+                    .onFailure { toast("保存摘要失败：${it.message}") }
+            }
+        }
+    }
+
+    private fun reprocessItem(item: MemoryItem) {
+        if (busy) return
+        busy = true
+        tvLibraryStatus.text = "重新处理中…"
+        lifecycleScope.launch {
+            val ok = processOne(item)
+            busy = false
+            toast(if (ok) "处理完成" else "处理失败，已标记为失败，可稍后再试")
+            rebuild()
+        }
+    }
+
+    private fun reprocessAllPending() {
+        if (busy) return
+        busy = true
+        btnReprocessPending.isEnabled = false
+        lifecycleScope.launch {
+            val pending = runCatching { MemoryRepository.pendingItems() }
+                .getOrElse {
+                    busy = false
+                    btnReprocessPending.isEnabled = true
+                    toast("读取待处理条目失败：${it.message}")
+                    return@launch
+                }
+            if (pending.isEmpty()) {
+                busy = false
+                btnReprocessPending.isEnabled = true
+                toast("没有待处理条目")
+                return@launch
+            }
+            var done = 0
+            pending.forEachIndexed { index, item ->
+                tvLibraryStatus.text = "重新处理中 ${index + 1}/${pending.size}…"
+                if (processOne(item)) done++
+            }
+            busy = false
+            btnReprocessPending.isEnabled = true
+            toast("重新处理完成：成功 $done/${pending.size} 条")
+            rebuild()
+        }
+    }
+
+    /** 成功返回 true。失败时把条目标记 FAILED，原文始终保留。 */
+    private suspend fun processOne(item: MemoryItem): Boolean {
+        val processed = runCatching {
+            TranslationService.process(listOf(item.originalText))
+        }.getOrNull()
+        return if (processed != null &&
+            (processed.corrected.isNotBlank() || processed.translation.isNotBlank())
+        ) {
+            runCatching {
+                MemoryRepository.updateItemAi(
+                    item.id,
+                    processed.corrected,
+                    processed.translation,
+                    MemoryItem.STATUS_DONE
+                )
+            }.isSuccess
+        } else {
+            runCatching {
+                MemoryRepository.updateItemAi(
+                    item.id,
+                    item.correctedText,
+                    item.translation,
+                    MemoryItem.STATUS_FAILED
+                )
+            }
+            false
+        }
+    }
+
+    private fun confirm(title: String, message: String, onOk: () -> Unit) {
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setMessage(message)
+            .setNegativeButton("取消", null)
+            .setPositiveButton("确定") { _, _ -> onOk() }
+            .show()
+    }
+
+    private fun toast(message: String) {
+        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+    }
+
+    // ---- RecyclerView ----
+
+    private sealed class Row {
+        data class Header(
+            val session: MemorySession,
+            val itemCount: Int,
+            val expanded: Boolean
+        ) : Row()
+
+        data class Item(val item: MemoryItem) : Row()
+    }
+
+    private inner class SessionAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
+
+        private var rows: List<Row> = emptyList()
+
+        fun submit(newRows: List<Row>) {
+            rows = newRows
+            notifyDataSetChanged()
+        }
+
+        override fun getItemViewType(position: Int): Int =
+            if (rows[position] is Row.Header) VIEW_HEADER else VIEW_ITEM
+
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
+            val inflater = LayoutInflater.from(parent.context)
+            return if (viewType == VIEW_HEADER) {
+                HeaderHolder(inflater.inflate(R.layout.item_memory_session, parent, false))
+            } else {
+                ItemHolder(inflater.inflate(R.layout.item_memory_item, parent, false))
+            }
+        }
+
+        override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
+            when (val row = rows[position]) {
+                is Row.Header -> (holder as HeaderHolder).bind(row)
+                is Row.Item -> (holder as ItemHolder).bind(row.item)
+            }
+        }
+
+        override fun getItemCount(): Int = rows.size
+
+        private inner class HeaderHolder(view: View) : RecyclerView.ViewHolder(view) {
+            private val tvTitle: TextView = view.findViewById(R.id.tvSessionTitle)
+            private val tvMeta: TextView = view.findViewById(R.id.tvSessionMeta)
+            private val tvSummary: TextView = view.findViewById(R.id.tvSessionSummary)
+            private val btnToggle: Button = view.findViewById(R.id.btnToggleSession)
+            private val btnOrganize: Button = view.findViewById(R.id.btnOrganizeSession)
+            private val btnDelete: Button = view.findViewById(R.id.btnDeleteSession)
+
+            fun bind(row: Row.Header) {
+                val session = row.session
+                tvTitle.text = formatDate(session.startTime) + " 的记忆"
+                tvMeta.text = buildString {
+                    append("开始 ").append(formatTime(session.startTime))
+                    append(" · 结束 ")
+                    append(session.endTime?.let { formatTime(it) } ?: "进行中")
+                    append(" · 时长 ").append(formatDuration(session))
+                    append(" · ").append(row.itemCount).append(" 条")
+                }
+                val summary = session.aiSummary
+                if (summary.isNullOrBlank()) {
+                    tvSummary.visibility = View.GONE
+                    btnOrganize.text = "AI 整理"
+                } else {
+                    tvSummary.visibility = View.VISIBLE
+                    tvSummary.text = "AI 整理：\n$summary"
+                    btnOrganize.text = "重新整理"
+                }
+                btnToggle.text = if (row.expanded) "收起" else "展开"
+                btnToggle.setOnClickListener { toggleSession(session.id) }
+                btnOrganize.setOnClickListener { organizeSession(session) }
+                btnDelete.setOnClickListener { deleteSession(session) }
+            }
+        }
+
+        private inner class ItemHolder(view: View) : RecyclerView.ViewHolder(view) {
+            private val tvStatus: TextView = view.findViewById(R.id.tvItemStatus)
+            private val tvOriginal: TextView = view.findViewById(R.id.tvItemOriginal)
+            private val tvCorrected: TextView = view.findViewById(R.id.tvItemCorrected)
+            private val tvTranslation: TextView = view.findViewById(R.id.tvItemTranslation)
+            private val btnReprocess: Button = view.findViewById(R.id.btnReprocessItem)
+            private val btnDelete: Button = view.findViewById(R.id.btnDeleteItem)
+
+            fun bind(item: MemoryItem) {
+                tvStatus.text = when (item.status) {
+                    MemoryItem.STATUS_DONE -> "已完成 · ${formatTime(item.createdAt)}"
+                    MemoryItem.STATUS_FAILED -> "处理失败 · ${formatTime(item.createdAt)}"
+                    else -> "待处理 · ${formatTime(item.createdAt)}"
+                }
+                tvOriginal.text = "原文：${item.originalText}"
+                tvCorrected.text =
+                    if (item.correctedText.isBlank()) "修正：—" else "修正：${item.correctedText}"
+                tvTranslation.text =
+                    if (item.translation.isBlank()) "翻译：—" else "翻译：${item.translation}"
+                btnReprocess.visibility =
+                    if (item.status == MemoryItem.STATUS_DONE) View.GONE else View.VISIBLE
+                btnReprocess.setOnClickListener { reprocessItem(item) }
+                btnDelete.setOnClickListener { deleteItem(item) }
+            }
+        }
+    }
+
+    private fun formatDate(time: Long): String =
+        SimpleDateFormat("yyyy-MM-dd", Locale.CHINA).format(Date(time))
+
+    private fun formatTime(time: Long): String =
+        SimpleDateFormat("HH:mm:ss", Locale.CHINA).format(Date(time))
+
+    private fun formatDuration(session: MemorySession): String {
+        val end = session.endTime ?: System.currentTimeMillis()
+        val totalSec = ((end - session.startTime) / 1000).coerceAtLeast(0)
+        val h = totalSec / 3600
+        val m = (totalSec % 3600) / 60
+        val s = totalSec % 60
+        return if (h > 0) {
+            String.format(Locale.US, "%d:%02d:%02d", h, m, s)
+        } else {
+            String.format(Locale.US, "%02d:%02d", m, s)
+        }
+    }
+
+    private companion object {
+        const val VIEW_HEADER = 0
+        const val VIEW_ITEM = 1
+    }
+}
