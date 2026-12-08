@@ -1,5 +1,7 @@
 package com.example.englishoverlay.ocr
 
+import com.example.englishoverlay.common.applyLiquidGlassPress
+
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -21,6 +23,7 @@ class OcrDebugActivity: AppCompatActivity() {
 override fun onCreate(savedInstanceState: Bundle?) {
 super.onCreate(savedInstanceState)
 setContentView(R.layout.activity_ocr_debug)
+        applyLiquidGlassPress()
 findViewById<Button>(R.id.btnRefreshDebug).setOnClickListener { render()}
 render()
 }

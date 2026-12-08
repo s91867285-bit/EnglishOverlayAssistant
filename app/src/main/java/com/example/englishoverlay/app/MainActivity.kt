@@ -1,5 +1,7 @@
 package com.example.englishoverlay.app
 
+import com.example.englishoverlay.common.applyLiquidGlassPress
+
 import android.Manifest
 import android.app.Activity
 import android.content.Intent
@@ -69,6 +71,7 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
+        applyLiquidGlassPress()
 
         tvMainStatus = findViewById(R.id.tvMainStatus)
 

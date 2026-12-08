@@ -11,6 +11,7 @@ import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
+import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.drawable.Drawable
@@ -46,7 +47,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.min
@@ -89,7 +89,9 @@ class OverlayService : Service() {
     private var ringOuter: View? = null
 
     private var panelBorder: GlassPanelDrawable? = null
-    private var rgbAnimator: ValueAnimator? = null
+    private var ballGlass: LiquidGlassBallDrawable? = null
+    private var sheenAnimator: ValueAnimator? = null
+    private var highlightAnimator: ValueAnimator? = null
     private var scanAnimator: ValueAnimator? = null
     private var successRestore: Runnable? = null
 
@@ -147,7 +149,8 @@ class OverlayService : Service() {
     override fun onDestroy() {
         isPanelVisible = false
         scanAnimator?.cancel()
-        rgbAnimator?.cancel()
+        sheenAnimator?.cancel()
+        highlightAnimator?.cancel()
         successRestore?.let { mainHandler.removeCallbacks(it) }
         runCatching { SpeechHub.manager.stop() }
         ballView?.let { runCatching { windowManager.removeView(it) } }
@@ -183,7 +186,10 @@ class OverlayService : Service() {
         ballCore = view.findViewById(R.id.vBallCore)
         ringInner = view.findViewById(R.id.vRingInner)
         ringOuter = view.findViewById(R.id.vRingOuter)
-        ballCore?.background = ballCoreDrawable(success = false)
+        ballGlass = LiquidGlassBallDrawable()
+        ballCore?.background = ballGlass
+        // 静态高光层由液态玻璃 drawable 动态绘制，隐藏旧的固定高光。
+        view.findViewById<View>(R.id.vBallHighlight).visibility = View.GONE
         ringInner?.background = ringDrawable()
         ringOuter?.background = ringDrawable()
         view.findViewById<ImageView>(R.id.ivBallIcon).setImageDrawable(WaveBarsDrawable(dp(26)))
@@ -195,7 +201,11 @@ class OverlayService : Service() {
             x = screenWidth() - dp(76)
             y = dp(180)
         }
-        attachDrag(view, params, onClick = { expandPanel() })
+        attachDrag(
+            view, params, onClick = { expandPanel() },
+            onPress = { pressed -> onBallPress(pressed) },
+            onDragVelocity = { vx, vy -> onBallDragVelocity(vx, vy) }
+        )
         ballView = view
         ballParams = params
         windowManager.addView(view, params)
@@ -241,7 +251,7 @@ class OverlayService : Service() {
             // API 31+ 真毛玻璃：模糊面板后方内容；低版本靠半透明渐变模拟。
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 flags = flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
-                blurBehindRadius = dp(28)
+                blurBehindRadius = dp(36)
             }
         }
         // 拖标题栏移动面板。
@@ -466,9 +476,7 @@ class OverlayService : Service() {
     private fun refreshMemoryButton() {
         val memory = AppState.memoryMode.value
         btnMemory?.text = if (memory) "结束记忆" else "开始记忆"
-        btnMemory?.background = roundedDrawable(
-            Color.parseColor(if (memory) "#B45309" else "#164E63"), dp(14)
-        )
+        btnMemory?.background = glassButtonDrawable(Color.parseColor(if (memory) "#B45309" else "#164E63"))
         btnMemory?.setTextColor(Color.parseColor(if (memory) "#FDE68A" else "#A5F3FC"))
     }
 
@@ -481,22 +489,22 @@ class OverlayService : Service() {
             AppState.memoryMode.value -> {
                 // 记忆中恒为「朗读并记忆」，点击即朗读+保存（状态机要求）。
                 btn.text = "朗读并记忆"
-                btn.background = roundedDrawable(Color.parseColor("#059669"), dp(14))
+                btn.background = glassButtonDrawable(Color.parseColor("#059669"))
                 setPlayIcon(btn, pause = false)
             }
             speaking -> {
                 btn.text = "暂停"
-                btn.background = roundedDrawable(Color.parseColor("#0EA5E9"), dp(14))
+                btn.background = glassButtonDrawable(Color.parseColor("#0EA5E9"))
                 setPlayIcon(btn, pause = true)
             }
             paused -> {
                 btn.text = "继续"
-                btn.background = roundedDrawable(Color.parseColor("#0EA5E9"), dp(14))
+                btn.background = glassButtonDrawable(Color.parseColor("#0EA5E9"))
                 setPlayIcon(btn, pause = false)
             }
             else -> {
                 btn.text = "朗读"
-                btn.background = roundedDrawable(Color.parseColor("#0EA5E9"), dp(14))
+                btn.background = glassButtonDrawable(Color.parseColor("#0EA5E9"))
                 setPlayIcon(btn, pause = false)
             }
         }
@@ -529,13 +537,13 @@ class OverlayService : Service() {
         panel.pivotY = 0f
         panel.animate().alpha(1f).scaleX(1f).scaleY(1f)
             .setDuration(260)
-            .setInterpolator(OvershootInterpolator(1.1f))
+            .setInterpolator(OvershootInterpolator(1.5f))
             .start()
         ball.animate().alpha(0f).scaleX(0.6f).scaleY(0.6f)
             .setDuration(160)
             .withEndAction { ball.visibility = View.GONE }
             .start()
-        startRgbAnimation()
+        startSheenAnimation()
     }
 
     private fun collapsePanel() {
@@ -551,7 +559,7 @@ class OverlayService : Service() {
                 panel.visibility = View.GONE
                 // 动画结束面板真正消失后才恢复 OCR，避免最后一帧识别到面板。
                 isPanelVisible = false
-                stopRgbAnimation()
+                stopSheenAnimation()
             }
             .start()
         ball.visibility = View.VISIBLE
@@ -601,7 +609,8 @@ class OverlayService : Service() {
         val core = ballCore ?: return
         if (ballView?.visibility != View.VISIBLE) return
         successRestore?.let { mainHandler.removeCallbacks(it) }
-        core.background = ballCoreDrawable(success = true)
+        ballGlass?.success = true
+        core.invalidate()
         core.animate().cancel()
         core.scaleX = 1f
         core.scaleY = 1f
@@ -611,28 +620,88 @@ class OverlayService : Service() {
                     .setInterpolator(OvershootInterpolator(2f)).start()
             }
             .start()
-        val restore = Runnable { core.background = ballCoreDrawable(success = false) }
+        val restore = Runnable {
+            ballGlass?.success = false
+            core.invalidate()
+        }
         successRestore = restore
         mainHandler.postDelayed(restore, 700)
     }
 
-    /** 面板 RGB 边框缓慢流动（仅面板可见时运行，省电）。 */
-    private fun startRgbAnimation() {
-        if (rgbAnimator?.isRunning == true) return
-        rgbAnimator = ValueAnimator.ofFloat(0f, 360f).apply {
-            duration = 6000
-            repeatCount = ValueAnimator.INFINITE
+    /**
+     * 面板展开时一道高光扫过玻璃表面（一次性，约 700ms 后停止）。
+     * 静止时零动画、零重绘，对齐 Liquid Glass 的静止零渲染原则。
+     */
+    private fun startSheenAnimation() {
+        sheenAnimator?.cancel()
+        sheenAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 700
             addUpdateListener { anim ->
-                panelBorder?.phase = anim.animatedValue as Float
+                panelBorder?.sheen = anim.animatedValue as Float
                 panelView?.invalidate()
             }
             start()
         }
     }
 
-    private fun stopRgbAnimation() {
-        rgbAnimator?.cancel()
-        rgbAnimator = null
+    private fun stopSheenAnimation() {
+        sheenAnimator?.cancel()
+        sheenAnimator = null
+        panelBorder?.sheen = -1f
+    }
+
+    /** 悬浮球按压：液态膨胀（swell），松手弹簧回弹。 */
+    private fun onBallPress(pressed: Boolean) {
+        val core = ballCore ?: return
+        if (pressed) {
+            highlightAnimator?.cancel()
+            core.animate().cancel()
+            core.animate().scaleX(1.14f).scaleY(1.14f).setDuration(160)
+                .setInterpolator(OvershootInterpolator(2.2f)).start()
+        } else {
+            core.animate().cancel()
+            core.animate().scaleX(1f).scaleY(1f).setDuration(420)
+                .setInterpolator(OvershootInterpolator(3.2f)).start()
+            animateHighlightHome()
+        }
+    }
+
+    /** 拖动时高光朝运动方向偏移，并带一点液态拉伸；只在变化明显时重绘。 */
+    private fun onBallDragVelocity(vx: Float, vy: Float) {
+        val glass = ballGlass ?: return
+        val core = ballCore ?: return
+        val tx = (vx / dp(26)).coerceIn(-1f, 1f)
+        val ty = (vy / dp(26)).coerceIn(-1f, 1f)
+        if (kotlin.math.abs(tx - glass.highlightX) > 0.04f ||
+            kotlin.math.abs(ty - glass.highlightY) > 0.04f
+        ) {
+            glass.highlightX = tx
+            glass.highlightY = ty
+            core.invalidate()
+        }
+        val stretch = (kotlin.math.abs(vx) + kotlin.math.abs(vy)) / dp(220)
+        val sx = 1.14f + stretch.coerceAtMost(0.08f)
+        core.scaleX = sx
+        core.scaleY = 2.28f - sx
+    }
+
+    /** 松手后高光平滑回到左上默认位置。 */
+    private fun animateHighlightHome() {
+        val glass = ballGlass ?: return
+        val core = ballCore ?: return
+        val fromX = glass.highlightX
+        val fromY = glass.highlightY
+        highlightAnimator?.cancel()
+        highlightAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 360
+            addUpdateListener { anim ->
+                val t = anim.animatedValue as Float
+                glass.highlightX = fromX + (0f - fromX) * t
+                glass.highlightY = fromY + (0f - fromY) * t
+                core.invalidate()
+            }
+            start()
+        }
     }
 
     // ---------------- 拖动 / 弹性 ----------------
@@ -645,10 +714,14 @@ class OverlayService : Service() {
         handle: View,
         params: WindowManager.LayoutParams,
         onClick: (() -> Unit)?,
-        onMoved: (() -> Unit)? = null
+        onMoved: (() -> Unit)? = null,
+        onPress: ((Boolean) -> Unit)? = null,
+        onDragVelocity: ((Float, Float) -> Unit)? = null
     ) {
         var downRawX = 0f
         var downRawY = 0f
+        var lastRawX = 0f
+        var lastRawY = 0f
         var startX = 0
         var startY = 0
         var dragging = false
@@ -657,9 +730,12 @@ class OverlayService : Service() {
                 MotionEvent.ACTION_DOWN -> {
                     downRawX = event.rawX
                     downRawY = event.rawY
+                    lastRawX = event.rawX
+                    lastRawY = event.rawY
                     startX = params.x
                     startY = params.y
                     dragging = false
+                    onPress?.invoke(true)
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
@@ -667,6 +743,9 @@ class OverlayService : Service() {
                     val dy = event.rawY - downRawY
                     if (!dragging && abs(dx) + abs(dy) > dp(8)) dragging = true
                     if (dragging) {
+                        onDragVelocity?.invoke(event.rawX - lastRawX, event.rawY - lastRawY)
+                        lastRawX = event.rawX
+                        lastRawY = event.rawY
                         val clampW = if (params.width > 0) params.width else view.width
                         val clampH = if (onMoved != null) dp(160) else view.height
                         params.x = (startX + dx).toInt()
@@ -678,6 +757,7 @@ class OverlayService : Service() {
                     true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    onPress?.invoke(false)
                     if (!dragging && event.actionMasked == MotionEvent.ACTION_UP) {
                         onClick?.invoke()
                     }
@@ -702,14 +782,25 @@ class OverlayService : Service() {
     }
 
 
-    /** 按钮按下缩小、松开弹性回弹（不消费事件，点击照常触发）。 */
+    /** 按钮液态按压：收缩 + 高光扫过，松开弹簧回弹（不消费事件，点击照常触发）。 */
     private fun attachElastic(button: Button) {
         button.setOnTouchListener { view, event ->
             when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN ->
-                    view.animate().scaleX(0.93f).scaleY(0.93f).setDuration(90).start()
+                MotionEvent.ACTION_DOWN -> {
+                    view.animate().scaleX(0.94f).scaleY(0.94f).setDuration(90).start()
+                    (view.background as? LiquidGlassButtonDrawable)?.let { glass ->
+                        ValueAnimator.ofFloat(0f, 1f).apply {
+                            duration = 380
+                            addUpdateListener { anim ->
+                                glass.sheen = anim.animatedValue as Float
+                                view.invalidate()
+                            }
+                            start()
+                        }
+                    }
+                }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
-                    view.animate().scaleX(1f).scaleY(1f).setDuration(280)
+                    view.animate().scaleX(1f).scaleY(1f).setDuration(340)
                         .setInterpolator(OvershootInterpolator(3f)).start()
             }
             false
@@ -718,35 +809,9 @@ class OverlayService : Service() {
 
     // ---------------- drawable 工厂 ----------------
 
-    /** 玻璃按钮：半透明渐变 + 细白描边。 */
-    private fun glassButtonDrawable(base: Int): GradientDrawable {
-        val light = Color.argb(215, Color.red(base), Color.green(base), Color.blue(base))
-        val deep = Color.argb(165, Color.red(base) / 2, Color.green(base) / 2, Color.blue(base) / 2)
-        return GradientDrawable(
-            GradientDrawable.Orientation.TL_BR, intArrayOf(light, deep)
-        ).apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(18).toFloat()
-            setStroke(dp(1), Color.argb(110, 255, 255, 255))
-        }
-    }
-
-    private fun ballCoreDrawable(success: Boolean): GradientDrawable =
-        GradientDrawable(
-            GradientDrawable.Orientation.TL_BR,
-            if (success) {
-                intArrayOf(Color.parseColor("#CC34D399"), Color.parseColor("#B3059669"))
-            } else {
-                intArrayOf(
-                    Color.parseColor("#B322D3EE"),
-                    Color.parseColor("#990EA5E9"),
-                    Color.parseColor("#B38B5CF6")
-                )
-            }
-        ).apply {
-            shape = GradientDrawable.OVAL
-            setStroke(dp(1), Color.argb(200, 255, 255, 255))
-        }
+    /** 液态玻璃按钮 drawable（折射描边 + 按压高光扫过）。 */
+    private fun glassButtonDrawable(base: Int): LiquidGlassButtonDrawable =
+        LiquidGlassButtonDrawable(base, dp(18).toFloat(), dp(1).toFloat())
 
     private fun ringDrawable(): GradientDrawable = GradientDrawable().apply {
         shape = GradientDrawable.OVAL
@@ -798,71 +863,313 @@ class OverlayService : Service() {
     }
 }
 
-/** 玻璃面板：半透明渐变填充 + 顶部高光 + 细渐变描边，[phase] 为描边色相旋转角（度）。 */
+/**
+ * Liquid Glass 面板：半透明渐变填充 + 顶部高光 + 边缘折射双描边
+ * （外圈上/左亮、底部暗，内圈暗边），展开时一道高光扫过（[sheen] 0..1，-1 为无）。
+ * 静止时不动画、不重绘；真背景模糊由窗口 FLAG_BLUR_BEHIND（API 31+）提供。
+ */
 private class GlassPanelDrawable(
     private val cornerRadiusPx: Float,
     private val strokePx: Float
 ) : Drawable() {
 
-    var phase: Float = 0f
+    var sheen: Float = -1f
 
-    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
+    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val highlightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = strokePx * 1.5f
     }
-    private val highlightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
-    }
-    private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val innerRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = strokePx
+        color = Color.argb(70, 0, 0, 0)
     }
+    private val sheenPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
 
     override fun draw(canvas: Canvas) {
         val b = bounds
         val rect = RectF(
-            b.left + strokePx / 2, b.top + strokePx / 2,
-            b.right - strokePx / 2, b.bottom - strokePx / 2
+            b.left + strokePx, b.top + strokePx,
+            b.right - strokePx, b.bottom - strokePx
         )
+        // 半透明玻璃填充（透出窗口背后的真实模糊）
         fillPaint.shader = LinearGradient(
             b.left.toFloat(), b.top.toFloat(), b.right.toFloat(), b.bottom.toFloat(),
             intArrayOf(
-                Color.parseColor("#CC24344D"),
-                Color.parseColor("#B31B2942"),
-                Color.parseColor("#A60F1B2E")
+                Color.parseColor("#B82A3B57"),
+                Color.parseColor("#991E2C44"),
+                Color.parseColor("#8C142238")
             ), null, Shader.TileMode.CLAMP
         )
         canvas.drawRoundRect(rect, cornerRadiusPx, cornerRadiusPx, fillPaint)
-        // 顶部玻璃高光带
+        // 顶部玻璃高光
         highlightPaint.shader = LinearGradient(
-            b.left.toFloat(), b.top.toFloat(), b.left.toFloat(), b.top + b.height() * 0.42f,
-            intArrayOf(Color.argb(64, 255, 255, 255), Color.argb(0, 255, 255, 255)),
+            b.left.toFloat(), b.top.toFloat(), b.left.toFloat(), b.top + b.height() * 0.45f,
+            intArrayOf(Color.argb(72, 255, 255, 255), Color.argb(0, 255, 255, 255)),
             null, Shader.TileMode.CLAMP
         )
         canvas.drawRoundRect(rect, cornerRadiusPx, cornerRadiusPx, highlightPaint)
-        val colors = intArrayOf(
-            hsv(195f + phase * 0.15f), hsv(255f + phase * 0.15f),
-            hsv(195f + phase * 0.15f)
-        )
-        strokePaint.shader = LinearGradient(
+        // 展开时高光扫过
+        if (sheen in 0f..1f) {
+            val clip = Path().apply {
+                addRoundRect(rect, cornerRadiusPx, cornerRadiusPx, Path.Direction.CW)
+            }
+            canvas.save()
+            canvas.clipPath(clip)
+            val bandW = b.width() * 0.45f
+            val cx = b.left - bandW + (b.width() + bandW * 2) * sheen
+            sheenPaint.shader = LinearGradient(
+                cx - bandW, b.top.toFloat(), cx + bandW, b.bottom.toFloat(),
+                intArrayOf(
+                    Color.argb(0, 255, 255, 255),
+                    Color.argb(56, 255, 255, 255),
+                    Color.argb(0, 255, 255, 255)
+                ), null, Shader.TileMode.CLAMP
+            )
+            canvas.drawRect(
+                cx - bandW, b.top.toFloat(), cx + bandW, b.bottom.toFloat(), sheenPaint
+            )
+            canvas.restore()
+        }
+        // 边缘折射：外圈描边上/左高光、底部转暗
+        rimPaint.shader = LinearGradient(
             b.left.toFloat(), b.top.toFloat(), b.right.toFloat(), b.bottom.toFloat(),
-            colors, null, Shader.TileMode.CLAMP
+            intArrayOf(
+                Color.argb(215, 255, 255, 255),
+                Color.argb(110, 186, 230, 253),
+                Color.argb(45, 15, 23, 42)
+            ), null, Shader.TileMode.CLAMP
         )
-        canvas.drawRoundRect(rect, cornerRadiusPx, cornerRadiusPx, strokePaint)
+        canvas.drawRoundRect(rect, cornerRadiusPx, cornerRadiusPx, rimPaint)
+        // 内圈暗边，增强玻璃厚度感
+        val inner = RectF(rect).apply { inset(strokePx * 1.6f, strokePx * 1.6f) }
+        canvas.drawRoundRect(
+            inner, cornerRadiusPx - strokePx * 1.6f, cornerRadiusPx - strokePx * 1.6f,
+            innerRimPaint
+        )
     }
-
-    private fun hsv(hue: Float): Int =
-        Color.HSVToColor(150, floatArrayOf(((hue % 360f) + 360f) % 360f, 0.55f, 0.98f))
 
     override fun setAlpha(alpha: Int) {
         fillPaint.alpha = alpha
         highlightPaint.alpha = alpha
-        strokePaint.alpha = alpha
+        rimPaint.alpha = alpha
+        innerRimPaint.alpha = alpha
+        sheenPaint.alpha = alpha
     }
 
     override fun setColorFilter(colorFilter: android.graphics.ColorFilter?) {
         fillPaint.colorFilter = colorFilter
         highlightPaint.colorFilter = colorFilter
-        strokePaint.colorFilter = colorFilter
+        rimPaint.colorFilter = colorFilter
+        innerRimPaint.colorFilter = colorFilter
+        sheenPaint.colorFilter = colorFilter
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+}
+
+/**
+ * Liquid Glass 悬浮球：径向渐变模拟透镜折射，外圈亮边 + 内圈暗边双描边，
+ * 镜面高光位置由 [highlightX]/[highlightY]（-1..1）驱动，随拖动方向移动。
+ */
+private class LiquidGlassBallDrawable : Drawable() {
+
+    var success: Boolean = false
+    var highlightX: Float = 0f
+    var highlightY: Float = 0f
+
+    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val innerRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        color = Color.argb(80, 8, 20, 40)
+    }
+    private val specularPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val causticPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        color = Color.argb(120, 224, 242, 254)
+    }
+
+    override fun draw(canvas: Canvas) {
+        val b = bounds
+        val cx = b.exactCenterX()
+        val cy = b.exactCenterY()
+        val r = min(b.width(), b.height()) / 2f
+        val hx = cx - r * 0.38f + highlightX * r * 0.34f
+        val hy = cy - r * 0.42f + highlightY * r * 0.34f
+        // 透镜填充：径向渐变中心偏向高光，边缘加深模拟折射
+        fillPaint.shader = RadialGradient(
+            hx, hy, r * 1.55f,
+            if (success) {
+                intArrayOf(
+                    Color.parseColor("#D96EE7B7"),
+                    Color.parseColor("#B310B981"),
+                    Color.parseColor("#CC065F46")
+                )
+            } else {
+                intArrayOf(
+                    Color.parseColor("#CC67E8F9"),
+                    Color.parseColor("#A60EA5E9"),
+                    Color.parseColor("#B35B21B6")
+                )
+            },
+            floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP
+        )
+        canvas.drawCircle(cx, cy, r, fillPaint)
+        // 内圈暗边（玻璃厚度）
+        innerRimPaint.strokeWidth = r * 0.07f
+        canvas.drawCircle(cx, cy, r * 0.93f, innerRimPaint)
+        // 外圈亮边：上/左亮、底部暗
+        rimPaint.strokeWidth = r * 0.055f
+        rimPaint.shader = LinearGradient(
+            b.left.toFloat(), b.top.toFloat(), b.right.toFloat(), b.bottom.toFloat(),
+            intArrayOf(
+                Color.argb(235, 255, 255, 255),
+                Color.argb(120, 186, 230, 253),
+                Color.argb(60, 30, 27, 75)
+            ), null, Shader.TileMode.CLAMP
+        )
+        canvas.drawCircle(cx, cy, r * 0.985f, rimPaint)
+        // 底部焦散亮弧
+        causticPaint.strokeWidth = r * 0.06f
+        canvas.drawArc(
+            RectF(cx - r * 0.78f, cy - r * 0.78f, cx + r * 0.78f, cy + r * 0.78f),
+            35f, 70f, false, causticPaint
+        )
+        // 镜面高光（随拖动移动的椭圆亮斑）
+        specularPaint.shader = RadialGradient(
+            hx, hy, r * 0.42f,
+            intArrayOf(Color.argb(215, 255, 255, 255), Color.argb(0, 255, 255, 255)),
+            null, Shader.TileMode.CLAMP
+        )
+        canvas.save()
+        canvas.rotate(-28f, hx, hy)
+        canvas.drawOval(
+            RectF(hx - r * 0.34f, hy - r * 0.2f, hx + r * 0.34f, hy + r * 0.2f),
+            specularPaint
+        )
+        canvas.restore()
+    }
+
+    override fun setAlpha(alpha: Int) {
+        fillPaint.alpha = alpha
+        rimPaint.alpha = alpha
+        innerRimPaint.alpha = alpha
+        specularPaint.alpha = alpha
+        causticPaint.alpha = alpha
+    }
+
+    override fun setColorFilter(colorFilter: android.graphics.ColorFilter?) {
+        fillPaint.colorFilter = colorFilter
+        rimPaint.colorFilter = colorFilter
+        innerRimPaint.colorFilter = colorFilter
+        specularPaint.colorFilter = colorFilter
+        causticPaint.colorFilter = colorFilter
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+}
+
+/**
+ * Liquid Glass 按钮：半透明渐变 + 折射双描边 + 顶部高光，
+ * 按压时 [sheen] 0..1 驱动一道高光扫过，静止时零重绘。
+ */
+private class LiquidGlassButtonDrawable(
+    private val base: Int,
+    private val cornerRadiusPx: Float,
+    private val strokePx: Float
+) : Drawable() {
+
+    var sheen: Float = -1f
+
+    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val highlightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = strokePx * 1.2f
+    }
+    private val innerRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = strokePx
+        color = Color.argb(64, 0, 0, 0)
+    }
+    private val sheenPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+
+    override fun draw(canvas: Canvas) {
+        val b = bounds
+        val rect = RectF(
+            b.left + strokePx, b.top + strokePx,
+            b.right - strokePx, b.bottom - strokePx
+        )
+        val light = Color.argb(205, Color.red(base), Color.green(base), Color.blue(base))
+        val deep = Color.argb(
+            160, Color.red(base) / 2, Color.green(base) / 2, Color.blue(base) / 2
+        )
+        fillPaint.shader = LinearGradient(
+            b.left.toFloat(), b.top.toFloat(), b.right.toFloat(), b.bottom.toFloat(),
+            intArrayOf(light, deep), null, Shader.TileMode.CLAMP
+        )
+        canvas.drawRoundRect(rect, cornerRadiusPx, cornerRadiusPx, fillPaint)
+        highlightPaint.shader = LinearGradient(
+            b.left.toFloat(), b.top.toFloat(), b.left.toFloat(), b.top + b.height() * 0.55f,
+            intArrayOf(Color.argb(66, 255, 255, 255), Color.argb(0, 255, 255, 255)),
+            null, Shader.TileMode.CLAMP
+        )
+        canvas.drawRoundRect(rect, cornerRadiusPx, cornerRadiusPx, highlightPaint)
+        if (sheen in 0f..1f) {
+            val clip = Path().apply {
+                addRoundRect(rect, cornerRadiusPx, cornerRadiusPx, Path.Direction.CW)
+            }
+            canvas.save()
+            canvas.clipPath(clip)
+            val bandW = b.width() * 0.4f
+            val cx = b.left - bandW + (b.width() + bandW * 2) * sheen
+            sheenPaint.shader = LinearGradient(
+                cx - bandW, b.top.toFloat(), cx + bandW, b.bottom.toFloat(),
+                intArrayOf(
+                    Color.argb(0, 255, 255, 255),
+                    Color.argb(84, 255, 255, 255),
+                    Color.argb(0, 255, 255, 255)
+                ), null, Shader.TileMode.CLAMP
+            )
+            canvas.drawRect(cx - bandW, b.top.toFloat(), cx + bandW, b.bottom.toFloat(), sheenPaint)
+            canvas.restore()
+        }
+        rimPaint.shader = LinearGradient(
+            b.left.toFloat(), b.top.toFloat(), b.right.toFloat(), b.bottom.toFloat(),
+            intArrayOf(
+                Color.argb(200, 255, 255, 255),
+                Color.argb(90, 186, 230, 253),
+                Color.argb(40, 15, 23, 42)
+            ), null, Shader.TileMode.CLAMP
+        )
+        canvas.drawRoundRect(rect, cornerRadiusPx, cornerRadiusPx, rimPaint)
+        val inner = RectF(rect).apply { inset(strokePx * 1.4f, strokePx * 1.4f) }
+        canvas.drawRoundRect(
+            inner, cornerRadiusPx - strokePx * 1.4f, cornerRadiusPx - strokePx * 1.4f,
+            innerRimPaint
+        )
+    }
+
+    override fun setAlpha(alpha: Int) {
+        fillPaint.alpha = alpha
+        highlightPaint.alpha = alpha
+        rimPaint.alpha = alpha
+        innerRimPaint.alpha = alpha
+        sheenPaint.alpha = alpha
+    }
+
+    override fun setColorFilter(colorFilter: android.graphics.ColorFilter?) {
+        fillPaint.colorFilter = colorFilter
+        highlightPaint.colorFilter = colorFilter
+        rimPaint.colorFilter = colorFilter
+        innerRimPaint.colorFilter = colorFilter
+        sheenPaint.colorFilter = colorFilter
     }
 
     @Deprecated("Deprecated in Java")
