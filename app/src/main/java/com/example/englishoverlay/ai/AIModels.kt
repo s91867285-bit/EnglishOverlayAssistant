@@ -99,4 +99,3 @@ object AIService {
  }
  suspend fun testConnection(config:AIConfig):Result<String> = runCatching { if(config.apiKey.isBlank())throw AIError.NoKey(); val r=withTimeout(config.timeoutSec*1000){withContext(Dispatchers.IO){provider(config).chat(config,AIRequest("只回复 OK","连接测试",false))}}; r.text.take(120) }
  fun cancelAll(){cache.clear()}
-}
