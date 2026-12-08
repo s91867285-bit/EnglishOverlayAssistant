@@ -6,9 +6,9 @@
     android:id="@+id/panelRoot"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:background="#F2111826"
+    android:background="@android:color/transparent"
     android:orientation="vertical"
-    android:padding="16dp">
+    android:padding="18dp">
 
     <!-- 标题栏（可拖动面板） -->
     <LinearLayout
@@ -33,7 +33,7 @@
             android:id="@+id/tvAiStatus"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:background="#26314A"
+            android:background="@drawable/bg_glass_chip"
             android:paddingStart="10dp"
             android:paddingTop="4dp"
             android:paddingEnd="10dp"
@@ -48,7 +48,7 @@
         android:id="@+id/tvEnglish"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:background="#1A2438"
+        android:background="@drawable/bg_glass_card_soft"
         android:clickable="true"
         android:focusable="true"
         android:lineSpacingMultiplier="1.25"
@@ -66,7 +66,7 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="8dp"
-        android:background="#16202F"
+        android:background="@drawable/bg_glass_card_soft"
         android:lineSpacingMultiplier="1.25"
         android:maxHeight="120dp"
         android:minHeight="40dp"
@@ -88,7 +88,7 @@
             android:layout_width="0dp"
             android:layout_height="50dp"
             android:layout_weight="1"
-            android:background="#0EA5E9"
+            android:background="@drawable/bg_glass_button_primary"
             android:text="朗读"
             android:textColor="#FFFFFF"
             android:textSize="16sp"
@@ -109,7 +109,7 @@
             android:layout_height="48dp"
             android:layout_marginEnd="8dp"
             android:layout_weight="1.2"
-            android:background="#164E63"
+            android:background="@drawable/bg_glass_button"
             android:text="开始记忆"
             android:textColor="#A5F3FC"
             android:textSize="15sp" />
@@ -120,7 +120,7 @@
             android:layout_height="48dp"
             android:layout_marginEnd="8dp"
             android:layout_weight="1"
-            android:background="#26314A"
+            android:background="@drawable/bg_glass_chip"
             android:text="收起"
             android:textColor="#CBD5E1"
             android:textSize="15sp" />
@@ -130,7 +130,7 @@
             android:layout_width="0dp"
             android:layout_height="48dp"
             android:layout_weight="1"
-            android:background="#3B1D2A"
+            android:background="@drawable/bg_glass_warning"
             android:text="关闭"
             android:textColor="#FDA4AF"
             android:textSize="15sp" />

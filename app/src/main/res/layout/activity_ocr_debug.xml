@@ -2,7 +2,7 @@
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#0B1220">
+    android:background="@drawable/bg_app_gradient">
 
     <LinearLayout
         android:layout_width="match_parent"
@@ -31,7 +31,9 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
-            android:text="刷新最新识别结果" />
+            android:text="刷新最新识别结果" 
+            android:background="@drawable/bg_glass_button"
+            android:textColor="#E8F4FF" />
 
         <ImageView
             android:id="@+id/ivDebugShot"

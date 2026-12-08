@@ -27,6 +27,16 @@
         android:layout_gravity="center"
         android:elevation="6dp">
 
+        <View
+            android:id="@+id/vBallHighlight"
+            android:layout_width="20dp"
+            android:layout_height="12dp"
+            android:layout_gravity="top|start"
+            android:layout_marginStart="7dp"
+            android:layout_marginTop="5dp"
+            android:alpha="0.55"
+            android:background="@drawable/bg_ball_highlight" />
+
         <ImageView
             android:id="@+id/ivBallIcon"
             android:layout_width="26dp"

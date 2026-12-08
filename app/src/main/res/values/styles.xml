@@ -1,6 +1,14 @@
 <resources>
  <style name="Theme.EnglishOverlay" parent="Theme.MaterialComponents.DayNight.NoActionBar">
-  <item name="colorPrimary">#536DFE</item><item name="colorPrimaryVariant">#304FFE</item><item name="colorSecondary">#00D4FF</item>
-  <item name="android:fontFamily">sans</item><item name="android:windowLightStatusBar">false</item><item name="android:statusBarColor">#10131C</item><item name="android:navigationBarColor">#10131C</item>
+  <item name="colorPrimary">#38BDF8</item>
+  <item name="colorPrimaryVariant">#1D4ED8</item>
+  <item name="colorSecondary">#A78BFA</item>
+  <item name="android:fontFamily">sans</item>
+  <item name="android:windowBackground">@drawable/bg_app_gradient</item>
+  <item name="android:windowLightStatusBar">false</item>
+  <item name="android:statusBarColor">#0B1220</item>
+  <item name="android:navigationBarColor">#0B1220</item>
+  <item name="android:textColorPrimary">#E8F4FF</item>
+  <item name="android:textColorSecondary">#94A3B8</item>
  </style>
 </resources>

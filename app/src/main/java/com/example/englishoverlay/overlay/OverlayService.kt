@@ -88,10 +88,9 @@ class OverlayService : Service() {
     private var ringInner: View? = null
     private var ringOuter: View? = null
 
-    private var panelBorder: RgbBorderDrawable? = null
+    private var panelBorder: GlassPanelDrawable? = null
     private var rgbAnimator: ValueAnimator? = null
     private var scanAnimator: ValueAnimator? = null
-    private var snapAnimator: ValueAnimator? = null
     private var successRestore: Runnable? = null
 
     /** 记忆 session 的串行操作链（开始/结束/保存排队执行，避免竞态）。 */
@@ -149,7 +148,6 @@ class OverlayService : Service() {
         isPanelVisible = false
         scanAnimator?.cancel()
         rgbAnimator?.cancel()
-        snapAnimator?.cancel()
         successRestore?.let { mainHandler.removeCallbacks(it) }
         runCatching { SpeechHub.manager.stop() }
         ballView?.let { runCatching { windowManager.removeView(it) } }
@@ -197,7 +195,7 @@ class OverlayService : Service() {
             x = screenWidth() - dp(76)
             y = dp(180)
         }
-        attachDrag(view, params, onClick = { expandPanel() }, snapToEdge = true)
+        attachDrag(view, params, onClick = { expandPanel() })
         ballView = view
         ballParams = params
         windowManager.addView(view, params)
@@ -214,10 +212,10 @@ class OverlayService : Service() {
         btnCollapse = view.findViewById(R.id.btnCollapse)
         btnClose = view.findViewById(R.id.btnClose)
 
-        panelBorder = RgbBorderDrawable(cornerRadiusPx = dp(20).toFloat(), strokePx = dp(2).toFloat())
+        panelBorder = GlassPanelDrawable(cornerRadiusPx = dp(28).toFloat(), strokePx = dp(1).toFloat())
+        view.elevation = dp(16).toFloat()
         view.background = panelBorder
-        view.findViewById<TextView>(R.id.tvAiStatus).background =
-            roundedDrawable(Color.parseColor("#26314A"), dp(12))
+        // 状态 chip 背景由布局 bg_glass_chip 提供。
 
         listOf(tvEnglish, tvTranslation).forEach { tv ->
             tv?.movementMethod = ScrollingMovementMethod()
@@ -230,7 +228,7 @@ class OverlayService : Service() {
         btnClose?.setOnClickListener { closeOverlay() }
         listOf(btnPlay, btnMemory, btnCollapse, btnClose).forEach { btn ->
             btn?.let {
-                it.background = roundedDrawable(buttonColor(it.id), dp(14))
+                it.background = glassButtonDrawable(buttonColor(it.id))
                 attachElastic(it)
             }
         }
@@ -240,9 +238,14 @@ class OverlayService : Service() {
         val params = baseParams(panelWidth(), WindowManager.LayoutParams.WRAP_CONTENT).apply {
             x = ((screenWidth() - panelWidth()) / 2).coerceAtLeast(0)
             y = dp(110)
+            // API 31+ 真毛玻璃：模糊面板后方内容；低版本靠半透明渐变模拟。
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                flags = flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
+                blurBehindRadius = dp(28)
+            }
         }
         // 拖标题栏移动面板。
-        attachDrag(view.findViewById(R.id.panelHeader), params, onClick = null, snapToEdge = false) {
+        attachDrag(view.findViewById(R.id.panelHeader), params, onClick = null) {
             panelView?.let { safeUpdateLayout(it, params) }
         }
         view.visibility = View.GONE
@@ -642,7 +645,6 @@ class OverlayService : Service() {
         handle: View,
         params: WindowManager.LayoutParams,
         onClick: (() -> Unit)?,
-        snapToEdge: Boolean,
         onMoved: (() -> Unit)? = null
     ) {
         var downRawX = 0f
@@ -653,7 +655,6 @@ class OverlayService : Service() {
         handle.setOnTouchListener { view, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    snapAnimator?.cancel()
                     downRawX = event.rawX
                     downRawY = event.rawY
                     startX = params.x
@@ -666,10 +667,12 @@ class OverlayService : Service() {
                     val dy = event.rawY - downRawY
                     if (!dragging && abs(dx) + abs(dy) > dp(8)) dragging = true
                     if (dragging) {
+                        val clampW = if (params.width > 0) params.width else view.width
+                        val clampH = if (onMoved != null) dp(160) else view.height
                         params.x = (startX + dx).toInt()
-                            .coerceIn(0, (screenWidth() - dp(48)).coerceAtLeast(0))
+                            .coerceIn(0, (screenWidth() - clampW).coerceAtLeast(0))
                         params.y = (startY + dy).toInt()
-                            .coerceIn(0, (screenHeight() - dp(48)).coerceAtLeast(0))
+                            .coerceIn(0, (screenHeight() - clampH).coerceAtLeast(0))
                         if (onMoved != null) onMoved() else { safeUpdateLayout(view, params); publishBallNorm() }
                     }
                     true
@@ -677,9 +680,8 @@ class OverlayService : Service() {
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     if (!dragging && event.actionMasked == MotionEvent.ACTION_UP) {
                         onClick?.invoke()
-                    } else if (dragging && snapToEdge) {
-                        snapBallToEdge(view, params)
                     }
+                    // 拖到哪停在哪：不吸附边缘，仅在拖动中做屏幕边界钳制。
                     true
                 }
                 else -> false
@@ -699,24 +701,6 @@ class OverlayService : Service() {
         )
     }
 
-    private fun snapBallToEdge(view: View, params: WindowManager.LayoutParams) {
-        val targetX = if (params.x + view.width / 2 < screenWidth() / 2) {
-            0
-        } else {
-            (screenWidth() - view.width).coerceAtLeast(0)
-        }
-        snapAnimator?.cancel()
-        snapAnimator = ValueAnimator.ofInt(params.x, targetX).apply {
-            duration = 220
-            interpolator = DecelerateInterpolator()
-            addUpdateListener { anim ->
-                params.x = anim.animatedValue as Int
-                safeUpdateLayout(view, params)
-                publishBallNorm()
-            }
-            start()
-        }
-    }
 
     /** 按钮按下缩小、松开弹性回弹（不消费事件，点击照常触发）。 */
     private fun attachElastic(button: Button) {
@@ -734,34 +718,40 @@ class OverlayService : Service() {
 
     // ---------------- drawable 工厂 ----------------
 
-    private fun roundedDrawable(color: Int, radiusPx: Int): GradientDrawable =
-        GradientDrawable().apply {
+    /** 玻璃按钮：半透明渐变 + 细白描边。 */
+    private fun glassButtonDrawable(base: Int): GradientDrawable {
+        val light = Color.argb(215, Color.red(base), Color.green(base), Color.blue(base))
+        val deep = Color.argb(165, Color.red(base) / 2, Color.green(base) / 2, Color.blue(base) / 2)
+        return GradientDrawable(
+            GradientDrawable.Orientation.TL_BR, intArrayOf(light, deep)
+        ).apply {
             shape = GradientDrawable.RECTANGLE
-            cornerRadius = radiusPx.toFloat()
-            setColor(color)
+            cornerRadius = dp(18).toFloat()
+            setStroke(dp(1), Color.argb(110, 255, 255, 255))
         }
+    }
 
     private fun ballCoreDrawable(success: Boolean): GradientDrawable =
         GradientDrawable(
             GradientDrawable.Orientation.TL_BR,
             if (success) {
-                intArrayOf(Color.parseColor("#34D399"), Color.parseColor("#059669"))
+                intArrayOf(Color.parseColor("#CC34D399"), Color.parseColor("#B3059669"))
             } else {
                 intArrayOf(
-                    Color.parseColor("#22D3EE"),
-                    Color.parseColor("#0EA5E9"),
-                    Color.parseColor("#8B5CF6")
+                    Color.parseColor("#B322D3EE"),
+                    Color.parseColor("#990EA5E9"),
+                    Color.parseColor("#B38B5CF6")
                 )
             }
         ).apply {
             shape = GradientDrawable.OVAL
-            setStroke(dp(2), Color.argb(160, 255, 255, 255))
+            setStroke(dp(1), Color.argb(200, 255, 255, 255))
         }
 
     private fun ringDrawable(): GradientDrawable = GradientDrawable().apply {
         shape = GradientDrawable.OVAL
         setColor(Color.TRANSPARENT)
-        setStroke(dp(2), Color.parseColor("#22D3EE"))
+        setStroke(dp(1), Color.argb(170, 125, 211, 252))
     }
 
     // ---------------- 工具 ----------------
@@ -808,8 +798,8 @@ class OverlayService : Service() {
     }
 }
 
-/** 深色填充 + RGB 渐变描边的圆角矩形背景，[phase] 为色相旋转角（度）。 */
-private class RgbBorderDrawable(
+/** 玻璃面板：半透明渐变填充 + 顶部高光 + 细渐变描边，[phase] 为描边色相旋转角（度）。 */
+private class GlassPanelDrawable(
     private val cornerRadiusPx: Float,
     private val strokePx: Float
 ) : Drawable() {
@@ -817,7 +807,9 @@ private class RgbBorderDrawable(
     var phase: Float = 0f
 
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#F2111826")
+        style = Paint.Style.FILL
+    }
+    private val highlightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
     }
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -831,9 +823,25 @@ private class RgbBorderDrawable(
             b.left + strokePx / 2, b.top + strokePx / 2,
             b.right - strokePx / 2, b.bottom - strokePx / 2
         )
+        fillPaint.shader = LinearGradient(
+            b.left.toFloat(), b.top.toFloat(), b.right.toFloat(), b.bottom.toFloat(),
+            intArrayOf(
+                Color.parseColor("#CC24344D"),
+                Color.parseColor("#B31B2942"),
+                Color.parseColor("#A60F1B2E")
+            ), null, Shader.TileMode.CLAMP
+        )
         canvas.drawRoundRect(rect, cornerRadiusPx, cornerRadiusPx, fillPaint)
+        // 顶部玻璃高光带
+        highlightPaint.shader = LinearGradient(
+            b.left.toFloat(), b.top.toFloat(), b.left.toFloat(), b.top + b.height() * 0.42f,
+            intArrayOf(Color.argb(64, 255, 255, 255), Color.argb(0, 255, 255, 255)),
+            null, Shader.TileMode.CLAMP
+        )
+        canvas.drawRoundRect(rect, cornerRadiusPx, cornerRadiusPx, highlightPaint)
         val colors = intArrayOf(
-            hsv(190f + phase), hsv(260f + phase), hsv(320f + phase), hsv(190f + phase)
+            hsv(195f + phase * 0.15f), hsv(255f + phase * 0.15f),
+            hsv(195f + phase * 0.15f)
         )
         strokePaint.shader = LinearGradient(
             b.left.toFloat(), b.top.toFloat(), b.right.toFloat(), b.bottom.toFloat(),
@@ -843,15 +851,17 @@ private class RgbBorderDrawable(
     }
 
     private fun hsv(hue: Float): Int =
-        Color.HSVToColor(floatArrayOf(((hue % 360f) + 360f) % 360f, 0.75f, 0.95f))
+        Color.HSVToColor(150, floatArrayOf(((hue % 360f) + 360f) % 360f, 0.55f, 0.98f))
 
     override fun setAlpha(alpha: Int) {
         fillPaint.alpha = alpha
+        highlightPaint.alpha = alpha
         strokePaint.alpha = alpha
     }
 
     override fun setColorFilter(colorFilter: android.graphics.ColorFilter?) {
         fillPaint.colorFilter = colorFilter
+        highlightPaint.colorFilter = colorFilter
         strokePaint.colorFilter = colorFilter
     }
 

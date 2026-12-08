@@ -2,7 +2,7 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#0F172A"
+    android:background="@drawable/bg_app_gradient"
     android:orientation="vertical"
     android:padding="16dp">
 
@@ -34,7 +34,9 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:text="重新处理待处理条目" />
+            android:text="重新处理待处理条目" 
+            android:background="@drawable/bg_glass_button"
+            android:textColor="#E8F4FF" />
 
         <Button
             android:id="@+id/btnClearAll"
@@ -42,7 +44,9 @@
             android:layout_height="wrap_content"
             android:layout_marginStart="10dp"
             android:layout_weight="1"
-            android:text="全部清空" />
+            android:text="全部清空" 
+            android:background="@drawable/bg_glass_button"
+            android:textColor="#E8F4FF" />
     </LinearLayout>
 
     <FrameLayout
