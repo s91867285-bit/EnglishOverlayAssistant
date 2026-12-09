@@ -962,8 +962,7 @@ private class GlassPanelDrawable(
                 Color.argb(118, 255, 255, 255),
                 Color.argb(38, 255, 255, 255),
                 Color.argb(0, 255, 255, 255)
-            ), floatArrayOf(0f, 0.35f, 1f),
-            null, Shader.TileMode.CLAMP
+            ), floatArrayOf(0f, 0.35f, 1f), Shader.TileMode.CLAMP
         )
         canvas.drawRoundRect(rect, cornerRadiusPx, cornerRadiusPx, highlightPaint)
         // 底部焦散：下边缘一道柔和的青白反光，模拟光线穿过玻璃底部汇聚。
