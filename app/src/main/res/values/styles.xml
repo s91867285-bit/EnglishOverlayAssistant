@@ -5,6 +5,9 @@
   <item name="colorSecondary">#A78BFA</item>
   <item name="android:fontFamily">sans</item>
   <item name="android:windowBackground">@drawable/bg_app_gradient</item>
+  <item name="android:windowIsTranslucent">false</item>
+  <item name="android:backgroundDimEnabled">false</item>
+  <item name="android:colorBackground">#0B1220</item>
   <item name="android:windowLightStatusBar">false</item>
   <item name="android:statusBarColor">#0B1220</item>
   <item name="android:navigationBarColor">#0B1220</item>

@@ -62,8 +62,9 @@ import kotlin.math.min
  * 进入记忆后朗读按钮立即变「朗读并记忆」；只有点它才保存到当前 session，
  * AI 未完成时先存 PENDING；结束记忆关闭 session。开始/结束记忆本身不保存任何内容。
  *
- * [isPanelVisible] 供 ScreenCaptureService 参考：面板展开时暂停 OCR，
- * 避免把面板上的英文识别回去；收起为无文字悬浮球后恢复识别。
+ * 面板展开期间持续实时识别：上报面板矩形供流水线排除面板自身，
+ * 班级小管家切句触发新帧自动更新；另有约 1.8 秒周期兜底触发，
+ * 内容未变化不重复翻译。收起/关闭停止实时触发。
  */
 class OverlayService : Service() {
 
@@ -81,6 +82,7 @@ class OverlayService : Service() {
     private var tvTranslation: TextView? = null
     private var tvAiStatus: TextView? = null
     private var btnPlay: Button? = null
+    private var btnReRecognize: Button? = null
     private var btnMemory: Button? = null
     private var btnCollapse: Button? = null
     private var btnClose: Button? = null
@@ -146,10 +148,13 @@ class OverlayService : Service() {
                 safeUpdateLayout(view, p)
             }
         }
+        if (isPanelVisible) publishPanelRect()
     }
 
     override fun onDestroy() {
         isPanelVisible = false
+        stopRealtimeRecognize()
+        AppState.panelRectNorm = null
         scanAnimator?.cancel()
         sheenAnimator?.cancel()
         highlightAnimator?.cancel()
@@ -220,6 +225,7 @@ class OverlayService : Service() {
         tvTranslation = view.findViewById(R.id.tvTranslation)
         tvAiStatus = view.findViewById(R.id.tvAiStatus)
         btnPlay = view.findViewById(R.id.btnPlay)
+        btnReRecognize = view.findViewById(R.id.btnReRecognize)
         btnMemory = view.findViewById(R.id.btnMemory)
         btnCollapse = view.findViewById(R.id.btnCollapse)
         btnClose = view.findViewById(R.id.btnClose)
@@ -235,10 +241,11 @@ class OverlayService : Service() {
         }
 
         btnPlay?.setOnClickListener { onPlayClicked() }
+        btnReRecognize?.setOnClickListener { forceReRecognize() }
         btnMemory?.setOnClickListener { onMemoryClicked() }
         btnCollapse?.setOnClickListener { collapsePanel() }
         btnClose?.setOnClickListener { closeOverlay() }
-        listOf(btnPlay, btnMemory, btnCollapse, btnClose).forEach { btn ->
+        listOf(btnPlay, btnReRecognize, btnMemory, btnCollapse, btnClose).forEach { btn ->
             btn?.let {
                 it.background = glassButtonDrawable(buttonColor(it.id))
                 attachElastic(it)
@@ -521,7 +528,10 @@ class OverlayService : Service() {
         val panel = panelView ?: return
         val ball = ballView ?: return
         if (isPanelVisible) return
-        isPanelVisible = true // 先标记，OCR 立即暂停，避免识别到面板
+        isPanelVisible = true
+        AppState.ballNorm = null // 球已隐藏，不再排除球区域
+        publishPanelRect()
+        startRealtimeRecognize()
         panel.animate().cancel()
         ball.animate().cancel()
         panel.visibility = View.VISIBLE
@@ -545,10 +555,78 @@ class OverlayService : Service() {
         startSheenAnimation()
     }
 
+    // ---------------- 面板展开实时识别 ----------------
+
+    private var realtimeRunnable: Runnable? = null
+    private var nudgeDirection = 1
+
+    /** 上报展开面板归一化矩形，OCR 流水线据此排除面板自身文字。 */
+    private fun publishPanelRect() {
+        val p = panelParams ?: return
+        val sw = screenWidth().coerceAtLeast(1)
+        val sh = screenHeight().coerceAtLeast(1)
+        val panelH = panelView?.height?.takeIf { it > 0 } ?: dp(340)
+        AppState.panelRectNorm = floatArrayOf(
+            p.x.toFloat() / sw,
+            p.y.toFloat() / sh,
+            (p.x + p.width).toFloat() / sw,
+            (p.y + panelH).toFloat() / sh
+        )
+    }
+
+    /**
+     * 展开期间约 1.8 秒检查一次：屏幕内容变化（切句）本身会触发新帧；
+     * 若超过约 1.6 秒没有新 OCR 结果（帧被节流丢弃或画面静止），
+     * 以面板 1px 微移强制触发一帧。识别在捕获服务串行执行，不重叠。
+     * 面板不隐藏、无闪烁，触摸不受影响。
+     */
+    private fun startRealtimeRecognize() {
+        stopRealtimeRecognize()
+        val runnable = object : Runnable {
+            override fun run() {
+                if (!isPanelVisible) return
+                publishPanelRect()
+                val idleMs = SystemClock.elapsedRealtime() - AppState.lastOcrAtMs
+                if (idleMs > REALTIME_IDLE_MS) nudgePanelForFrame()
+                mainHandler.postDelayed(this, REALTIME_INTERVAL_MS)
+            }
+        }
+        realtimeRunnable = runnable
+        mainHandler.postDelayed(runnable, REALTIME_INTERVAL_MS)
+    }
+
+    private fun stopRealtimeRecognize() {
+        realtimeRunnable?.let { mainHandler.removeCallbacks(it) }
+        realtimeRunnable = null
+    }
+
+    /** 面板左右 1px 交替微移，触发一帧屏幕捕获（肉眼基本无感）。 */
+    private fun nudgePanelForFrame() {
+        val view = panelView ?: return
+        val p = panelParams ?: return
+        nudgeDirection = -nudgeDirection
+        p.x = (p.x + nudgeDirection)
+            .coerceIn(0, (screenWidth() - p.width).coerceAtLeast(0))
+        safeUpdateLayout(view, p)
+        publishPanelRect()
+    }
+
+    /** 手动重新识别：立即强制触发一帧，结果自动更新面板。 */
+    private fun forceReRecognize() {
+        if (!isPanelVisible) return
+        tvAiStatus?.text = "正在识别"
+        publishPanelRect()
+        nudgePanelForFrame()
+        mainHandler.postDelayed({
+            if (isPanelVisible) nudgePanelForFrame()
+        }, 450)
+    }
+
     private fun collapsePanel() {
         val panel = panelView ?: return
         val ball = ballView ?: return
         if (!isPanelVisible) return
+        stopRealtimeRecognize()
         panel.animate().cancel()
         ball.animate().cancel()
         panel.animate().alpha(0f).scaleX(0.85f).scaleY(0.85f)
@@ -556,7 +634,8 @@ class OverlayService : Service() {
             .setInterpolator(DecelerateInterpolator())
             .withEndAction {
                 panel.visibility = View.GONE
-                // 动画结束面板真正消失后才恢复 OCR，避免最后一帧识别到面板。
+                AppState.panelRectNorm = null
+                publishBallNorm()
                 isPanelVisible = false
                 stopSheenAnimation()
             }
@@ -813,11 +892,13 @@ class OverlayService : Service() {
                         params.y = (startY + dy).toInt()
                             .coerceIn(0, (screenHeight() - panelH).coerceAtLeast(0))
                         panelView?.let { safeUpdateLayout(it, params) }
+                        publishPanelRect()
                     }
                     true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     dragging = false
+                    publishPanelRect()
                     true
                 }
                 else -> false
@@ -893,12 +974,14 @@ class OverlayService : Service() {
     companion object {
         private const val TAG = "OverlayService"
         private const val SAVE_DEDUPE_MS = 2000L
+        private const val REALTIME_INTERVAL_MS = 1800L
+        private const val REALTIME_IDLE_MS = 1600L
 
         // MemoryItem.status 取值（见 SPEC memory 包），用字面量避免对实体类的耦合。
         private const val STATUS_PENDING = "PENDING"
         private const val STATUS_DONE = "DONE"
 
-        /** 面板是否展开。ScreenCaptureService 据此暂停 OCR，避免识别到面板自身。 */
+        /** 面板是否展开（展开期间实时识别，面板区域由流水线排除）。 */
         @Volatile
         var isPanelVisible: Boolean = false
             private set

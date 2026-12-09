@@ -285,8 +285,9 @@ class ScreenCaptureService : Service() {
         try {
             val now = SystemClock.elapsedRealtime()
             val throttled = now - lastProcessAtMs < THROTTLE_MS
-            // 面板展开时暂停识别，避免识别到面板自身的英文形成回环。
-            if (throttled || OverlayService.isPanelVisible || !ocrBusy.compareAndSet(false, true)) {
+            // 面板展开时也持续实时识别：流水线按面板矩形排除面板自身区域，
+            // 班级小管家切到下一句时屏幕变化触发新帧，自动更新面板。
+            if (throttled || !ocrBusy.compareAndSet(false, true)) {
                 return // finally 里关闭 image 丢弃这一帧
             }
             lastProcessAtMs = now
@@ -303,7 +304,7 @@ class ScreenCaptureService : Service() {
                     val startedAt = SystemClock.elapsedRealtime()
                     val blocks = ocrEngine?.recognizeBlocks(scaled) ?: emptyList()
                     val result = OcrPipeline.process(
-                        blocks, scaled.width, scaled.height, AppState.ballNorm
+                        blocks, scaled.width, scaled.height, AppState.ballNorm, AppState.panelRectNorm
                     )
                     result.elapsedMs = SystemClock.elapsedRealtime() - startedAt
                     AppState.ocrDebugResult.value = result
@@ -314,6 +315,8 @@ class ScreenCaptureService : Service() {
                         AppState.ocrDebugBitmap = copy
                     }
                     handleOcrResult(result)
+                    AppState.lastOcrAtMs = SystemClock.elapsedRealtime()
+                    AppState.ocrFrameSeq.value += 1
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -363,7 +366,7 @@ class ScreenCaptureService : Service() {
 
         if (segments.isEmpty()) {
             emptyStreak++
-            if (emptyStreak >= EMPTY_CLEAR_THRESHOLD && lastSegments.isNotEmpty()) {
+            if (emptyStreak >= (if (OverlayService.isPanelVisible) EMPTY_CLEAR_THRESHOLD_PANEL else EMPTY_CLEAR_THRESHOLD) && lastSegments.isNotEmpty()) {
                 lastSegments = emptyList()
                 aiJob?.cancel()
                 AppState.segments.value = emptyList()
@@ -375,7 +378,7 @@ class ScreenCaptureService : Service() {
         }
         emptyStreak = 0
 
-        if (segments == lastSegments) return // 内容没变，不重复触发 AI
+        if (normalizeSegments(segments) == normalizeSegments(lastSegments)) return // 内容没变（忽略标点/大小写抖动），不重复翻译、不闪烁
         lastSegments = segments
         AppState.segments.value = segments
         // 新内容到来，先清掉旧的纠错/翻译，避免面板显示错位。
@@ -384,6 +387,10 @@ class ScreenCaptureService : Service() {
 
         triggerTranslation(segments)
     }
+
+    private fun normalizeSegments(segments: List<String>): String =
+        segments.joinToString(" ").lowercase().replace(Regex("[^a-z0-9 ]"), " ")
+            .replace(Regex("\\s+"), " ").trim()
 
     private fun triggerTranslation(segments: List<String>) {
         aiJob?.cancel()
@@ -510,14 +517,16 @@ class ScreenCaptureService : Service() {
         private const val NOTIFICATION_ID = 1001
         private const val VIRTUAL_DISPLAY_NAME = "EnglishOverlayCapture"
 
-        /** 帧节流下限：两次 OCR 至少间隔 1200ms。 */
-        private const val THROTTLE_MS = 1200L
+        /** 帧节流下限：两次 OCR 至少间隔 1400ms（面板展开实时识别约 1.5~2 秒一帧）。 */
+        private const val THROTTLE_MS = 1400L
 
         /** OCR 输入最大宽度。 */
         private const val MAX_OCR_WIDTH = 1080
 
         /** 连续多少帧无英文才清空已识别内容。 */
         private const val EMPTY_CLEAR_THRESHOLD = 2
+        /** 面板展开实时识别时多等几帧空结果再清空，避免切句过渡帧闪烁。 */
+        private const val EMPTY_CLEAR_THRESHOLD_PANEL = 4
 
         const val ACTION_START = "com.example.englishoverlay.action.START_CAPTURE"
         const val ACTION_STOP = "com.example.englishoverlay.action.STOP_CAPTURE"

@@ -130,6 +130,18 @@ class OcrPipelineTest {
     }
 
     @Test
+    fun scenario9b_expandedPanelRegion_excludedForRealtime() {
+        // 面板展开实时识别：面板内的旧英文不得被识别回去，面板外新句正常识别。
+        val blocks = listOf(
+            block("Could you be our guide?", 120, 700, 960, 790),
+            block("Sure, follow me please.", 120, 1500, 960, 1590)
+        )
+        val panel = floatArrayOf(0.05f, 0.55f, 0.95f, 0.85f)
+        val result = OcrPipeline.process(blocks, 1080, 2400, null, panel)
+        assertEquals(listOf("Could you be our guide?"), result.segments)
+    }
+
+    @Test
     fun scenario10_offline_pipelineNeedsNoNetwork() {
         // 流水线为纯本地逻辑：断网时分类/过滤/组合照常工作，
         // AI 不可用时上层走本地翻译兜底（TranslationService）。

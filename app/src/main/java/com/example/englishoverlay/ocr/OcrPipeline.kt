@@ -98,7 +98,7 @@ object OcrPipeline {
     /** 本应用自身悬浮窗文字，永不作为学习内容。 */
     private val ownUiTexts = listOf(
         "英语助手", "开始记忆", "结束记忆", "朗读并记忆", "等待识别", "暂无翻译",
-        "正在分析", "正在翻译", "处理失败", "AI 未启用", "等待识别英文"
+        "正在分析", "正在翻译", "处理失败", "AI 未启用", "等待识别英文", "重新识别"
     )
 
     /** 页面按钮/菜单常见英文（仅在短文本且靠边/小字号时才判定，避免误删单词学习内容）。 */
@@ -115,7 +115,8 @@ object OcrPipeline {
         blocks: List<OcrTextBlock>,
         imageWidth: Int,
         imageHeight: Int,
-        ballNorm: FloatArray? = null
+        ballNorm: FloatArray? = null,
+        panelRectNorm: FloatArray? = null
     ): OcrPipelineResult {
         val w = imageWidth.coerceAtLeast(1)
         val h = imageHeight.coerceAtLeast(1)
@@ -124,11 +125,12 @@ object OcrPipeline {
         val bottomRatio = if (landscape) bottomExcludeRatioLandscape else bottomExcludeRatioPortrait
         val regionDesc = "顶部排除 ${(topRatio * 100).toInt()}%（状态栏/系统提示），" +
             "底部排除 ${(bottomRatio * 100).toInt()}%（导航区），" +
-            if (ballNorm != null) "悬浮球区域排除" else "无悬浮球区域"
+            (if (ballNorm != null) "悬浮球区域排除" else "无悬浮球区域") +
+            if (panelRectNorm != null) "，展开面板区域排除（实时识别）" else ""
 
         val scored = blocks
             .filter { it.text.isNotBlank() }
-            .map { scoreBlock(it, w, h, topRatio, bottomRatio, ballNorm) }
+            .map { scoreBlock(it, w, h, topRatio, bottomRatio, ballNorm, panelRectNorm) }
             .sortedWith(compareBy({ it.block.top }, { it.block.left }))
 
         val accepted = scored.filter { it.accepted }
@@ -150,7 +152,8 @@ object OcrPipeline {
         h: Int,
         topRatio: Float,
         bottomRatio: Float,
-        ballNorm: FloatArray?
+        ballNorm: FloatArray?,
+        panelRectNorm: FloatArray? = null
     ): ScoredBlock {
         val text = block.text.trim().replace(Regex("\\s+"), " ")
         val centerYRatio = block.centerY / h
@@ -172,6 +175,17 @@ object OcrPipeline {
             val radiusPx = ballNorm[2] * w
             if (hypot(dx, dy) < radiusPx * 1.35f) {
                 return reject(OcrCategory.UI, 0, "位于悬浮球自身区域")
+            }
+        }
+        if (panelRectNorm != null && panelRectNorm.size >= 4) {
+            val marginX = w * 0.01f
+            val marginY = h * 0.01f
+            if (block.centerX >= panelRectNorm[0] * w - marginX &&
+                block.centerX <= panelRectNorm[2] * w + marginX &&
+                block.centerY >= panelRectNorm[1] * h - marginY &&
+                block.centerY <= panelRectNorm[3] * h + marginY
+            ) {
+                return reject(OcrCategory.UI, 0, "位于展开面板自身区域（实时识别排除）")
             }
         }
         if (ownUiTexts.any { text.contains(it) }) {
