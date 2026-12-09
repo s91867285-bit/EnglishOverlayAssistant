@@ -24,11 +24,9 @@ import android.view.ViewGroup
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.ImageView
-import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
@@ -50,10 +48,6 @@ import com.google.android.material.snackbar.Snackbar
 import java.util.function.Consumer
 import com.example.englishoverlay.settings.AiSettingsActivity
 import com.example.englishoverlay.speech.SpeechHub
-import com.example.englishoverlay.update.AppUpdater
-import java.io.File
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 class MainActivity : AppCompatActivity() {
@@ -67,10 +61,6 @@ class MainActivity : AppCompatActivity() {
     /** 用户已点启动、正在等某一步权限结果，拿到后继续走启动流程。 */
     private var pendingStart = false
 
-    /** 应用内更新：检查防重入、下载任务、等安装授权回来后继续安装的 APK。 */
-    private var updateCheckInFlight = false
-    private var updateDownloadJob: Job? = null
-    private var pendingInstallFile: File? = null
 
     private val overlayPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
@@ -133,11 +123,6 @@ class MainActivity : AppCompatActivity() {
             applySharedAxisTransition()
         }
         findViewById<View>(R.id.btnAddTile).setOnClickListener { showTileBottomSheet() }
-        findViewById<TextView>(R.id.tvCheckUpdateSubtitle).text =
-            "当前 ${AppUpdater.currentVersionName}"
-        findViewById<View>(R.id.btnCheckUpdate).setOnClickListener {
-            checkForUpdate(manual = true)
-        }
 
         // 权限格「去授权」：走原有授权入口，但不进入启动流程（pendingStart 保持 false）。
         findViewById<View>(R.id.btnOverlayPermAction).setOnClickListener {
@@ -161,18 +146,12 @@ class MainActivity : AppCompatActivity() {
         findViewById<View>(R.id.btnMemoryLibrary).applyPressFeedback()
         findViewById<View>(R.id.btnAiSettings).applyPressFeedback()
         findViewById<View>(R.id.btnAddTile).applyPressFeedback()
-        findViewById<View>(R.id.btnCheckUpdate).applyPressFeedback()
         findViewById<View>(R.id.rowUsageHeader).applyPressFeedback()
 
         observeState()
         observeMemoryCounts()
         refreshStatus()
         handleTileStartIntent(intent)
-        // 启动时静默检查更新一次（每进程一次）：有新版才弹窗，无新版/失败不打扰。
-        if (!silentUpdateChecked) {
-            silentUpdateChecked = true
-            checkForUpdate(manual = false)
-        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -256,149 +235,6 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         refreshStatus()
-        // 从「安装未知应用」设置页回来且已授权：继续刚才的安装。
-        val pending = pendingInstallFile
-        if (pending != null && AppUpdater.canInstallPackages(this)) {
-            pendingInstallFile = null
-            installUpdate(pending)
-        }
-    }
-
-    // ---- 应用内更新（GitHub Releases） ----
-
-    private fun checkForUpdate(manual: Boolean) {
-        if (updateCheckInFlight) {
-            if (manual) toast("正在检查更新，请稍候")
-            return
-        }
-        updateCheckInFlight = true
-        if (manual) {
-            findViewById<TextView>(R.id.tvCheckUpdateSubtitle).text = "正在检查更新…"
-        }
-        lifecycleScope.launch {
-            val result = runCatching { AppUpdater.checkForUpdate() }
-                .getOrElse { AppUpdater.CheckResult.Failed("检查更新失败，请稍后再试") }
-            updateCheckInFlight = false
-            findViewById<TextView>(R.id.tvCheckUpdateSubtitle)?.text =
-                "当前 ${AppUpdater.currentVersionName}"
-            if (isFinishing || isDestroyed) return@launch
-            when (result) {
-                is AppUpdater.CheckResult.UpdateAvailable ->
-                    showUpdateDialog(result.info)
-                is AppUpdater.CheckResult.UpToDate ->
-                    if (manual) toast("已是最新版本（当前 ${AppUpdater.currentVersionName}）")
-                is AppUpdater.CheckResult.Failed ->
-                    if (manual) toast(result.message)
-            }
-        }
-    }
-
-    private fun showUpdateDialog(info: AppUpdater.ReleaseInfo) {
-        val view = layoutInflater.inflate(R.layout.dialog_update_available, null)
-        view.findViewById<TextView>(R.id.tvUpdateVersion).text =
-            "${info.tagName} · 当前 ${AppUpdater.currentVersionName}"
-        view.findViewById<TextView>(R.id.tvUpdateNotes).text =
-            info.notes.ifBlank { "本次更新未附说明，点「立即更新」下载安装新版。" }
-        val dialog = AlertDialog.Builder(this).setView(view).create()
-        view.findViewById<Button>(R.id.btnUpdateLater).apply {
-            applyPressFeedback(cornerRadiusDp = 14f)
-            setOnClickListener { dialog.dismiss() }
-        }
-        view.findViewById<Button>(R.id.btnUpdateNow).apply {
-            applyPressFeedback(cornerRadiusDp = 14f)
-            setOnClickListener {
-                dialog.dismiss()
-                startUpdateDownload(info)
-            }
-        }
-        dialog.show()
-    }
-
-    private fun startUpdateDownload(info: AppUpdater.ReleaseInfo) {
-        if (updateDownloadJob?.isActive == true) {
-            toast("更新正在下载中")
-            return
-        }
-        val view = layoutInflater.inflate(R.layout.dialog_update_progress, null)
-        val progressBar = view.findViewById<ProgressBar>(R.id.pbUpdateProgress)
-        val progressText = view.findViewById<TextView>(R.id.tvUpdateProgressText)
-        view.findViewById<TextView>(R.id.tvUpdateProgressTitle).text =
-            "正在下载 ${info.tagName}"
-        val dialog = AlertDialog.Builder(this).setView(view).create()
-        dialog.setCanceledOnTouchOutside(false)
-        dialog.setCancelable(false)
-        view.findViewById<Button>(R.id.btnUpdateCancel).apply {
-            applyPressFeedback(cornerRadiusDp = 14f)
-            setOnClickListener {
-                AppUpdater.cancelDownload()
-                updateDownloadJob?.cancel()
-            }
-        }
-        dialog.show()
-
-        updateDownloadJob = lifecycleScope.launch {
-            try {
-                val apk = AppUpdater.downloadApk(this@MainActivity, info) { downloaded, total ->
-                    runOnUiThread {
-                        if (total > 0) {
-                            val percent = (downloaded * 100 / total).toInt().coerceIn(0, 100)
-                            progressBar.isIndeterminate = false
-                            progressBar.progress = percent
-                            progressText.text =
-                                "$percent% · ${formatMb(downloaded)} / ${formatMb(total)}"
-                        } else {
-                            progressBar.isIndeterminate = true
-                            progressText.text = "已下载 ${formatMb(downloaded)}"
-                        }
-                    }
-                }
-                dialog.dismiss()
-                if (!isFinishing && !isDestroyed) installOrGuide(apk)
-            } catch (e: CancellationException) {
-                dialog.dismiss()
-                if (!isFinishing && !isDestroyed) toast("已取消下载更新")
-            } catch (e: Exception) {
-                dialog.dismiss()
-                if (!isFinishing && !isDestroyed) {
-                    toast(e.message ?: "下载更新失败，请稍后再试")
-                }
-            }
-        }
-    }
-
-    private fun formatMb(bytes: Long): String =
-        String.format("%.1f MB", bytes / 1024.0 / 1024.0)
-
-    /** 已授权直接拉起安装器；未授权先说明并引导去系统设置，回来自动继续。 */
-    private fun installOrGuide(apk: File) {
-        if (AppUpdater.canInstallPackages(this)) {
-            installUpdate(apk)
-            return
-        }
-        pendingInstallFile = apk
-        val dialog = AlertDialog.Builder(this)
-            .setTitle("需要安装权限")
-            .setMessage(
-                "新版已下载完成。首次在应用内更新需要允许本应用「安装未知应用」，" +
-                    "点「去设置」开启后返回本页，会自动继续安装。"
-            )
-            .setNegativeButton("稍后") { _, _ -> pendingInstallFile = null }
-            .setPositiveButton("去设置") { _, _ ->
-                if (!AppUpdater.openInstallPermissionSettings(this)) {
-                    pendingInstallFile = null
-                    toast("无法打开安装权限设置页，请到系统设置中手动允许本应用安装未知应用")
-                }
-            }
-            .show()
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE)
-            ?.setTextColor(ContextCompat.getColor(this, R.color.accent))
-        dialog.getButton(AlertDialog.BUTTON_NEGATIVE)
-            ?.setTextColor(ContextCompat.getColor(this, R.color.text_2))
-    }
-
-    private fun installUpdate(apk: File) {
-        runCatching { AppUpdater.installApk(this, apk) }
-            .onFailure { toast(it.message ?: "无法拉起系统安装器，请稍后再试") }
     }
 
     /**
@@ -814,9 +650,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     companion object {
-        /** 静默检查每进程只跑一次，避免旋转重建重复弹窗。 */
-        private var silentUpdateChecked = false
-
         private const val PREFS_MAIN_UI = "main_ui"
         private const val KEY_USAGE_EXPANDED = "usage_expanded"
 
