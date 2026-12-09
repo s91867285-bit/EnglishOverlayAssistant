@@ -6,8 +6,6 @@ import android.os.Build
 import android.os.PerformanceHintManager
 import android.os.Process
 import android.view.Display
-import android.view.Surface
-import android.view.SurfaceControl
 import android.view.View
 import android.view.WindowManager
 import kotlin.math.min
@@ -20,8 +18,8 @@ import kotlin.math.min
  * 不能强制屏幕刷新率。能做的是：
  * 1. 窗口 [WindowManager.LayoutParams.preferredRefreshRate] 投票
  *    （字段自 API 21 起存在，minSdk 23 可直接设置）；
- * 2. 动画期间对窗口 Surface 调用 setFrameRate 投票
- *    （三参版 API 31+，两参版 API 30，低版本跳过）；
+ * 2. 动画期间对 View 调用 setRequestedFrameRate 投票（API 35+；
+ *    低版本无此 API，靠窗口 preferredRefreshRate 投票）；
  * 3. ADPF PerformanceHintManager（API 31+）上报动画帧实际耗时，
  *    系统据此决定升频/选核。不支持的设备静默跳过。
  * 最终刷新率与频率由系统调度、机型温控与用户刷新率设置决定；
@@ -56,10 +54,12 @@ object HighRefresh {
     }
 
     /**
-     * 动画期间对 [view] 所在窗口的 Surface 投帧率票。
-     * API 31+ 用三参版（FIXED_SOURCE + CHANGE_FRAME_RATE_ALWAYS，
-     * 允许非无缝切换也要跟上）；API 30 用两参版；更低版本跳过。
-     * 窗口未 attach 时 rootSurfaceControl 为 null，post 到 attach 后再投。
+     * 动画期间对 [view] 投帧率票。
+     * API 35+ 用 View.setRequestedFrameRate（系统据此选刷新率）；
+     * 低版本无此 API，靠窗口 preferredRefreshRate 投票（见
+     * [applyPreferredRefreshRate]），此处跳过不崩。
+     * 注：View.rootSurfaceControl 返回 AttachedSurfaceControl，
+     * 公开 API 拿不到 SurfaceControl，不能用 Transaction.setFrameRate。
      */
     fun requestSurfaceFrameRate(view: View, fps: Float) {
         setSurfaceFrameRate(view, fps)
@@ -67,32 +67,13 @@ object HighRefresh {
 
     /** 恢复默认帧率投票（收起/静止时调用，避免常驻高刷耗电）。 */
     fun clearSurfaceFrameRate(view: View) {
+        // 0f = REQUESTED_FRAME_RATE_CATEGORY_NO_PREFERENCE
         setSurfaceFrameRate(view, 0f)
     }
 
     private fun setSurfaceFrameRate(view: View, fps: Float) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return // API 30 以下无此 API
-        val apply = Runnable {
-            runCatching {
-                val sc: SurfaceControl = view.rootSurfaceControl ?: return@runCatching
-                val tx = SurfaceControl.Transaction()
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    tx.setFrameRate(
-                        sc, fps,
-                        Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE,
-                        Surface.CHANGE_FRAME_RATE_ALWAYS
-                    )
-                } else {
-                    // API 30：只有两参版（无 changeFrameRateStrategy）。
-                    tx.setFrameRate(
-                        sc, fps,
-                        Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE
-                    )
-                }
-                tx.apply()
-            }
-        }
-        if (view.isAttachedToWindow) apply.run() else view.post(apply)
+        if (Build.VERSION.SDK_INT < 35) return // API 35 以下无 setRequestedFrameRate
+        runCatching { view.setRequestedFrameRate(fps) }
     }
 }
 
