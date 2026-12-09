@@ -67,6 +67,13 @@ interface MemoryDao {
     )
     suspend fun updateItemAi(id: Long, corrected: String, translation: String, status: String)
 
+    /** V4 记忆库编辑：修改中英文对应，立即影响中文检索。 */
+    @Query(
+        "UPDATE memory_items SET originalText = :english, correctedText = :english, " +
+            "translation = :chinese, status = 'DONE' WHERE id = :id"
+    )
+    suspend fun updateItemPair(id: Long, english: String, chinese: String)
+
     @Query("DELETE FROM memory_items WHERE id = :id")
     suspend fun deleteItemRow(id: Long)
 

@@ -6,7 +6,11 @@ import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.text.Editable
+import android.text.TextWatcher
 import android.widget.Button
+import android.widget.EditText
+import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
@@ -34,6 +38,7 @@ class MemoryLibraryActivity : AppCompatActivity() {
     private val expandedIds = mutableSetOf<Long>()
     private var expansionInitialized = false
     private var busy = false
+    private var searchQuery = ""
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -62,6 +67,14 @@ class MemoryLibraryActivity : AppCompatActivity() {
             }
         }
         btnReprocessPending.setOnClickListener { reprocessAllPending() }
+        findViewById<EditText>(R.id.etSearch).addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                searchQuery = s?.toString()?.trim().orEmpty()
+                rebuild()
+            }
+        })
 
         lifecycleScope.launch {
             MemoryRepository.sessions().collect { list ->
@@ -85,15 +98,26 @@ class MemoryLibraryActivity : AppCompatActivity() {
 
     private fun rebuild() {
         val rows = mutableListOf<Row>()
+        val query = searchQuery.lowercase()
         for (session in sessions) {
-            val items = itemsBySession[session.id].orEmpty()
-            val expanded = session.id in expandedIds
+            val all = itemsBySession[session.id].orEmpty()
+            val items = if (query.isEmpty()) all else all.filter {
+                it.translation.lowercase().contains(query) ||
+                    it.originalText.lowercase().contains(query) ||
+                    it.correctedText.lowercase().contains(query)
+            }
+            if (query.isNotEmpty() && items.isEmpty()) continue
+            // 搜索时自动展开命中的会话，直接看到中英文对应。
+            val expanded = query.isNotEmpty() || session.id in expandedIds
             rows += Row.Header(session, items.size, expanded)
             if (expanded) items.forEach { rows += Row.Item(it) }
         }
         adapter.submit(rows)
-        tvEmpty.visibility = if (sessions.isEmpty()) View.VISIBLE else View.GONE
-        rvSessions.visibility = if (sessions.isEmpty()) View.GONE else View.VISIBLE
+        tvEmpty.visibility = if (rows.isEmpty()) View.VISIBLE else View.GONE
+        rvSessions.visibility = if (rows.isEmpty()) View.GONE else View.VISIBLE
+        if (rows.isEmpty() && searchQuery.isNotEmpty()) {
+            tvEmpty.text = "没有找到与「$searchQuery」匹配的中英文对应。"
+        }
         val totalItems = itemsBySession.values.sumOf { it.size }
         val pending = itemsBySession.values.flatten()
             .count { it.status != MemoryItem.STATUS_DONE }
@@ -120,6 +144,42 @@ class MemoryLibraryActivity : AppCompatActivity() {
                     .onFailure { toast("删除失败：${it.message}") }
             }
         }
+    }
+
+    /** 修改中英文对应：保存后背诵检索立即按新内容匹配/朗读。 */
+    private fun editItem(item: MemoryItem) {
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(48, 24, 48, 8)
+        }
+        val etEnglish = EditText(this).apply {
+            hint = "英文原文"
+            setText(item.correctedText.ifBlank { item.originalText })
+        }
+        val etChinese = EditText(this).apply {
+            hint = "中文翻译"
+            setText(item.translation)
+        }
+        container.addView(etEnglish)
+        container.addView(etChinese)
+        AlertDialog.Builder(this)
+            .setTitle("修改中英文对应")
+            .setView(container)
+            .setNegativeButton("取消", null)
+            .setPositiveButton("保存") { _, _ ->
+                val english = etEnglish.text.toString().trim()
+                val chinese = etChinese.text.toString().trim()
+                if (english.isEmpty() || chinese.isEmpty()) {
+                    toast("英文和中文都不能为空")
+                    return@setPositiveButton
+                }
+                lifecycleScope.launch {
+                    runCatching { MemoryRepository.updateItemPair(item.id, english, chinese) }
+                        .onSuccess { toast("已保存，背诵检索立即生效") }
+                        .onFailure { toast("保存失败：${it.message}") }
+                }
+            }
+            .show()
     }
 
     private fun deleteItem(item: MemoryItem) {
@@ -329,6 +389,7 @@ class MemoryLibraryActivity : AppCompatActivity() {
             private val tvCorrected: TextView = view.findViewById(R.id.tvItemCorrected)
             private val tvTranslation: TextView = view.findViewById(R.id.tvItemTranslation)
             private val btnReprocess: Button = view.findViewById(R.id.btnReprocessItem)
+            private val btnEdit: Button = view.findViewById(R.id.btnEditItem)
             private val btnDelete: Button = view.findViewById(R.id.btnDeleteItem)
 
             fun bind(item: MemoryItem) {
@@ -337,14 +398,15 @@ class MemoryLibraryActivity : AppCompatActivity() {
                     MemoryItem.STATUS_FAILED -> "处理失败 · ${formatTime(item.createdAt)}"
                     else -> "待处理 · ${formatTime(item.createdAt)}"
                 }
-                tvOriginal.text = "原文：${item.originalText}"
+                tvOriginal.text = "英文：${item.originalText}"
                 tvCorrected.text =
                     if (item.correctedText.isBlank()) "修正：—" else "修正：${item.correctedText}"
                 tvTranslation.text =
-                    if (item.translation.isBlank()) "翻译：—" else "翻译：${item.translation}"
+                    if (item.translation.isBlank()) "中文：—" else "中文：${item.translation}"
                 btnReprocess.visibility =
                     if (item.status == MemoryItem.STATUS_DONE) View.GONE else View.VISIBLE
                 btnReprocess.setOnClickListener { reprocessItem(item) }
+                btnEdit.setOnClickListener { editItem(item) }
                 btnDelete.setOnClickListener { deleteItem(item) }
             }
         }

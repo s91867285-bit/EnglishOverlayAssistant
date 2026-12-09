@@ -32,7 +32,13 @@ import androidx.core.content.ContextCompat
 import com.example.englishoverlay.ai.AIService
 import com.example.englishoverlay.common.AiStatus
 import com.example.englishoverlay.common.AppState
+import com.example.englishoverlay.memory.ChineseMatcher
+import com.example.englishoverlay.memory.MatchLevel
+import com.example.englishoverlay.memory.MemoryRepository
+import com.example.englishoverlay.memory.RecitationDebug
+import com.example.englishoverlay.memory.RecitationGate
 import com.example.englishoverlay.overlay.OverlayService
+import com.example.englishoverlay.speech.SpeechHub
 import com.example.englishoverlay.translation.TranslationService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -87,6 +93,13 @@ class ScreenCaptureService : Service() {
     private var emptyStreak = 0
 
     private var aiJob: Job? = null
+
+    /** V4 背诵辅助防重复朗读闸门。 */
+    private val recitationGate = RecitationGate()
+
+    /** 背诵模式连续无中文帧数，达到阈值后重置闸门（同句再出现可重读）。 */
+    @Volatile
+    private var recitationEmptyStreak = 0
 
     /** 当前 VirtualDisplay 的尺寸，旋转/分辨率变化时据此判断是否重建。 */
     @Volatile
@@ -187,6 +200,8 @@ class ScreenCaptureService : Service() {
         projection.registerCallback(projectionCallback, captureHandlerOrCreate())
 
         ocrEngine = OcrEngine()
+        recitationGate.reset()
+        recitationEmptyStreak = 0
         lastSegments = emptyList()
         emptyStreak = 0
         lastProcessAtMs = 0L
@@ -314,7 +329,12 @@ class ScreenCaptureService : Service() {
                         AppState.ocrDebugBitmap?.recycle()
                         AppState.ocrDebugBitmap = copy
                     }
-                    handleOcrResult(result)
+                    if (AppState.recitationMode.value) {
+                        // 背诵辅助：只走本地中文检索+朗读，绝不保存、不调 AI 翻译。
+                        handleRecitation(blocks, scaled.width, scaled.height)
+                    } else {
+                        handleOcrResult(result)
+                    }
                     AppState.lastOcrAtMs = SystemClock.elapsedRealtime()
                     AppState.ocrFrameSeq.value += 1
                 } catch (e: CancellationException) {
@@ -354,6 +374,85 @@ class ScreenCaptureService : Service() {
         val scale = MAX_OCR_WIDTH.toFloat() / bitmap.width
         val targetHeight = (bitmap.height * scale).toInt().coerceAtLeast(1)
         return Bitmap.createScaledBitmap(bitmap, MAX_OCR_WIDTH, targetHeight, true)
+    }
+
+    /**
+     * V4 背诵辅助一帧：提取中文候选 → 本地记忆库分级匹配 →
+     * 高置信自动朗读已存英文，中等置信等用户在面板确认，低置信不读。
+     * 全程本地，不依赖 Gemini/网络；绝不写入记忆库。
+     */
+    private suspend fun handleRecitation(
+        blocks: List<OcrTextBlock>, imageWidth: Int, imageHeight: Int
+    ) {
+        val startedAt = SystemClock.elapsedRealtime()
+        val candidates = ChineseOcrExtractor.extract(
+            blocks, imageWidth, imageHeight, AppState.ballNorm, AppState.panelRectNorm
+        )
+        if (candidates.isEmpty()) {
+            recitationEmptyStreak++
+            if (recitationEmptyStreak >= RECITATION_EMPTY_RESET) recitationGate.reset()
+            AppState.recitationDebug.value = RecitationDebug(
+                reason = "未识别到中文（请对准背诵页面中文）",
+                elapsedMs = SystemClock.elapsedRealtime() - startedAt
+            )
+            return
+        }
+        recitationEmptyStreak = 0
+        val pairs = runCatching { MemoryRepository.pairs() }.getOrElse {
+            AppState.recitationDebug.value = RecitationDebug(
+                recognizedChinese = candidates.first().text,
+                reason = "读取记忆库失败：${it.message}",
+                elapsedMs = SystemClock.elapsedRealtime() - startedAt
+            )
+            return
+        }
+        // 多个中文候选逐一匹配，取置信度最高者（页面主句优先于杂项）。
+        var bestResult: com.example.englishoverlay.memory.ChineseMatchResult? = null
+        var bestCandidate = candidates.first().text
+        for (candidate in candidates.take(5)) {
+            val result = ChineseMatcher.match(candidate.text, pairs)
+            if (bestResult == null || result.confidence > bestResult.confidence) {
+                bestResult = result
+                bestCandidate = candidate.text
+            }
+            if (result.level == MatchLevel.HIGH) break
+        }
+        val result = bestResult ?: return
+        val pair = result.best
+        var spoken = false
+        var pending = false
+        when (result.level) {
+            MatchLevel.HIGH -> {
+                if (pair != null && recitationGate.shouldSpeak(bestCandidate, pair.id)) {
+                    SpeechHub.init(this)
+                    SpeechHub.manager.speak(pair.english)
+                    recitationGate.markSpoken(bestCandidate, pair.id)
+                    spoken = true
+                }
+            }
+            MatchLevel.MEDIUM -> {
+                val key = if (pair == null) "" else
+                    pair.id.toString() + ":" + ChineseMatcher.normalize(bestCandidate)
+                pending = pair != null && key != AppState.recitationConfirmedKey
+            }
+            MatchLevel.NONE -> {
+                // 切到无匹配新中文：重置闸门，之后回到已读句可再读。
+                recitationGate.reset()
+            }
+        }
+        AppState.recitationDebug.value = RecitationDebug(
+            recognizedChinese = result.cleanedChinese.ifBlank { bestCandidate },
+            matchedChinese = pair?.chinese ?: "",
+            selectedEnglish = if (result.level == MatchLevel.NONE) "" else pair?.english ?: "",
+            confidence = result.confidence,
+            level = result.level,
+            method = result.method,
+            reason = result.reason,
+            spoken = spoken,
+            elapsedMs = SystemClock.elapsedRealtime() - startedAt,
+            pendingConfirm = pending,
+            matchedItemId = pair?.id ?: -1L
+        )
     }
 
     /**
@@ -527,6 +626,9 @@ class ScreenCaptureService : Service() {
         private const val EMPTY_CLEAR_THRESHOLD = 2
         /** 面板展开实时识别时多等几帧空结果再清空，避免切句过渡帧闪烁。 */
         private const val EMPTY_CLEAR_THRESHOLD_PANEL = 4
+
+        /** 背诵模式连续无中文帧数达到此值重置防重复闸门。 */
+        private const val RECITATION_EMPTY_RESET = 3
 
         const val ACTION_START = "com.example.englishoverlay.action.START_CAPTURE"
         const val ACTION_STOP = "com.example.englishoverlay.action.STOP_CAPTURE"

@@ -97,6 +97,19 @@ object MemoryRepository {
 
     suspend fun allItems(): List<MemoryItem> = dao.getAllItems()
 
+    /** V4 背诵检索数据源：有效中英文对应（英文优先修正文本，中文为翻译）。 */
+    suspend fun pairs(): List<MemoryPair> = dao.getAllItems().mapNotNull { item ->
+        val english = item.correctedText.ifBlank { item.originalText }.trim()
+        val chinese = item.translation.trim()
+        if (english.isEmpty() || chinese.isEmpty()) null
+        else MemoryPair(item.id, english, chinese, item.sessionId, item.createdAt)
+    }
+
+    /** 修改一条中英文对应，背诵检索下一次查询即生效。 */
+    suspend fun updateItemPair(id: Long, english: String, chinese: String) {
+        dao.updateItemPair(id, english.trim(), chinese.trim())
+    }
+
     /** 待处理 = PENDING + FAILED，供重新处理。 */
     suspend fun pendingItems(): List<MemoryItem> = dao.getPendingItems(MemoryItem.STATUS_PENDING, MemoryItem.STATUS_FAILED)
 }

@@ -40,6 +40,8 @@ import android.widget.Toast
 import com.example.englishoverlay.R
 import com.example.englishoverlay.common.AiStatus
 import com.example.englishoverlay.common.AppState
+import com.example.englishoverlay.memory.ChineseMatcher
+import com.example.englishoverlay.memory.MatchLevel
 import com.example.englishoverlay.memory.MemoryRepository
 import com.example.englishoverlay.ocr.ScreenCaptureService
 import com.example.englishoverlay.speech.SpeechHub
@@ -84,6 +86,7 @@ class OverlayService : Service() {
     private var btnPlay: Button? = null
     private var btnReRecognize: Button? = null
     private var btnMemory: Button? = null
+    private var btnRecitation: Button? = null
     private var btnCollapse: Button? = null
     private var btnClose: Button? = null
 
@@ -227,6 +230,7 @@ class OverlayService : Service() {
         btnPlay = view.findViewById(R.id.btnPlay)
         btnReRecognize = view.findViewById(R.id.btnReRecognize)
         btnMemory = view.findViewById(R.id.btnMemory)
+        btnRecitation = view.findViewById(R.id.btnRecitation)
         btnCollapse = view.findViewById(R.id.btnCollapse)
         btnClose = view.findViewById(R.id.btnClose)
 
@@ -243,9 +247,10 @@ class OverlayService : Service() {
         btnPlay?.setOnClickListener { onPlayClicked() }
         btnReRecognize?.setOnClickListener { forceReRecognize() }
         btnMemory?.setOnClickListener { onMemoryClicked() }
+        btnRecitation?.setOnClickListener { onRecitationClicked() }
         btnCollapse?.setOnClickListener { collapsePanel() }
         btnClose?.setOnClickListener { closeOverlay() }
-        listOf(btnPlay, btnReRecognize, btnMemory, btnCollapse, btnClose).forEach { btn ->
+        listOf(btnPlay, btnReRecognize, btnMemory, btnRecitation, btnCollapse, btnClose).forEach { btn ->
             btn?.let {
                 it.background = glassButtonDrawable(buttonColor(it.id))
                 attachElastic(it)
@@ -253,10 +258,12 @@ class OverlayService : Service() {
         }
         refreshPlayButton()
         refreshMemoryButton()
+        refreshRecitationButton()
 
         val params = baseParams(panelWidth(), WindowManager.LayoutParams.WRAP_CONTENT).apply {
-            x = ((screenWidth() - panelWidth()) / 2).coerceAtLeast(0)
-            y = dp(110)
+            // V4 改小：约占屏宽 62%，靠左下停靠，不挡班级小管家中央录音键；可任意拖动不吸附。
+            x = dp(10)
+            y = (screenHeight() * 0.52f).toInt()
             // 不使用 FLAG_BLUR_BEHIND：部分机型会把模糊扩散到整屏并阻挡背景触摸。
             // 窗口只占面板自身区域 + FLAG_NOT_TOUCH_MODAL（见 baseParams），
             // 背景保持清晰且可正常触屏；玻璃感由面板内半透明渐变/高光模拟。
@@ -273,6 +280,7 @@ class OverlayService : Service() {
     private fun buttonColor(id: Int): Int = when (id) {
         R.id.btnPlay -> Color.parseColor("#0EA5E9")
         R.id.btnMemory -> Color.parseColor("#164E63")
+        R.id.btnRecitation -> Color.parseColor("#4A3410")
         R.id.btnClose -> Color.parseColor("#3B1D2A")
         else -> Color.parseColor("#26314A")
     }
@@ -298,7 +306,7 @@ class OverlayService : Service() {
         }
         scope.launch {
             AppState.aiStatus.collect { status ->
-                tvAiStatus?.text = aiStatusText(status)
+                if (!AppState.recitationMode.value) tvAiStatus?.text = aiStatusText(status)
             }
         }
         scope.launch {
@@ -306,6 +314,16 @@ class OverlayService : Service() {
                 refreshMemoryButton()
                 refreshPlayButton()
             }
+        }
+        scope.launch {
+            AppState.recitationMode.collect {
+                refreshRecitationButton()
+                refreshPlayButton()
+                refreshTexts()
+            }
+        }
+        scope.launch {
+            AppState.recitationDebug.collect { if (AppState.recitationMode.value) refreshTexts() }
         }
         scope.launch {
             AppState.isScanning.collect { scanning ->
@@ -331,6 +349,29 @@ class OverlayService : Service() {
     }
 
     private fun refreshTexts() {
+        if (AppState.recitationMode.value) {
+            val debug = AppState.recitationDebug.value
+            tvEnglish?.text = when {
+                debug.selectedEnglish.isNotBlank() -> debug.selectedEnglish
+                debug.recognizedChinese.isNotBlank() -> "未找到对应英文"
+                else -> "等待识别中文…"
+            }
+            tvTranslation?.text = buildString {
+                if (debug.recognizedChinese.isNotBlank()) {
+                    append("中文：").append(debug.recognizedChinese).append('\n')
+                }
+                append(debug.reason)
+                if (debug.elapsedMs > 0) append(" · 检索 ").append(debug.elapsedMs).append("ms")
+            }
+            tvAiStatus?.text = when {
+                debug.pendingConfirm -> "等待确认"
+                debug.level == MatchLevel.HIGH -> "已匹配 ${(debug.confidence * 100).toInt()}%"
+                debug.recognizedChinese.isNotBlank() -> "未匹配"
+                else -> "背诵辅助·实时"
+            }
+            refreshPlayButton()
+            return
+        }
         val segments = AppState.segments.value
         val corrected = AppState.correctedText.value
         tvEnglish?.text = when {
@@ -352,6 +393,26 @@ class OverlayService : Service() {
     // ---------------- 按钮行为 ----------------
 
     private fun onPlayClicked() {
+        if (AppState.recitationMode.value) {
+            // 中等置信候选确认朗读；已匹配则手动重读。朗读记忆库已存英文。
+            val debug = AppState.recitationDebug.value
+            val english = debug.selectedEnglish.trim()
+            if (english.isEmpty()) {
+                toast("暂无可朗读的匹配英文")
+                return
+            }
+            SpeechHub.manager.speak(english)
+            if (debug.pendingConfirm) {
+                AppState.recitationConfirmedKey =
+                    debug.matchedItemId.toString() + ":" +
+                        ChineseMatcher.normalize(debug.recognizedChinese)
+                AppState.recitationDebug.value = debug.copy(
+                    pendingConfirm = false, spoken = true,
+                    reason = "已确认并朗读候选英文"
+                )
+            }
+            return
+        }
         if (AppState.memoryMode.value) {
             speakAndRemember()
             return
@@ -407,6 +468,8 @@ class OverlayService : Service() {
     }
 
     private fun startMemory() {
+        // 两模式互斥：进入记忆模式先退出背诵辅助。
+        AppState.recitationMode.value = false
         // 立即切换 UI（朗读按钮马上变「朗读并记忆」），session 异步创建。
         AppState.memoryMode.value = true
         enqueueMemoryOp {
@@ -414,6 +477,32 @@ class OverlayService : Service() {
             AppState.currentSessionId.value = id
             toast("记忆模式已开始，点「朗读并记忆」保存")
         }
+    }
+
+    /** 背诵辅助开关：与记忆模式互斥，开启后实时识别中文并本地匹配自动朗读，绝不保存。 */
+    private fun onRecitationClicked() {
+        if (AppState.recitationMode.value) {
+            AppState.recitationMode.value = false
+            AppState.recitationConfirmedKey = ""
+            toast("背诵辅助已结束")
+            refreshTexts()
+        } else {
+            if (AppState.memoryMode.value) endMemory()
+            AppState.recitationConfirmedKey = ""
+            AppState.recitationMode.value = true
+            toast("背诵辅助已开启：对准中文背诵页面，自动匹配朗读")
+            forceReRecognize()
+        }
+        refreshRecitationButton()
+        refreshPlayButton()
+    }
+
+    private fun refreshRecitationButton() {
+        val on = AppState.recitationMode.value
+        btnRecitation?.text = if (on) "结束背诵" else "背诵辅助"
+        btnRecitation?.background =
+            glassButtonDrawable(Color.parseColor(if (on) "#B45309" else "#4A3410"))
+        btnRecitation?.setTextColor(Color.parseColor(if (on) "#FDE68A" else "#FDE68A"))
     }
 
     private fun endMemory() {
@@ -471,6 +560,7 @@ class OverlayService : Service() {
             } catch (e: Exception) {
                 Log.e(TAG, "End session on close failed", e)
             }
+            AppState.recitationMode.value = false
             runCatching { SpeechHub.manager.stop() }
             ScreenCaptureService.stop(this@OverlayService)
             stopSelf()
@@ -492,6 +582,14 @@ class OverlayService : Service() {
         val speaking = speech?.isSpeaking?.value == true
         val paused = speech?.isPaused?.value == true
         when {
+            AppState.recitationMode.value -> {
+                val pending = AppState.recitationDebug.value.pendingConfirm
+                btn.text = if (pending) "确认朗读" else "朗读"
+                btn.background = glassButtonDrawable(
+                    Color.parseColor(if (pending) "#B45309" else "#0EA5E9")
+                )
+                setPlayIcon(btn, pause = false)
+            }
             AppState.memoryMode.value -> {
                 // 记忆中恒为「朗读并记忆」，点击即朗读+保存（状态机要求）。
                 btn.text = "朗读并记忆"
@@ -958,7 +1056,9 @@ class OverlayService : Service() {
             .onFailure { Log.w(TAG, "updateViewLayout failed", it) }
     }
 
-    private fun panelWidth(): Int = min(dp(420), screenWidth() - dp(24)).coerceAtLeast(dp(280))
+    /** V4 面板宽约占屏 62%（上限 560dp），保留玻璃质感，不挡录音键。 */
+    private fun panelWidth(): Int =
+        min((screenWidth() * 0.62f).toInt(), dp(560)).coerceAtLeast(dp(250))
 
     private fun screenWidth(): Int = resources.displayMetrics.widthPixels
 

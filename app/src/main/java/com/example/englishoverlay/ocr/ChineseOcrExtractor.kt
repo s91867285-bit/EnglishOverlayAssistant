@@ -1,0 +1,129 @@
+package com.example.englishoverlay.ocr
+
+import kotlin.math.abs
+import kotlin.math.hypot
+
+/**
+ * V4 背诵辅助中文提取（纯 Kotlin，可单元测试）。
+ *
+ * 从同一帧 OCR 文字块中提取中文候选：排除状态栏/底部导航/悬浮球/展开面板/
+ * 本应用自身文字/系统信息/页面按钮，保留以中文为主的文字行，
+ * 相邻行（字号相近、垂直相近）合并为完整中文句，
+ * 按字号、位置、中文占比评分排序。英文流水线不受影响。
+ */
+object ChineseOcrExtractor {
+
+    /** 本应用自身文字（含背诵模式面板文案），永不作为背诵中文。 */
+    private val ownUiTexts = listOf(
+        "英语助手", "开始记忆", "结束记忆", "朗读并记忆", "背诵辅助", "结束背诵",
+        "等待识别", "暂无翻译", "正在分析", "正在翻译", "处理失败", "AI 未启用",
+        "重新识别", "实时识别中", "未找到匹配", "等待确认", "已自动朗读",
+        "识别中文", "匹配英文", "置信度"
+    )
+
+    /** 班级小管家等页面按钮/菜单短语（整行等于或以其开头且很短才排除）。 */
+    private val uiPhrases = listOf(
+        "点击录音", "提交遇到问题", "答题", "跟读题", "背诵", "朗读", "录音",
+        "下一题", "上一题", "提交", "完成", "返回", "设置", "屏幕共享中",
+        "开始答题", "重新录音", "播放", "暂停", "继续", "跳过"
+    )
+
+    private val speedRegex = Regex("""\d+(\.\d+)?\s*(KB|MB|GB|B)/s""", RegexOption.IGNORE_CASE)
+
+    data class ChineseCandidate(val text: String, val score: Int)
+
+    /**
+     * @return 中文候选（已合并多行、去重），按评分降序；无中文返回空。
+     */
+    fun extract(
+        blocks: List<OcrTextBlock>,
+        imageWidth: Int,
+        imageHeight: Int,
+        ballNorm: FloatArray? = null,
+        panelRectNorm: FloatArray? = null
+    ): List<ChineseCandidate> {
+        val w = imageWidth.coerceAtLeast(1)
+        val h = imageHeight.coerceAtLeast(1)
+        val landscape = w > h
+        val topRatio = if (landscape) 0.09f else 0.055f
+        val bottomRatio = if (landscape) 0.06f else 0.035f
+
+        data class Line(val block: OcrTextBlock, val text: String, val score: Int)
+
+        val lines = blocks.mapNotNull { block ->
+            val text = block.text.trim().replace(Regex("\\s+"), "")
+            if (text.isEmpty()) return@mapNotNull null
+            val centerYRatio = block.centerY / h
+            if (centerYRatio < topRatio || centerYRatio > 1f - bottomRatio) return@mapNotNull null
+            if (ballNorm != null && ballNorm.size >= 3) {
+                val dx = ballNorm[0] * w - block.centerX
+                val dy = ballNorm[1] * h - block.centerY
+                if (hypot(dx, dy) < ballNorm[2] * w * 1.35f) return@mapNotNull null
+            }
+            if (panelRectNorm != null && panelRectNorm.size >= 4) {
+                val marginX = w * 0.01f
+                val marginY = h * 0.01f
+                if (block.centerX >= panelRectNorm[0] * w - marginX &&
+                    block.centerX <= panelRectNorm[2] * w + marginX &&
+                    block.centerY >= panelRectNorm[1] * h - marginY &&
+                    block.centerY <= panelRectNorm[3] * h + marginY
+                ) return@mapNotNull null
+            }
+            if (ownUiTexts.any { text.contains(it) }) return@mapNotNull null
+            if (speedRegex.containsMatchIn(text)) return@mapNotNull null
+            if (uiPhrases.any { text == it }) return@mapNotNull null
+
+            val chinese = text.count { it in '一'..'鿿' }
+            if (chinese < 2) return@mapNotNull null
+            val ratio = chinese.toFloat() / text.length
+            if (ratio < 0.5f) return@mapNotNull null
+
+            var score = (ratio * 40).toInt()
+            val heightRatio = block.height.toFloat() / h
+            score += when {
+                heightRatio >= 0.03f -> 25
+                heightRatio >= 0.018f -> 16
+                heightRatio >= 0.01f -> 8
+                else -> 0
+            }
+            if (centerYRatio in 0.12f..0.85f) score += 15
+            score += minOf(chinese, 20)
+            if (block.confidence >= 0f) score += (block.confidence * 10).toInt()
+            Line(block, text, score)
+        }.sortedWith(compareBy({ it.block.top }, { it.block.left }))
+
+        if (lines.isEmpty()) return emptyList()
+
+        // 相邻行合并：垂直间距小、字号相近、水平重叠/对齐 → 同一句多行显示。
+        val merged = mutableListOf<ChineseCandidate>()
+        var currentText = lines[0].text
+        var currentScore = lines[0].score
+        var prev = lines[0]
+        for (i in 1 until lines.size) {
+            val next = lines[i]
+            val gap = next.block.top - prev.block.bottom
+            val avgHeight = ((prev.block.height + next.block.height) / 2f).coerceAtLeast(1f)
+            val heightRatio = prev.block.height.toFloat() / next.block.height.coerceAtLeast(1)
+            val xOverlap = next.block.left < prev.block.right && prev.block.left < next.block.right
+            val leftAligned = abs(prev.block.left - next.block.left) < w * 0.18f
+            val prevEnds = currentText.lastOrNull() in listOf('。', '！', '？', '…')
+            val shouldJoin = gap < avgHeight * 1.3f && gap > -avgHeight &&
+                heightRatio in 0.55f..1.8f && (xOverlap || leftAligned) && !prevEnds
+            if (shouldJoin) {
+                currentText += next.text
+                currentScore = maxOf(currentScore, next.score)
+            } else {
+                merged += ChineseCandidate(currentText, currentScore)
+                currentText = next.text
+                currentScore = next.score
+            }
+            prev = next
+        }
+        merged += ChineseCandidate(currentText, currentScore)
+
+        val seen = LinkedHashSet<String>()
+        return merged
+            .filter { seen.add(it.text) }
+            .sortedByDescending { it.score }
+    }
+}

@@ -154,6 +154,7 @@ class MainActivity : AppCompatActivity() {
         runCatching { AIService.cancelAll() }
         runCatching { SpeechHub.manager.stop() }
         AppState.isScanning.value = false
+        AppState.recitationMode.value = false
         toast("已停止悬浮窗、屏幕识别与朗读")
         refreshStatus()
     }
@@ -167,6 +168,9 @@ class MainActivity : AppCompatActivity() {
         }
         lifecycleScope.launch {
             AppState.memoryMode.collect { refreshStatus() }
+        }
+        lifecycleScope.launch {
+            AppState.recitationMode.collect { refreshStatus() }
         }
         lifecycleScope.launch {
             AppState.lastError.collect { error ->
@@ -196,6 +200,7 @@ class MainActivity : AppCompatActivity() {
             append("通知权限：").append(if (notificationGranted) "已授予" else "未授予").append('\n')
             append("屏幕识别：").append(if (AppState.isScanning.value) "运行中" else "未运行").append('\n')
             append("记忆模式：").append(if (AppState.memoryMode.value) "进行中" else "未开启").append('\n')
+            append("背诵辅助：").append(if (AppState.recitationMode.value) "进行中" else "未开启").append('\n')
             append("AI 状态：").append(AppState.aiStatus.value.name).append('\n')
             append(aiText)
             if (!error.isNullOrBlank()) append("\n最近错误：").append(error)

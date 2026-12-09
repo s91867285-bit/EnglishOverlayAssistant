@@ -2,7 +2,7 @@ plugins { id("com.android.application"); id("org.jetbrains.kotlin.android"); id(
 android {
  namespace = "com.example.englishoverlay"
  compileSdk = 35
- defaultConfig { applicationId = "com.example.englishoverlay"; minSdk = 23; targetSdk = 35; versionCode = 6; versionName = "6.0-v2.1" }
+ defaultConfig { applicationId = "com.example.englishoverlay"; minSdk = 23; targetSdk = 35; versionCode = 7; versionName = "7.0-v4" }
  buildFeatures { viewBinding = true }
  compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
  kotlinOptions { jvmTarget = "17" }
@@ -18,6 +18,7 @@ dependencies {
  implementation("androidx.room:room-ktx:2.6.1")
  ksp("androidx.room:room-compiler:2.6.1")
  implementation("com.google.mlkit:text-recognition:16.0.1")
+ implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
  implementation("com.squareup.okhttp3:okhttp:4.12.0")
  implementation("androidx.security:security-crypto:1.1.0-alpha06")
  implementation("androidx.recyclerview:recyclerview:1.3.2")

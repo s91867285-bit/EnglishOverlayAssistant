@@ -58,6 +58,16 @@
             android:textColor="#E8F4FF" />
 
         <Button
+            android:id="@+id/btnEditItem"
+            android:layout_width="0dp"
+            android:layout_height="44dp"
+            android:layout_marginStart="8dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_glass_button"
+            android:text="修改对应"
+            android:textColor="#FDE68A" />
+
+        <Button
             android:id="@+id/btnDeleteItem"
             android:layout_width="0dp"
             android:layout_height="44dp"

@@ -1,5 +1,6 @@
 package com.example.englishoverlay.common
 import android.graphics.Bitmap
+import com.example.englishoverlay.memory.RecitationDebug
 import com.example.englishoverlay.ocr.OcrPipelineResult
 import kotlinx.coroutines.flow.MutableStateFlow
 object AppState {
@@ -10,6 +11,12 @@ object AppState {
  val aiStatus=MutableStateFlow(AiStatus.IDLE)
  val isScanning=MutableStateFlow(false)
  val memoryMode=MutableStateFlow(false)
+ /** V4 背诵辅助模式：识别中文→本地记忆库匹配英文→自动朗读，与记忆模式互斥。 */
+ val recitationMode=MutableStateFlow(false)
+ /** 背诵辅助最近一次识别/匹配/朗读调试信息（面板与调试页展示）。 */
+ val recitationDebug=MutableStateFlow(RecitationDebug())
+ /** 用户已确认朗读的中等置信候选键（itemId:标准化中文），避免反复提示确认。 */
+ @Volatile var recitationConfirmedKey: String = ""
  val currentSessionId=MutableStateFlow<Long?>(null)
  val lastError=MutableStateFlow<String?>(null)
  /** OCR 调试开关（设置页控制，默认关，持久化在 SharedPreferences）。 */

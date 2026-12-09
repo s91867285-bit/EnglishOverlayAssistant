@@ -3,13 +3,14 @@ package com.example.englishoverlay.ocr
 import android.graphics.Bitmap
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
-import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 /**
- * ML Kit 拉丁字母 OCR 封装。
+ * ML Kit 中文 OCR 封装（V4：中文识别器同时支持拉丁字母，
+ * 一帧同时供英文流水线与背诵中文提取使用）。
  *
  * 线程安全：ML Kit recognizer 可并发调用，但调用方（ScreenCaptureService）
  * 已用 busy 标记串行化，避免帧堆积。
@@ -17,7 +18,7 @@ import kotlin.coroutines.resumeWithException
  */
 class OcrEngine {
 
-    private val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+    private val recognizer = TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
 
     @Volatile
     private var closed = false
