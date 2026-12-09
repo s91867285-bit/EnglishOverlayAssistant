@@ -64,8 +64,12 @@ import java.util.concurrent.atomic.AtomicBoolean
  * OCR 进行中直接丢帧；Bitmap 降采样到宽 ≤1080 后送 ML Kit，用完即回收。
  * AI 纠错/翻译在独立协程里异步跑，绝不阻塞 OCR 帧循环；
  * 新一轮识别结果与上一轮相同时不重复触发 AI（省流量/费用）。
- * 面板展开时（[OverlayService.isPanelVisible]）暂停识别，避免把面板上的
- * 英文又识别回去形成回环；收起为悬浮球（无文字）后自动恢复。
+ *
+ * V4.1 隐藏截帧：面板展开时不再只靠排除面板矩形（被面板盖住的英文/
+ * 背诵中文会漏识别）。收到一帧先丢弃并请求悬浮窗把面板 alpha 设为 0，
+ * 等沉降时间后微移触发一帧无面板的干净画面，截到该帧转 Bitmap 后
+ * 立即恢复面板再 OCR；干净帧不做面板矩形排除。英文与背诵中文同理。
+ * 看门狗保证超时必恢复面板、清状态，下一周期重试，不死锁不停滞。
  */
 class ScreenCaptureService : Service() {
 
@@ -80,6 +84,21 @@ class ScreenCaptureService : Service() {
 
     /** OCR 正在处理一帧时为 true，其余帧直接丢弃。 */
     private val ocrBusy = AtomicBoolean(false)
+
+    // ---- V4.1 隐藏截帧状态（捕获线程读写，volatile 供释放/看门狗跨线程看）----
+    /** 已请求隐藏面板、正等沉降后的干净帧。 */
+    @Volatile
+    private var pendingHiddenCapture = false
+
+    /** 干净帧最早可接受时刻（隐藏请求时刻 + 沉降 + 余量），之前的帧可能仍含面板。 */
+    @Volatile
+    private var hiddenCaptureReadyAtMs = 0L
+
+    /** 隐藏截帧代次，看门狗只处理自己那一代，避免误恢复新一轮。 */
+    @Volatile
+    private var hiddenCaptureGeneration = 0
+
+    private var hiddenCaptureWatchdog: Runnable? = null
 
     @Volatile
     private var lastProcessAtMs = 0L
@@ -288,7 +307,15 @@ class ScreenCaptureService : Service() {
         }
     }
 
-    /** 帧回调（捕获线程）：节流、丢帧、转 Bitmap、异步 OCR。 */
+    /**
+     * 帧回调（捕获线程）：节流、丢帧、转 Bitmap、异步 OCR。
+     *
+     * 面板展开时走隐藏截帧两段式：
+     * 1) 第一帧（含面板）丢弃，请求悬浮窗 alpha=0 隐藏面板；
+     * 2) 沉降期内的帧丢弃（可能仍含面板，悬浮窗沉降后微移会再触发一帧）；
+     * 3) 沉降后第一帧为干净帧：转 Bitmap 后立即恢复面板，OCR 不排除面板区域。
+     * 看门狗超时恢复面板并清状态，实时周期下一轮重试，绝不卡在隐藏态。
+     */
     private fun onImageAvailable(reader: ImageReader) {
         val image: Image = try {
             reader.acquireLatestImage()
@@ -299,56 +326,127 @@ class ScreenCaptureService : Service() {
 
         try {
             val now = SystemClock.elapsedRealtime()
-            val throttled = now - lastProcessAtMs < THROTTLE_MS
-            // 面板展开时也持续实时识别：流水线按面板矩形排除面板自身区域，
-            // 班级小管家切到下一句时屏幕变化触发新帧，自动更新面板。
-            if (throttled || !ocrBusy.compareAndSet(false, true)) {
-                return // finally 里关闭 image 丢弃这一帧
-            }
-            lastProcessAtMs = now
 
+            if (pendingHiddenCapture) {
+                if (now < hiddenCaptureReadyAtMs) {
+                    return // 沉降期：这一帧可能仍含面板，丢弃等微移触发的干净帧
+                }
+                // 沉降后的干净帧：先占 OCR 槽位，再截取并恢复面板。
+                if (!ocrBusy.compareAndSet(false, true)) {
+                    finishHiddenCapture(restorePanel = true)
+                    return
+                }
+                lastProcessAtMs = now
+                val bitmap = imageToBitmap(image)
+                // Bitmap 已复制完成，立刻恢复面板，隐藏时长最短；OCR 在后台跑。
+                finishHiddenCapture(restorePanel = true)
+                if (bitmap == null) {
+                    ocrBusy.set(false)
+                    return
+                }
+                launchOcr(bitmap, cleanFrame = true)
+                return
+            }
+
+            if (ocrBusy.get()) {
+                return // OCR 忙：丢帧且不消费手动强制标记，等下一帧
+            }
+            val force = forceNextCapture.getAndSet(false)
+            if (!force && now - lastProcessAtMs < THROTTLE_MS) {
+                return // 节流：finally 里关闭 image 丢弃这一帧
+            }
+
+            if (OverlayService.isPanelVisible) {
+                // 面板展开：不识别含面板的帧，先隐藏面板等干净帧。
+                // 隐藏失败（面板刚收起等竞态）则退回普通帧 + 矩形排除兜底。
+                if (OverlayService.hidePanelForCapture()) {
+                    pendingHiddenCapture = true
+                    hiddenCaptureReadyAtMs =
+                        now + OverlayService.CAPTURE_HIDE_SETTLE_MS + HIDE_READY_MARGIN_MS
+                    lastProcessAtMs = now
+                    scheduleHiddenCaptureWatchdog()
+                    return
+                }
+            }
+
+            if (!ocrBusy.compareAndSet(false, true)) return
+            lastProcessAtMs = now
             val bitmap = imageToBitmap(image) ?: run {
                 ocrBusy.set(false)
                 return
             }
-            val scaled = downsample(bitmap)
-            if (scaled !== bitmap) bitmap.recycle()
-
-            serviceScope.launch {
-                try {
-                    val startedAt = SystemClock.elapsedRealtime()
-                    val blocks = ocrEngine?.recognizeBlocks(scaled) ?: emptyList()
-                    val result = OcrPipeline.process(
-                        blocks, scaled.width, scaled.height, AppState.ballNorm, AppState.panelRectNorm
-                    )
-                    result.elapsedMs = SystemClock.elapsedRealtime() - startedAt
-                    AppState.ocrDebugResult.value = result
-                    if (AppState.ocrDebugEnabled.value) {
-                        // 调试开启时保留最近一帧（仅本地内存，不上传）。
-                        val copy = scaled.copy(Bitmap.Config.ARGB_8888, false)
-                        AppState.ocrDebugBitmap?.recycle()
-                        AppState.ocrDebugBitmap = copy
-                    }
-                    if (AppState.recitationMode.value) {
-                        // 背诵辅助：只走本地中文检索+朗读，绝不保存、不调 AI 翻译。
-                        handleRecitation(blocks, scaled.width, scaled.height)
-                    } else {
-                        handleOcrResult(result)
-                    }
-                    AppState.lastOcrAtMs = SystemClock.elapsedRealtime()
-                    AppState.ocrFrameSeq.value += 1
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    Log.e(TAG, "OCR failed", e)
-                    AppState.lastError.value = "识别失败：${e.message}"
-                } finally {
-                    scaled.recycle()
-                    ocrBusy.set(false)
-                }
-            }
+            launchOcr(bitmap, cleanFrame = false)
         } finally {
             image.close()
+        }
+    }
+
+    /** 看门狗：干净帧迟迟不来（如画面冻结）时恢复面板、清状态，下一周期重试。 */
+    private fun scheduleHiddenCaptureWatchdog() {
+        hiddenCaptureWatchdog?.let { captureHandler?.removeCallbacks(it) }
+        val generation = ++hiddenCaptureGeneration
+        val watchdog = Runnable {
+            if (pendingHiddenCapture && generation == hiddenCaptureGeneration) {
+                Log.w(TAG, "Hidden capture timed out, restoring panel")
+                finishHiddenCapture(restorePanel = true)
+                // 允许下一帧立即重试，不被节流挡住造成停滞。
+                lastProcessAtMs = 0L
+            }
+        }
+        hiddenCaptureWatchdog = watchdog
+        captureHandler?.postDelayed(watchdog, HIDDEN_CAPTURE_TIMEOUT_MS)
+    }
+
+    /** 结束一轮隐藏截帧：清状态、撤看门狗、按需恢复面板（幂等）。 */
+    private fun finishHiddenCapture(restorePanel: Boolean) {
+        pendingHiddenCapture = false
+        hiddenCaptureGeneration++
+        hiddenCaptureWatchdog?.let { captureHandler?.removeCallbacks(it) }
+        hiddenCaptureWatchdog = null
+        if (restorePanel) OverlayService.restorePanelAfterCapture()
+    }
+
+    /**
+     * 把已截取的 Bitmap 降采样后异步 OCR。
+     * [cleanFrame]=true 表示截帧时面板已隐藏：不排除面板矩形，
+     * 被面板盖住的英文/背诵中文照常识别；false 时矩形排除兜底。
+     */
+    private fun launchOcr(bitmap: Bitmap, cleanFrame: Boolean) {
+        val scaled = downsample(bitmap)
+        if (scaled !== bitmap) bitmap.recycle()
+        val panelRect = if (cleanFrame) null else AppState.panelRectNorm
+        serviceScope.launch {
+            try {
+                val startedAt = SystemClock.elapsedRealtime()
+                val blocks = ocrEngine?.recognizeBlocks(scaled) ?: emptyList()
+                val result = OcrPipeline.process(
+                    blocks, scaled.width, scaled.height, AppState.ballNorm, panelRect
+                )
+                result.elapsedMs = SystemClock.elapsedRealtime() - startedAt
+                AppState.ocrDebugResult.value = result
+                if (AppState.ocrDebugEnabled.value) {
+                    // 调试开启时保留最近一帧（仅本地内存，不上传）。
+                    val copy = scaled.copy(Bitmap.Config.ARGB_8888, false)
+                    AppState.ocrDebugBitmap?.recycle()
+                    AppState.ocrDebugBitmap = copy
+                }
+                if (AppState.recitationMode.value) {
+                    // 背诵辅助：只走本地中文检索+朗读，绝不保存、不调 AI 翻译。
+                    handleRecitation(blocks, scaled.width, scaled.height, panelRect)
+                } else {
+                    handleOcrResult(result)
+                }
+                AppState.lastOcrAtMs = SystemClock.elapsedRealtime()
+                AppState.ocrFrameSeq.value += 1
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "OCR failed", e)
+                AppState.lastError.value = "识别失败：${e.message}"
+            } finally {
+                scaled.recycle()
+                ocrBusy.set(false)
+            }
         }
     }
 
@@ -382,11 +480,12 @@ class ScreenCaptureService : Service() {
      * 全程本地，不依赖 Gemini/网络；绝不写入记忆库。
      */
     private suspend fun handleRecitation(
-        blocks: List<OcrTextBlock>, imageWidth: Int, imageHeight: Int
+        blocks: List<OcrTextBlock>, imageWidth: Int, imageHeight: Int,
+        panelRect: FloatArray?
     ) {
         val startedAt = SystemClock.elapsedRealtime()
         val candidates = ChineseOcrExtractor.extract(
-            blocks, imageWidth, imageHeight, AppState.ballNorm, AppState.panelRectNorm
+            blocks, imageWidth, imageHeight, AppState.ballNorm, panelRect
         )
         if (candidates.isEmpty()) {
             recitationEmptyStreak++
@@ -533,6 +632,8 @@ class ScreenCaptureService : Service() {
 
     /** 释放捕获相关全部资源（不含协程作用域，onDestroy 再取消）。可重复调用。 */
     private fun releaseCapture(stopProjection: Boolean) {
+        // 若正处隐藏截帧中途被停止，先恢复面板，绝不把面板留在 alpha=0。
+        if (pendingHiddenCapture) finishHiddenCapture(restorePanel = true)
         aiJob?.cancel()
         aiJob = null
         runCatching {
@@ -602,7 +703,7 @@ class ScreenCaptureService : Service() {
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_menu_view)
             .setContentTitle("英语悬浮助手正在识别屏幕")
-            .setContentText("点按打开应用；展开面板时自动暂停识别")
+            .setContentText("点按打开应用；展开面板时实时识别（截帧瞬间短暂隐藏面板）")
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(openPending)
@@ -629,6 +730,20 @@ class ScreenCaptureService : Service() {
 
         /** 背诵模式连续无中文帧数达到此值重置防重复闸门。 */
         private const val RECITATION_EMPTY_RESET = 3
+
+        /** 隐藏请求到可接受干净帧的额外余量（主线程贴 alpha + 合成延迟）。 */
+        private const val HIDE_READY_MARGIN_MS = 40L
+
+        /** 隐藏截帧看门狗：超时恢复面板并允许下一帧重试。 */
+        private const val HIDDEN_CAPTURE_TIMEOUT_MS = 900L
+
+        /** 手动 ↻ 重新识别：下一帧绕过节流（仍走隐藏截帧）。 */
+        private val forceNextCapture = AtomicBoolean(false)
+
+        /** 面板 ↻ 点击时调用：让紧接着触发的那一帧不被节流丢弃。 */
+        fun requestForceCapture() {
+            forceNextCapture.set(true)
+        }
 
         const val ACTION_START = "com.example.englishoverlay.action.START_CAPTURE"
         const val ACTION_STOP = "com.example.englishoverlay.action.STOP_CAPTURE"

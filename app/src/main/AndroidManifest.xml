@@ -14,5 +14,11 @@
   <activity android:name=".ocr.OcrDebugActivity" android:exported="false"/>
   <service android:name=".overlay.OverlayService" android:exported="false"/>
   <service android:name=".ocr.ScreenCaptureService" android:exported="false" android:foregroundServiceType="mediaProjection"/>
+  <!-- vivo/OriginOS 控制中心快捷开关：下拉控制中心→编辑/自定义→应用快捷功能区找「英语助手悬浮窗」长按拖入 -->
+  <service android:name=".overlay.OverlayTileService" android:exported="true" android:icon="@drawable/ic_tile_overlay" android:label="英语助手悬浮窗" android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+   <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE"/></intent-filter>
+   <meta-data android:name="android.service.quicksettings.TOGGLEABLE_TILE" android:value="true"/>
+   <meta-data android:name="android.service.quicksettings.ACTIVE_TILE" android:value="true"/>
+  </service>
  </application>
 </manifest>

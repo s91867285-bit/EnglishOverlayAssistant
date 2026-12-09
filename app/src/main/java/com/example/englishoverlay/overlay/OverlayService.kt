@@ -64,9 +64,11 @@ import kotlin.math.min
  * 进入记忆后朗读按钮立即变「朗读并记忆」；只有点它才保存到当前 session，
  * AI 未完成时先存 PENDING；结束记忆关闭 session。开始/结束记忆本身不保存任何内容。
  *
- * 面板展开期间持续实时识别：上报面板矩形供流水线排除面板自身，
- * 班级小管家切句触发新帧自动更新；另有约 1.8 秒周期兜底触发，
- * 内容未变化不重复翻译。收起/关闭停止实时触发。
+ * 面板展开期间持续实时识别：截帧前由捕获服务请求短暂隐藏面板
+ * （[hidePanelForCapture]，alpha=0 约 90ms 后微移触发一帧干净画面），
+ * 被面板盖住的英文/背诵中文也能识别，截到帧立即恢复；面板矩形排除
+ * 仅作兜底。班级小管家切句触发新帧自动更新；另有约 1.8 秒周期兜底
+ * 触发，内容未变化不重复翻译。收起/关闭停止实时触发。
  */
 class OverlayService : Service() {
 
@@ -113,6 +115,20 @@ class OverlayService : Service() {
     /** 首次 segments 发射不闪绿（那是旧状态回放，不是新识别成功）。 */
     private var firstSegmentsEmission = true
 
+    // ---- 截帧前隐藏面板（V4.1）----
+    /** 当前是否正为截一帧干净画面而把面板 alpha 设为 0。 */
+    @Volatile
+    private var hiddenForCapture = false
+
+    /** 展开/收起/关闭时自增；隐藏/恢复只认同一代，避免与收起动画打架。 */
+    @Volatile
+    private var panelGeneration = 0
+
+    /** 隐藏后微移方向（交替 ±1px 触发一帧，净位移至多 1px）。 */
+    private var captureNudgeDirection = 1
+
+    private var captureNudgeRunnable: Runnable? = null
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
@@ -128,6 +144,11 @@ class OverlayService : Service() {
         createBall()
         createPanel()
         observeState()
+        instance = this
+        AppState.overlayRunning.value = true
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            OverlayTileService.requestUpdate(this)
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int =
@@ -147,7 +168,7 @@ class OverlayService : Service() {
             panelParams?.let { p ->
                 p.width = panelWidth()
                 p.x = p.x.coerceIn(0, (screenWidth() - p.width).coerceAtLeast(0))
-                p.y = p.y.coerceIn(0, (screenHeight() - dp(200)).coerceAtLeast(0))
+                p.y = p.y.coerceIn(0, (screenHeight() - dp(190)).coerceAtLeast(0))
                 safeUpdateLayout(view, p)
             }
         }
@@ -156,6 +177,15 @@ class OverlayService : Service() {
 
     override fun onDestroy() {
         isPanelVisible = false
+        panelGeneration++
+        hiddenForCapture = false
+        captureNudgeRunnable?.let { mainHandler.removeCallbacks(it) }
+        captureNudgeRunnable = null
+        if (instance === this) instance = null
+        AppState.overlayRunning.value = false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            OverlayTileService.requestUpdate(this)
+        }
         stopRealtimeRecognize()
         AppState.panelRectNorm = null
         scanAnimator?.cancel()
@@ -234,7 +264,7 @@ class OverlayService : Service() {
         btnCollapse = view.findViewById(R.id.btnCollapse)
         btnClose = view.findViewById(R.id.btnClose)
 
-        panelBorder = GlassPanelDrawable(cornerRadiusPx = dp(28).toFloat(), strokePx = dp(1).toFloat())
+        panelBorder = GlassPanelDrawable(cornerRadiusPx = dp(22).toFloat(), strokePx = dp(1).toFloat())
         view.elevation = dp(16).toFloat()
         view.background = panelBorder
         // 状态 chip 背景由布局 bg_glass_chip 提供。
@@ -261,9 +291,11 @@ class OverlayService : Service() {
         refreshRecitationButton()
 
         val params = baseParams(panelWidth(), WindowManager.LayoutParams.WRAP_CONTENT).apply {
-            // V4 改小：约占屏宽 62%，靠左下停靠，不挡班级小管家中央录音键；可任意拖动不吸附。
-            x = dp(10)
-            y = (screenHeight() * 0.52f).toInt()
+            // V4.1 矮胖型：宽约占屏 82%、总高压缩，初始靠左下（避开中央录音区）；
+            // 可任意拖动不吸附。截帧前会短暂隐藏，被盖住的内容也能识别。
+            x = dp(8)
+            y = (screenHeight() * 0.58f).toInt()
+                .coerceAtMost((screenHeight() - dp(215)).coerceAtLeast(0))
             // 不使用 FLAG_BLUR_BEHIND：部分机型会把模糊扩散到整屏并阻挡背景触摸。
             // 窗口只占面板自身区域 + FLAG_NOT_TOUCH_MODAL（见 baseParams），
             // 背景保持清晰且可正常触屏；玻璃感由面板内半透明渐变/高光模拟。
@@ -548,6 +580,10 @@ class OverlayService : Service() {
     private fun closeOverlay() {
         if (closing) return
         closing = true
+        panelGeneration++
+        hiddenForCapture = false
+        captureNudgeRunnable?.let { mainHandler.removeCallbacks(it) }
+        captureNudgeRunnable = null
         scope.launch {
             try {
                 if (AppState.memoryMode.value) {
@@ -615,9 +651,9 @@ class OverlayService : Service() {
     }
 
     private fun setPlayIcon(btn: Button, pause: Boolean) {
-        val icon = PlayPauseDrawable(dp(18), pause)
+        val icon = PlayPauseDrawable(dp(13), pause)
         btn.setCompoundDrawablesWithIntrinsicBounds(icon, null, null, null)
-        btn.compoundDrawablePadding = dp(8)
+        btn.compoundDrawablePadding = dp(3)
     }
 
     // ---------------- 展开/收起动画 ----------------
@@ -626,6 +662,8 @@ class OverlayService : Service() {
         val panel = panelView ?: return
         val ball = ballView ?: return
         if (isPanelVisible) return
+        panelGeneration++
+        hiddenForCapture = false
         isPanelVisible = true
         AppState.ballNorm = null // 球已隐藏，不再排除球区域
         publishPanelRect()
@@ -663,7 +701,7 @@ class OverlayService : Service() {
         val p = panelParams ?: return
         val sw = screenWidth().coerceAtLeast(1)
         val sh = screenHeight().coerceAtLeast(1)
-        val panelH = panelView?.height?.takeIf { it > 0 } ?: dp(340)
+        val panelH = panelView?.height?.takeIf { it > 0 } ?: dp(190)
         AppState.panelRectNorm = floatArrayOf(
             p.x.toFloat() / sw,
             p.y.toFloat() / sh,
@@ -675,8 +713,8 @@ class OverlayService : Service() {
     /**
      * 展开期间约 1.8 秒检查一次：屏幕内容变化（切句）本身会触发新帧；
      * 若超过约 1.6 秒没有新 OCR 结果（帧被节流丢弃或画面静止），
-     * 以面板 1px 微移强制触发一帧。识别在捕获服务串行执行，不重叠。
-     * 面板不隐藏、无闪烁，触摸不受影响。
+     * 以面板 1px 微移强制触发一帧；捕获服务收到帧后先短暂隐藏面板
+     * 再截干净帧（见 [hidePanelForCapture]），识别串行执行、不重叠。
      */
     private fun startRealtimeRecognize() {
         stopRealtimeRecognize()
@@ -709,21 +747,25 @@ class OverlayService : Service() {
         publishPanelRect()
     }
 
-    /** 手动重新识别：立即强制触发一帧，结果自动更新面板。 */
+    /** 手动重新识别（↻小图标）：立即强制触发一帧，截帧前同样先隐藏面板。 */
     private fun forceReRecognize() {
         if (!isPanelVisible) return
         tvAiStatus?.text = "正在识别"
         publishPanelRect()
+        // 下一帧绕过节流并走隐藏截帧；微移一次触发该帧即可，
+        // 不再二次微移，避免恢复后又触发一轮隐藏闪烁。
+        ScreenCaptureService.requestForceCapture()
         nudgePanelForFrame()
-        mainHandler.postDelayed({
-            if (isPanelVisible) nudgePanelForFrame()
-        }, 450)
     }
 
     private fun collapsePanel() {
         val panel = panelView ?: return
         val ball = ballView ?: return
         if (!isPanelVisible) return
+        panelGeneration++
+        hiddenForCapture = false
+        captureNudgeRunnable?.let { mainHandler.removeCallbacks(it) }
+        captureNudgeRunnable = null
         stopRealtimeRecognize()
         panel.animate().cancel()
         ball.animate().cancel()
@@ -984,7 +1026,7 @@ class OverlayService : Service() {
                     val dy = event.rawY - downRawY
                     if (!dragging && abs(dx) + abs(dy) > dp(10)) dragging = true
                     if (dragging) {
-                        val panelH = panelView?.height?.takeIf { it > 0 } ?: dp(320)
+                        val panelH = panelView?.height?.takeIf { it > 0 } ?: dp(190)
                         params.x = (startX + dx).toInt()
                             .coerceIn(0, (screenWidth() - params.width).coerceAtLeast(0))
                         params.y = (startY + dy).toInt()
@@ -1056,9 +1098,9 @@ class OverlayService : Service() {
             .onFailure { Log.w(TAG, "updateViewLayout failed", it) }
     }
 
-    /** V4 面板宽约占屏 62%（上限 560dp），保留玻璃质感，不挡录音键。 */
+    /** V4.1 矮胖型：面板宽约占屏 82%（上限 640dp），高度靠布局压缩，保留玻璃质感。 */
     private fun panelWidth(): Int =
-        min((screenWidth() * 0.62f).toInt(), dp(560)).coerceAtLeast(dp(250))
+        min((screenWidth() * 0.82f).toInt(), dp(640)).coerceAtLeast(dp(280))
 
     private fun screenWidth(): Int = resources.displayMetrics.widthPixels
 
@@ -1071,6 +1113,66 @@ class OverlayService : Service() {
         mainHandler.post { Toast.makeText(this, message, Toast.LENGTH_SHORT).show() }
     }
 
+    // ---------------- 截帧前隐藏面板（V4.1） ----------------
+
+    /**
+     * 捕获服务请求截一帧不含面板的干净画面：主线程把面板 alpha 设为 0，
+     * 等 [CAPTURE_HIDE_SETTLE_MS] 让合成器产出无面板帧后，面板在 alpha=0
+     * 状态下微移 1px 强制触发一帧（静止画面也保证有帧，不会停滞）。
+     * 返回 false 表示面板未展开/已在隐藏中，调用方按普通帧处理。
+     * 截到帧后调用方必须调 [restorePanelAfterCapture] 恢复（看门狗兜底）。
+     */
+    private fun hidePanelForCaptureInternal(): Boolean {
+        if (!isPanelVisible || hiddenForCapture) return false
+        val panel = panelView ?: return false
+        hiddenForCapture = true
+        val generation = panelGeneration
+        mainHandler.post {
+            if (!hiddenForCapture || generation != panelGeneration || !isPanelVisible) {
+                return@post
+            }
+            panel.animate().cancel()
+            panel.alpha = 0f
+            val nudge = Runnable {
+                captureNudgeRunnable = null
+                if (!hiddenForCapture || generation != panelGeneration) return@Runnable
+                // alpha=0 时微移 1px：画面上看不见，但镜像帧内容变化，
+                // VirtualDisplay 必产出一帧无面板画面供捕获服务取用。
+                val params = panelParams ?: return@Runnable
+                captureNudgeDirection = -captureNudgeDirection
+                val maxX = (screenWidth() - params.width).coerceAtLeast(0)
+                var nextX = (params.x + captureNudgeDirection).coerceIn(0, maxX)
+                if (nextX == params.x) {
+                    captureNudgeDirection = -captureNudgeDirection
+                    nextX = (params.x + captureNudgeDirection).coerceIn(0, maxX)
+                }
+                params.x = nextX
+                safeUpdateLayout(panel, params)
+            }
+            captureNudgeRunnable = nudge
+            mainHandler.postDelayed(nudge, CAPTURE_HIDE_SETTLE_MS)
+        }
+        return true
+    }
+
+    /** 截到干净帧（或超时）后恢复面板显示；已收起/关闭则不恢复。 */
+    private fun restorePanelAfterCaptureInternal() {
+        if (!hiddenForCapture) return
+        hiddenForCapture = false
+        captureNudgeRunnable?.let { mainHandler.removeCallbacks(it) }
+        captureNudgeRunnable = null
+        val generation = panelGeneration
+        mainHandler.post {
+            val panel = panelView ?: return@post
+            if (generation != panelGeneration || !isPanelVisible) return@post
+            panel.animate().cancel()
+            panel.alpha = 1f
+            panel.scaleX = 1f
+            panel.scaleY = 1f
+            publishPanelRect()
+        }
+    }
+
     companion object {
         private const val TAG = "OverlayService"
         private const val SAVE_DEDUPE_MS = 2000L
@@ -1081,10 +1183,29 @@ class OverlayService : Service() {
         private const val STATUS_PENDING = "PENDING"
         private const val STATUS_DONE = "DONE"
 
-        /** 面板是否展开（展开期间实时识别，面板区域由流水线排除）。 */
+        /** 面板是否展开（展开期间实时识别，截帧前短暂隐藏面板）。 */
         @Volatile
         var isPanelVisible: Boolean = false
             private set
+
+        /** 当前运行实例（捕获服务请求隐藏/恢复面板用）；onDestroy 清空。 */
+        @Volatile
+        private var instance: OverlayService? = null
+
+        /** 隐藏后等合成器产出无面板帧的沉降时间（约 5~6 帧 @60Hz）。 */
+        const val CAPTURE_HIDE_SETTLE_MS = 90L
+
+        /**
+         * 请求为截帧短暂隐藏面板。true=已进入隐藏流程，调用方应丢弃当前
+         * 含面板的帧、等沉降后到达的干净帧；false=面板未展开，按普通帧处理。
+         */
+        fun hidePanelForCapture(): Boolean =
+            instance?.hidePanelForCaptureInternal() ?: false
+
+        /** 截到干净帧或超时后恢复面板（幂等）。 */
+        fun restorePanelAfterCapture() {
+            instance?.restorePanelAfterCaptureInternal()
+        }
 
         fun start(ctx: Context) {
             runCatching { ctx.startService(Intent(ctx, OverlayService::class.java)) }

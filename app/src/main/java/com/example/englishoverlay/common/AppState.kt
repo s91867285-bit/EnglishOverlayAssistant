@@ -10,6 +10,8 @@ object AppState {
  val translationText=MutableStateFlow("")
  val aiStatus=MutableStateFlow(AiStatus.IDLE)
  val isScanning=MutableStateFlow(false)
+ /** 悬浮窗服务是否在跑（控制中心磁贴状态同步用）。 */
+ val overlayRunning=MutableStateFlow(false)
  val memoryMode=MutableStateFlow(false)
  /** V4 背诵辅助模式：识别中文→本地记忆库匹配英文→自动朗读，与记忆模式互斥。 */
  val recitationMode=MutableStateFlow(false)

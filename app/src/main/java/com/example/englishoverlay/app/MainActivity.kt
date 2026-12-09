@@ -4,8 +4,11 @@ import com.example.englishoverlay.common.applyLiquidGlassPress
 
 import android.Manifest
 import android.app.Activity
+import android.app.StatusBarManager
+import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.drawable.Icon
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
@@ -24,6 +27,8 @@ import com.example.englishoverlay.common.AppState
 import com.example.englishoverlay.memory.MemoryLibraryActivity
 import com.example.englishoverlay.ocr.ScreenCaptureService
 import com.example.englishoverlay.overlay.OverlayService
+import com.example.englishoverlay.overlay.OverlayTileService
+import java.util.function.IntConsumer
 import com.example.englishoverlay.settings.AiSettingsActivity
 import com.example.englishoverlay.speech.SpeechHub
 import kotlinx.coroutines.launch
@@ -85,9 +90,68 @@ class MainActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btnAiSettings).setOnClickListener {
             startActivity(Intent(this, AiSettingsActivity::class.java))
         }
+        findViewById<Button>(R.id.btnAddTile).setOnClickListener { requestAddTile() }
 
         observeState()
         refreshStatus()
+        handleTileStartIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleTileStartIntent(intent)
+    }
+
+    /** 控制中心磁贴拉起：缺授权时自动走悬浮窗→通知→录屏授权启动流程。 */
+    private fun handleTileStartIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra(OverlayTileService.EXTRA_START_FROM_TILE, false) == true) {
+            // 消费掉标记，避免旋转/重建时重复弹授权。
+            intent.removeExtra(OverlayTileService.EXTRA_START_FROM_TILE)
+            if (AppState.overlayRunning.value && AppState.isScanning.value) {
+                toast("英语助手悬浮窗已在运行")
+                return
+            }
+            pendingStart = true
+            continueStartFlow()
+        }
+    }
+
+    /**
+     * 「添加到控制中心」：Android 13+ 用 StatusBarManager.requestAddTileService
+     * 弹系统确认框；低版本或 vivo 等机型不支持时提示手动添加路径。
+     */
+    private fun requestAddTile() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            toast(TILE_MANUAL_HINT)
+            return
+        }
+        val statusBar = getSystemService(StatusBarManager::class.java)
+        if (statusBar == null) {
+            toast(TILE_MANUAL_HINT)
+            return
+        }
+        runCatching {
+            statusBar.requestAddTileService(
+                ComponentName(this, OverlayTileService::class.java),
+                OverlayTileService.TILE_LABEL,
+                Icon.createWithResource(this, R.drawable.ic_tile_overlay),
+                mainExecutor,
+                IntConsumer { result ->
+                    runOnUiThread {
+                        toast(
+                            when (result) {
+                                StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED ->
+                                    "已添加到控制中心：下拉即可点「英语助手悬浮窗」开关"
+                                StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED ->
+                                    "控制中心已有「英语助手悬浮窗」快捷开关"
+                                else -> TILE_MANUAL_HINT
+                            }
+                        )
+                    }
+                }
+            )
+        }.onFailure { toast(TILE_MANUAL_HINT) }
     }
 
     override fun onResume() {
@@ -144,6 +208,9 @@ class MainActivity : AppCompatActivity() {
                 toast("悬浮窗启动失败：${it.message}")
                 return
             }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            OverlayTileService.requestUpdate(this)
+        }
         toast("已启动：切到其他 App 即可看到悬浮球")
         refreshStatus()
     }
@@ -155,6 +222,9 @@ class MainActivity : AppCompatActivity() {
         runCatching { SpeechHub.manager.stop() }
         AppState.isScanning.value = false
         AppState.recitationMode.value = false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            OverlayTileService.requestUpdate(this)
+        }
         toast("已停止悬浮窗、屏幕识别与朗读")
         refreshStatus()
     }
@@ -209,5 +279,12 @@ class MainActivity : AppCompatActivity() {
 
     private fun toast(message: String) {
         Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+    }
+
+    companion object {
+        /** vivo OriginOS 手动添加磁贴路径（低版本/系统弹窗不支持时）。 */
+        private const val TILE_MANUAL_HINT =
+            "请手动添加：下拉控制中心 → 编辑/自定义 → 在应用快捷功能区找到" +
+                "「英语助手悬浮窗」，长按拖入控制中心"
     }
 }
