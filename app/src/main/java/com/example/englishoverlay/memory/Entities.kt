@@ -38,16 +38,3 @@ data class MemoryItem(
     }
 }
 
-@Entity(
-    tableName = "review_records",
-    indices = [Index(value = ["itemId"]), Index(value = ["correct"])]
-)
-data class ReviewRecord(
-    @PrimaryKey(autoGenerate = true) val id: Long = 0,
-    val itemId: Long,
-    val question: String,
-    val userAnswer: String,
-    val correct: Boolean,
-    val explanation: String = "",
-    val createdAt: Long
-)

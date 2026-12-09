@@ -24,7 +24,6 @@ import com.example.englishoverlay.common.AppState
 import com.example.englishoverlay.memory.MemoryLibraryActivity
 import com.example.englishoverlay.ocr.ScreenCaptureService
 import com.example.englishoverlay.overlay.OverlayService
-import com.example.englishoverlay.review.ReviewActivity
 import com.example.englishoverlay.settings.AiSettingsActivity
 import com.example.englishoverlay.speech.SpeechHub
 import kotlinx.coroutines.launch
@@ -82,9 +81,6 @@ class MainActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btnStopAll).setOnClickListener { stopAll() }
         findViewById<Button>(R.id.btnMemoryLibrary).setOnClickListener {
             startActivity(Intent(this, MemoryLibraryActivity::class.java))
-        }
-        findViewById<Button>(R.id.btnReview).setOnClickListener {
-            startActivity(Intent(this, ReviewActivity::class.java))
         }
         findViewById<Button>(R.id.btnAiSettings).setOnClickListener {
             startActivity(Intent(this, AiSettingsActivity::class.java))

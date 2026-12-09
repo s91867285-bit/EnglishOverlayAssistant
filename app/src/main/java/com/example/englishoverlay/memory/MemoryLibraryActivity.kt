@@ -52,7 +52,7 @@ class MemoryLibraryActivity : AppCompatActivity() {
             if (sessions.isEmpty()) {
                 toast("记忆库已经是空的")
             } else {
-                confirm("全部清空", "将删除全部会话、条目与复习记录，且无法恢复。确定清空？") {
+                confirm("全部清空", "将删除全部会话与条目，且无法恢复。确定清空？") {
                     lifecycleScope.launch {
                         runCatching { MemoryRepository.clearAll() }
                             .onSuccess { toast("已清空记忆库") }
@@ -112,7 +112,7 @@ class MemoryLibraryActivity : AppCompatActivity() {
     private fun deleteSession(session: MemorySession) {
         confirm(
             "删除整组",
-            "将删除该会话及其全部条目、相关复习记录，且无法恢复。确定删除？"
+            "将删除该会话及其全部条目，且无法恢复。确定删除？"
         ) {
             lifecycleScope.launch {
                 runCatching { MemoryRepository.deleteSession(session.id) }
@@ -123,7 +123,7 @@ class MemoryLibraryActivity : AppCompatActivity() {
     }
 
     private fun deleteItem(item: MemoryItem) {
-        confirm("删除此条", "确定删除这条记忆及其复习记录？") {
+        confirm("删除此条", "确定删除这条记忆？") {
             lifecycleScope.launch {
                 runCatching { MemoryRepository.deleteItem(item.id) }
                     .onSuccess { toast("已删除") }

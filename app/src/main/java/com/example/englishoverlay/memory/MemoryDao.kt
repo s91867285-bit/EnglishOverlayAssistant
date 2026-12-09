@@ -76,32 +76,4 @@ interface MemoryDao {
     @Query("DELETE FROM memory_items")
     suspend fun deleteAllItems()
 
-    // ---- Review records ----
-
-    @Insert
-    suspend fun insertReview(record: ReviewRecord): Long
-
-    @Query("SELECT COUNT(*) FROM review_records")
-    suspend fun reviewTotalCount(): Int
-
-    @Query("SELECT COUNT(*) FROM review_records WHERE correct = 1")
-    suspend fun reviewCorrectCount(): Int
-
-    @Query("SELECT COUNT(*) FROM review_records WHERE correct = 0")
-    suspend fun reviewWrongCount(): Int
-
-    @Query("SELECT * FROM review_records WHERE correct = 0 ORDER BY createdAt DESC, id DESC LIMIT :limit")
-    suspend fun getWrongReviews(limit: Int): List<ReviewRecord>
-
-    @Query("DELETE FROM review_records WHERE itemId = :itemId")
-    suspend fun deleteReviewsOfItem(itemId: Long)
-
-    @Query(
-        "DELETE FROM review_records WHERE itemId IN " +
-            "(SELECT id FROM memory_items WHERE sessionId = :sessionId)"
-    )
-    suspend fun deleteReviewsOfSession(sessionId: Long)
-
-    @Query("DELETE FROM review_records")
-    suspend fun deleteAllReviews()
 }

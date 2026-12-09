@@ -73,7 +73,6 @@ object AIResultParser { fun extractJson(text:String):JSONObject? { val clean=tex
 object AIPrompts {
  fun correctionTranslation(lines:List<String>)=AIRequest("你只做 OCR 纠错与翻译，不做讲解。输入是已本地筛选的英语候选文本。只允许：修正明显 OCR 字符错误、合并被拆开的句子、去重、翻译成自然简洁的中文。禁止补造未识别到的英语，禁止改变原意，禁止输出讲解或拓展内容。不确定的部分保留原文并列入 uncertainParts。只输出 JSON。格式 {\"corrected\":\"英文\",\"translation\":\"中文\",\"uncertainParts\":[]}",lines.joinToString("\n"),true)
  fun organize(items:List<String>)=AIRequest("你是英语学习助教。整理学习记录，归纳主题、重点词汇和句型，不得编造。","记录：\n"+items.joinToString("\n"),false)
- fun reviewQuestion(content:String)=AIRequest("你是英语教师，只输出 JSON 复习题。","素材：$content",true)
 }
 object AIService {
  @Volatile private var app:Context?=null

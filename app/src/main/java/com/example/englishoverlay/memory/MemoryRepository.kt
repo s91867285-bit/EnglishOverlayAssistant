@@ -6,7 +6,7 @@ import kotlinx.coroutines.flow.Flow
 
 /**
  * 记忆库数据入口。所有写操作均为 suspend（Room 在其查询执行器上运行，不阻塞主线程）；
- * 删除级联（复习记录 → 条目 → 会话）在本对象内用事务完成，保证不留孤儿数据。
+ * 删除级联（条目 → 会话）在本对象内用事务完成，保证不留孤儿数据。
  */
 object MemoryRepository {
 
@@ -67,7 +67,6 @@ object MemoryRepository {
     suspend fun deleteItem(id: Long) {
         db.withTransaction {
             val item = dao.getItem(id) ?: return@withTransaction
-            dao.deleteReviewsOfItem(id)
             dao.deleteItemRow(id)
             dao.recountSessionItems(item.sessionId)
         }
@@ -75,7 +74,6 @@ object MemoryRepository {
 
     suspend fun deleteSession(id: Long) {
         db.withTransaction {
-            dao.deleteReviewsOfSession(id)
             dao.deleteItemsOfSession(id)
             dao.deleteSessionRow(id)
         }
@@ -83,7 +81,6 @@ object MemoryRepository {
 
     suspend fun clearAll() {
         db.withTransaction {
-            dao.deleteAllReviews()
             dao.deleteAllItems()
             dao.deleteAllSessions()
         }
@@ -97,18 +94,6 @@ object MemoryRepository {
     suspend fun updateItemAi(id: Long, corrected: String, translation: String, status: String) {
         dao.updateItemAi(id, corrected, translation, status)
     }
-
-    suspend fun addReview(r: ReviewRecord) {
-        dao.insertReview(r)
-    }
-
-    /** Triple(总数, 正确, 错题)。 */
-    suspend fun reviewStats(): Triple<Int, Int, Int> = db.withTransaction {
-        Triple(dao.reviewTotalCount(), dao.reviewCorrectCount(), dao.reviewWrongCount())
-    }
-
-    /** 最近错题（复习页展示用）。 */
-    suspend fun wrongReviews(limit: Int = 20): List<ReviewRecord> = dao.getWrongReviews(limit)
 
     suspend fun allItems(): List<MemoryItem> = dao.getAllItems()
 
