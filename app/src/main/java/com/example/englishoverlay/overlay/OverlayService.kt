@@ -351,7 +351,7 @@ class OverlayService : Service() {
             setTextColor(token(R.color.text_1))
             background = GradientDrawable(
                 GradientDrawable.Orientation.TL_BR,
-                intArrayOf(0xB38FA5C4.toInt(), 0x8C3D4F6E.toInt(), 0x99141E30.toInt())
+                intArrayOf(0xCCBFD4EE.toInt(), 0x803D5A7A.toInt(), 0x8C101C2E.toInt())
             ).apply {
                 shape = GradientDrawable.OVAL
                 setStroke(dp(1).coerceAtLeast(1), 0x73FFFFFF)
@@ -2119,6 +2119,9 @@ class GlassCapsuleBar @JvmOverloads constructor(
     var onDisabledSegment: ((Int) -> Unit)? = null
     private var longPressFired = false
 
+    /** 低性能/移除动画降级：跳过发光与高光斑叠层，只保留透镜本体+描边。 */
+    private var lowFx = false
+
     private fun reducedMotion(): Boolean = runCatching {
         Settings.Global.getFloat(
             context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
@@ -2420,11 +2423,11 @@ class GlassCapsuleBar @JvmOverloads constructor(
             segRect.set(v.left + inset, inset, v.right - inset, height - inset)
             if (segFillPresent[index]) {
                 segFillPaint.color = segFill[index]
-                canvas.drawRoundRect(segRect, dpF(12f), dpF(12f), segFillPaint)
+                canvas.drawRoundRect(segRect, segRect.height() / 2f, segRect.height() / 2f, segFillPaint)
             }
             if (segStrokePresent[index]) {
                 segStrokePaint.color = segStroke[index]
-                canvas.drawRoundRect(segRect, dpF(12f), dpF(12f), segStrokePaint)
+                canvas.drawRoundRect(segRect, segRect.height() / 2f, segRect.height() / 2f, segStrokePaint)
             }
         }
         // 段间发丝分隔线
@@ -2438,7 +2441,7 @@ class GlassCapsuleBar @JvmOverloads constructor(
             val inset = dpF(3f)
             pressRect.set(v.left + inset, inset, v.right - inset, height - inset)
             pressPaint.alpha = (pressGlow * 72f).toInt()
-            canvas.drawRoundRect(pressRect, dpF(12f), dpF(12f), pressPaint)
+            canvas.drawRoundRect(pressRect, pressRect.height() / 2f, pressRect.height() / 2f, pressPaint)
         }
         // 点按反馈：段内纯色亮起 + 触点扩散圆（alpha 包络，无渐变）
         if (tapActive && tapIndex in segs.indices) {
@@ -2447,9 +2450,9 @@ class GlassCapsuleBar @JvmOverloads constructor(
             pressRect.set(v.left + inset, inset, v.right - inset, height - inset)
             val pr = tapProgress.coerceIn(0f, 1f)
             tapPaint.alpha = (kotlin.math.sin(pr * Math.PI).toFloat() * 88f).toInt()
-            canvas.drawRoundRect(pressRect, dpF(12f), dpF(12f), tapPaint)
+            canvas.drawRoundRect(pressRect, pressRect.height() / 2f, pressRect.height() / 2f, tapPaint)
             tapClipPath.reset()
-            tapClipPath.addRoundRect(pressRect, dpF(12f), dpF(12f), Path.Direction.CW)
+            tapClipPath.addRoundRect(pressRect, pressRect.height() / 2f, pressRect.height() / 2f, Path.Direction.CW)
             canvas.save()
             canvas.clipPath(tapClipPath)
             val radius = (0.18f + 0.82f * pr) * pressRect.width() * 0.78f
@@ -2469,9 +2472,10 @@ class GlassCapsuleBar @JvmOverloads constructor(
                 (lensCenterX + w / 2f).coerceAtMost(width - dpF(2f)), lensTop + lensH
             )
             // 边缘发光（速度越快拉伸越大、光晕越亮，V4.6 rimGlow）
-            glowPaint.alpha = (a * ((lensStretch - 1f) * 520f).coerceIn(0f, 150f)).toInt()
+            glowPaint.alpha = if (lowFx) 0 else
+                (a * ((lensStretch - 1f) * 520f).coerceIn(0f, 150f)).toInt()
             if (glowPaint.alpha > 0) {
-                canvas.drawRoundRect(lensRect, dpF(12f), dpF(12f), glowPaint)
+                canvas.drawRoundRect(lensRect, lensH / 2f, lensH / 2f, glowPaint)
             }
             lensGradient?.let { gradient ->
                 gradientMatrix.setScale(1f, lensH)
@@ -2480,10 +2484,10 @@ class GlassCapsuleBar @JvmOverloads constructor(
                 lensPaint.shader = gradient
             }
             lensPaint.alpha = (a * 255f).toInt()
-            canvas.drawRoundRect(lensRect, dpF(12f), dpF(12f), lensPaint)
+            canvas.drawRoundRect(lensRect, lensH / 2f, lensH / 2f, lensPaint)
             lensPaint.shader = null
             // 高光斑：透镜上部椭圆亮斑，横移 = highlightShift（随速度大幅移动）
-            highlightPaint.alpha = (a * 84f).toInt()
+            highlightPaint.alpha = if (lowFx) 0 else (a * 84f).toInt()
             val spotHalf = lensRect.width() * 0.30f
             val spotCx = (lensRect.centerX() + highlightShift)
                 .coerceIn(lensRect.left + spotHalf, lensRect.right - spotHalf)
@@ -2493,7 +2497,17 @@ class GlassCapsuleBar @JvmOverloads constructor(
             )
             canvas.drawOval(segRect, highlightPaint)
             lensRimPaint.alpha = (a * 235f).toInt()
-            canvas.drawRoundRect(lensRect, dpF(12f), dpF(12f), lensRimPaint)
+            canvas.drawRoundRect(lensRect, lensH / 2f, lensH / 2f, lensRimPaint)
+            if (!lowFx) {
+                // 边缘折射：顶部亮弧 + 底部焦散弧（椭圆弧线，随透镜形变）
+                val arcInset = dpF(1.5f)
+                segRect.set(lensRect.left + arcInset, lensRect.top + arcInset,
+                    lensRect.right - arcInset, lensRect.bottom - arcInset)
+                lensRimPaint.alpha = (a * 170f).toInt()
+                canvas.drawArc(segRect, 195f, 150f, false, lensRimPaint)
+                lensRimPaint.alpha = (a * 80f).toInt()
+                canvas.drawArc(segRect, 25f, 130f, false, lensRimPaint)
+            }
         }
         canvas.restore()
         canvas.drawRoundRect(capsuleRect, corner, corner, rimPaint)
@@ -2604,6 +2618,8 @@ class GlassCapsuleBar @JvmOverloads constructor(
             // 拉伸/高光向当前手指速度目标平滑；手指停住时速度归零自然恢复
             lensStretch = smooth(lensStretch, stretchForVelocity(fingerVelocityX), 14f)
             highlightShift = smooth(highlightShift, shiftForVelocity(fingerVelocityX), 14f)
+            // 手指停住不再有 MOVE：速度逐帧衰减，拉伸/高光自然回位不僵住
+            fingerVelocityX *= kotlin.math.exp(-7f * dtSec)
             lensWidth = interpolatedLensWidth(lensCenterX) * growFactor
             invalidateLens()
             if (pressGlow > 0.01f) invalidateSegment(pressIndex)
@@ -2731,6 +2747,11 @@ class GlassCapsuleBar @JvmOverloads constructor(
             endAnimationHints()
             return
         }
+        // V5.5：松手瞬间先触发，弹簧动画随后并行播放，绝不等吸附落定。
+        if (triggerIndex >= 0) {
+            segmentViews.getOrNull(triggerIndex)?.performClick()
+        }
+        if (!isAttachedToWindow) return // 触发收起/关闭已摘除面板，不再启动画
         if (targetIndex >= 0) {
             springTargetX = segmentCenter(targetIndex)
             springTargetWidth = segmentLensWidth(targetIndex)
@@ -2743,9 +2764,6 @@ class GlassCapsuleBar @JvmOverloads constructor(
         fadeActive = false
         beginAnimationHints()
         startFrameLoop()
-        if (triggerIndex >= 0) {
-            segmentViews.getOrNull(triggerIndex)?.performClick()
-        }
     }
 
     // ---------------- 触摸 ----------------
@@ -2783,6 +2801,7 @@ class GlassCapsuleBar @JvmOverloads constructor(
                 growFactor = 0.72f
                 lensStretch = 1f
                 highlightShift = 0f
+                lowFx = reducedMotion() || targetFps <= 60f
                 beginAnimationHints()
                 startFrameLoop()
                 invalidateSegment(pressIndex)
@@ -2829,21 +2848,38 @@ class GlassCapsuleBar @JvmOverloads constructor(
                 velocityTracker?.recycle()
                 velocityTracker = null
                 fingerVelocityX = 0f
-                val inside = event.x >= -dpF(6f) && event.x <= width + dpF(6f) &&
-                    event.y >= -dpF(10f) && event.y <= height + dpF(10f)
+                // V5.5：松手判定只看手指当前所在区域，无停留/dwell/防抖。
+                // 容差放宽（横 ±24dp、纵 ±28dp）：滑动中拇指自然漂移/快速
+                // 滑动过冲端段仍算在胶囊内即时触发；明显滑出才取消。
+                val inside = event.x >= -dpF(24f) && event.x <= width + dpF(24f) &&
+                    event.y >= -dpF(28f) && event.y <= height + dpF(28f)
+                val releaseIndex = segmentIndexAt(event.x.coerceIn(0f, width.toFloat()))
                 val durationMs = SystemClock.elapsedRealtime() - downTimeMs
                 if (!sliding) {
                     // 点按判定：未超滑动阈值。长按静止（>500ms）不误触发，
                     // 按压反馈衰减即可；正常点按松手即时触发被点按钮，
                     // 并播放该段专属扩散/回弹动画（滑块不横穿胶囊）。
                     val index = downIndex
-                    if (inside && index >= 0 && isDisabled(index) &&
-                        segmentIndexAt(event.x) == index) {
+                    if (inside && releaseIndex >= 0 && releaseIndex != index) {
+                        // V5.5：短距离滑动（未超 10dp 意图阈值）已滑入相邻
+                        // 区域松手 = 滑动触发，立即触发松手所在区域，
+                        // 不要求停留、也不受点按时长门拦截。
+                        lensCenterX = clampLensCenter(event.x)
+                        lensWidth = interpolatedLensWidth(lensCenterX)
+                        lensAlpha = 1f
+                        if (isDisabled(releaseIndex)) {
+                            onDisabledSegment?.invoke(releaseIndex)
+                            releaseWithSpring(releaseIndex, velocityX, triggerIndex = -1)
+                        } else {
+                            releaseWithSpring(releaseIndex, velocityX, triggerIndex = releaseIndex)
+                        }
+                    } else if (inside && index >= 0 && isDisabled(index) &&
+                        releaseIndex == index) {
                         // 互斥置灰：点按只提示不触发（长按已提示过则不重复）。
                         if (!longPressFired) onDisabledSegment?.invoke(index)
                         startFrameLoop()
                     } else if (inside && index >= 0 && durationMs <= 500L &&
-                        segmentIndexAt(event.x) == index
+                        releaseIndex == index
                     ) {
                         tapIndex = index
                         tapX = event.x
@@ -2870,7 +2906,7 @@ class GlassCapsuleBar @JvmOverloads constructor(
                     // 滑动：松手瞬间立即触发手指/滑块当前所在区域的按钮，
                     // 不等弹簧吸附、不需停留确认；弹簧带初速度回弹到同一段。
                     // 滑入互斥置灰段松手：不触发，只提示，弹簧照常落定淡出。
-                    val index = segmentIndexAt(event.x)
+                    val index = releaseIndex
                     if (isDisabled(index)) {
                         onDisabledSegment?.invoke(index)
                         releaseWithSpring(index, velocityX, triggerIndex = -1)
@@ -3155,10 +3191,19 @@ class GlassBallLayout @JvmOverloads constructor(
             canvas.drawPath(sheenPath, sheenPaint)
         }
         canvas.restore()
-        // 边缘光描边
+        // 旧版双描边：外圈亮边 + 内圈暗边（透镜折射感）
         rect.set(dpF(0.6f), dpF(0.6f), width - dpF(0.6f), height - dpF(0.6f))
-        rimPaint.alpha = 92
+        rimPaint.alpha = 150
         canvas.drawOval(rect, rimPaint)
+        rect.set(dpF(2.2f), dpF(2.2f), width - dpF(2.2f), height - dpF(2.2f))
+        rimPaint.color = 0xFF0A1424.toInt()
+        rimPaint.alpha = 70
+        canvas.drawOval(rect, rimPaint)
+        rimPaint.color = Color.WHITE
+        // 底部焦散亮弧
+        rect.set(dpF(3f), dpF(3f), width - dpF(3f), height - dpF(3f))
+        rimPaint.alpha = 120
+        canvas.drawArc(rect, 35f, 110f, false, rimPaint)
     }
 
     override fun onDetachedFromWindow() {

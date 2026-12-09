@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 深夜词典悬浮球：48dp 不透明圆（bg_ball = panel_solid + 1dp outline），
-     中央 24dp 线性图标 ic_a_text；V5.2 恢复玻璃质感（GlassBallLayout 高光/扫光与状态环共存，球体不透明）。
+<!-- V5.5 旧版玻璃悬浮球：52dp 半透明液态玻璃透镜（bg_ball 径向渐变+白描边），
+     中央白色粗体 A 字；GlassBallLayout 绘制高光/双描边/焦散/扫光，状态环融入玻璃质感。
      vRingOuter = 外环状态（识别中 accent 细环旋转 / 记忆 accent 实环 / 背诵 ice 实环，
      由 OverlayService 设置描边 drawable，空闲隐藏）；
      vRingInner = 记忆中右上 accent 小点；vBallHighlight = AI 启用右下 mint 点
@@ -13,27 +13,35 @@
 
     <View
         android:id="@+id/vRingOuter"
-        android:layout_width="54dp"
-        android:layout_height="54dp"
+        android:layout_width="58dp"
+        android:layout_height="58dp"
         android:layout_gravity="center"
         android:visibility="gone" />
 
     <com.example.englishoverlay.overlay.GlassBallLayout
         android:id="@+id/vBallCore"
-        android:layout_width="48dp"
-        android:layout_height="48dp"
+        android:layout_width="52dp"
+        android:layout_height="52dp"
         android:layout_gravity="center"
         android:background="@drawable/bg_ball"
         android:elevation="6dp">
 
-        <ImageView
-            android:id="@+id/ivBallIcon"
-            android:layout_width="24dp"
-            android:layout_height="24dp"
+        <TextView
+            android:id="@+id/tvBallLetter"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
             android:layout_gravity="center"
             android:contentDescription="英语悬浮助手"
-            android:src="@drawable/ic_a_text"
-            android:tint="#FFFFFF" />
+            android:fontFamily="sans-serif-medium"
+            android:includeFontPadding="false"
+            android:shadowColor="#66000000"
+            android:shadowDx="0"
+            android:shadowDy="1"
+            android:shadowRadius="3"
+            android:text="A"
+            android:textColor="#FFFFFF"
+            android:textSize="23sp"
+            android:textStyle="bold" />
     </com.example.englishoverlay.overlay.GlassBallLayout>
 
     <View
