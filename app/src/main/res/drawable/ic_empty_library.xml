@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 空状态线性插画：书签（ice）+ 气泡（accent）双色线稿 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="72dp" android:height="72dp"
+    android:viewportWidth="72" android:viewportHeight="72">
+    <path
+        android:strokeColor="@color/ice" android:strokeWidth="2.5"
+        android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:fillColor="@android:color/transparent"
+        android:pathData="M16,8h30v54l-15,-11 -15,11z" />
+    <path
+        android:strokeColor="@color/outline_strong" android:strokeWidth="2.5"
+        android:strokeLineCap="round"
+        android:fillColor="@android:color/transparent"
+        android:pathData="M24,20h14M24,29h10" />
+    <path
+        android:strokeColor="@color/accent" android:strokeWidth="2.5"
+        android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:fillColor="@color/bg_base"
+        android:pathData="M38,38h20a5,5 0,0 1,5 5v11a5,5 0,0 1,-5 5h-9l-8,7v-7h-3a5,5 0,0 1,-5 -5V43a5,5 0,0 1,5 -5z" />
+    <path
+        android:strokeColor="@color/accent" android:strokeWidth="2.5"
+        android:strokeLineCap="round"
+        android:fillColor="@android:color/transparent"
+        android:pathData="M43,48.5h.01M50.5,48.5h.01" />
+</vector>

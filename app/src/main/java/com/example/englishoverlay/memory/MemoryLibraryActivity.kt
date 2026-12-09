@@ -8,8 +8,12 @@ import android.view.View
 import android.view.ViewGroup
 import android.text.Editable
 import android.text.TextWatcher
+import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
 import android.widget.Button
 import android.widget.EditText
+import android.widget.ImageButton
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
@@ -19,7 +23,9 @@ import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.example.englishoverlay.R
+import androidx.core.content.ContextCompat
 import com.example.englishoverlay.ai.AIService
+import com.example.englishoverlay.speech.SpeechManager
 import com.example.englishoverlay.translation.TranslationService
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -30,6 +36,9 @@ class MemoryLibraryActivity : AppCompatActivity() {
 
     private lateinit var rvSessions: RecyclerView
     private lateinit var tvEmpty: TextView
+    private lateinit var llEmpty: View
+    private lateinit var tvEmptySteps: TextView
+    private var speech: SpeechManager? = null
     private lateinit var tvLibraryStatus: TextView
     private lateinit var btnReprocessPending: Button
     private val adapter = SessionAdapter()
@@ -51,6 +60,12 @@ class MemoryLibraryActivity : AppCompatActivity() {
 
         rvSessions = findViewById(R.id.rvSessions)
         tvEmpty = findViewById(R.id.tvEmpty)
+        llEmpty = findViewById(R.id.llEmpty)
+        tvEmptySteps = findViewById(R.id.tvEmptySteps)
+        findViewById<ImageButton>(R.id.btnBackLibrary).apply {
+            attachPressScale()
+            setOnClickListener { finish() }
+        }
         tvLibraryStatus = findViewById(R.id.tvLibraryStatus)
         btnReprocessPending = findViewById(R.id.btnReprocessPending)
 
@@ -61,7 +76,11 @@ class MemoryLibraryActivity : AppCompatActivity() {
             if (sessions.isEmpty()) {
                 toast("记忆库已经是空的")
             } else {
-                confirm("全部清空", "将删除全部会话与条目，且无法恢复。确定清空？") {
+                val total = itemsBySession.values.sumOf { it.size }
+                confirm(
+                    "全部清空",
+                    "将删除 ${sessions.size} 个会话、共 $total 条记录，且无法恢复。确定清空？"
+                ) {
                     lifecycleScope.launch {
                         runCatching { MemoryRepository.clearAll() }
                             .onSuccess { toast("已清空记忆库") }
@@ -121,10 +140,14 @@ class MemoryLibraryActivity : AppCompatActivity() {
             if (expanded) items.forEach { rows += Row.Item(it) }
         }
         adapter.submit(rows)
-        tvEmpty.visibility = if (rows.isEmpty()) View.VISIBLE else View.GONE
+        llEmpty.visibility = if (rows.isEmpty()) View.VISIBLE else View.GONE
         rvSessions.visibility = if (rows.isEmpty()) View.GONE else View.VISIBLE
         if (rows.isEmpty() && searchQuery.isNotEmpty()) {
-            tvEmpty.text = "没有找到与「$searchQuery」匹配的中英文对应。"
+            tvEmpty.text = "没有找到与「$searchQuery」匹配的中英文对应"
+            tvEmptySteps.visibility = View.GONE
+        } else if (rows.isEmpty()) {
+            tvEmpty.text = "记忆库还是空的"
+            tvEmptySteps.visibility = View.VISIBLE
         }
         val totalItems = itemsBySession.values.sumOf { it.size }
         val pending = itemsBySession.values.flatten()
@@ -192,22 +215,29 @@ class MemoryLibraryActivity : AppCompatActivity() {
 
     /** 修改中英文对应：保存后背诵检索立即按新内容匹配/朗读。 */
     private fun editItem(item: MemoryItem) {
+        val dp = resources.displayMetrics.density
+        fun dialogInput(hintText: String, value: String) = EditText(this).apply {
+            hint = hintText
+            setText(value)
+            background = ContextCompat.getDrawable(
+                this@MemoryLibraryActivity, R.drawable.bg_input_selector
+            )
+            setTextColor(ContextCompat.getColor(this@MemoryLibraryActivity, R.color.text_1))
+            setHintTextColor(ContextCompat.getColor(this@MemoryLibraryActivity, R.color.text_3))
+            textSize = 15f
+            setPadding((14 * dp).toInt(), (12 * dp).toInt(), (14 * dp).toInt(), (12 * dp).toInt())
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = (10 * dp).toInt() }
+        }
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(48, 24, 48, 8)
+            setPadding((24 * dp).toInt(), (8 * dp).toInt(), (24 * dp).toInt(), (4 * dp).toInt())
         }
-        val etEnglish = EditText(this).apply {
-            hint = "英文原文"
-            setText(item.correctedText.ifBlank { item.originalText })
-        }
-        val etChinese = EditText(this).apply {
-            hint = "中文（页面中文优先）"
-            setText(item.translation)
-        }
-        val etAlias = EditText(this).apply {
-            hint = "AI 别名（可空）"
-            setText(item.chineseAlias)
-        }
+        val etEnglish = dialogInput("英文原文", item.correctedText.ifBlank { item.originalText })
+        val etChinese = dialogInput("中文（页面中文优先）", item.translation)
+        val etAlias = dialogInput("AI 别名（可空）", item.chineseAlias)
         container.addView(etEnglish)
         container.addView(etChinese)
         container.addView(etAlias)
@@ -359,12 +389,42 @@ class MemoryLibraryActivity : AppCompatActivity() {
     }
 
     private fun confirm(title: String, message: String, onOk: () -> Unit) {
-        AlertDialog.Builder(this)
+        val dialog = AlertDialog.Builder(this)
             .setTitle(title)
             .setMessage(message)
             .setNegativeButton("取消", null)
             .setPositiveButton("确定") { _, _ -> onOk() }
             .show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            ?.setTextColor(ContextCompat.getColor(this, R.color.danger))
+        dialog.getButton(AlertDialog.BUTTON_NEGATIVE)
+            ?.setTextColor(ContextCompat.getColor(this, R.color.text_2))
+    }
+
+    /** 按下轻缩 0.98、松手回弹，不消费触摸（点击照常触发）。 */
+    private fun View.attachPressScale() {
+        setOnTouchListener { view, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN ->
+                    view.animate().scaleX(0.98f).scaleY(0.98f).setDuration(90).start()
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
+                    view.animate().scaleX(1f).scaleY(1f).setDuration(160).start()
+            }
+            false
+        }
+    }
+
+    private fun speakItem(item: MemoryItem) {
+        val text = item.correctedText.ifBlank { item.originalText }.trim()
+        if (text.isEmpty()) return
+        val manager = speech ?: SpeechManager(applicationContext).also { speech = it }
+        manager.speak(text)
+    }
+
+    override fun onDestroy() {
+        speech?.shutdown()
+        speech = null
+        super.onDestroy()
     }
 
     private fun toast(message: String) {
@@ -423,13 +483,13 @@ class MemoryLibraryActivity : AppCompatActivity() {
 
             fun bind(row: Row.Header) {
                 val session = row.session
-                tvTitle.text = formatDate(session.startTime) + " 的记忆"
+                tvTitle.text = formatGroupTitle(session.startTime) +
+                    " · " + row.itemCount + " 条"
                 tvMeta.text = buildString {
                     append("开始 ").append(formatTime(session.startTime))
                     append(" · 结束 ")
                     append(session.endTime?.let { formatTime(it) } ?: "进行中")
                     append(" · 时长 ").append(formatDuration(session))
-                    append(" · ").append(row.itemCount).append(" 条")
                 }
                 val summary = session.aiSummary
                 if (summary.isNullOrBlank()) {
@@ -442,6 +502,7 @@ class MemoryLibraryActivity : AppCompatActivity() {
                 }
                 btnToggle.text = if (row.expanded) "收起" else "展开"
                 btnToggle.setOnClickListener { toggleSession(session.id) }
+                itemView.setOnClickListener { toggleSession(session.id) }
                 btnOrganize.setOnClickListener { organizeSession(session) }
                 btnDelete.setOnClickListener { deleteSession(session) }
             }
@@ -449,27 +510,59 @@ class MemoryLibraryActivity : AppCompatActivity() {
 
         private inner class ItemHolder(view: View) : RecyclerView.ViewHolder(view) {
             private val tvStatus: TextView = view.findViewById(R.id.tvItemStatus)
+            private val ivDot: ImageView = view.findViewById(R.id.ivItemDot)
+            private val tvTime: TextView = view.findViewById(R.id.tvItemTime)
             private val tvOriginal: TextView = view.findViewById(R.id.tvItemOriginal)
             private val tvCorrected: TextView = view.findViewById(R.id.tvItemCorrected)
             private val tvTranslation: TextView = view.findViewById(R.id.tvItemTranslation)
+            private val tvAlias: TextView = view.findViewById(R.id.tvItemAlias)
+            private val btnPlay: ImageButton = view.findViewById(R.id.btnPlayItem)
             private val btnReprocess: Button = view.findViewById(R.id.btnReprocessItem)
             private val btnEdit: Button = view.findViewById(R.id.btnEditItem)
             private val btnDelete: Button = view.findViewById(R.id.btnDeleteItem)
 
             fun bind(item: MemoryItem) {
-                tvStatus.text = when (item.status) {
-                    MemoryItem.STATUS_DONE -> "已完成 · ${formatTime(item.createdAt)}"
-                    MemoryItem.STATUS_FAILED -> "处理失败 · ${formatTime(item.createdAt)}"
-                    else -> "待处理 · ${formatTime(item.createdAt)}"
+                val pending = item.status != MemoryItem.STATUS_DONE ||
+                    item.translation.isBlank()
+                tvStatus.text = when {
+                    item.status == MemoryItem.STATUS_FAILED -> "处理失败"
+                    pending -> "待补全"
+                    else -> "已完成"
                 }
-                tvOriginal.text = "英文：${item.originalText}"
-                tvCorrected.text =
-                    if (item.correctedText.isBlank()) "修正：—" else "修正：${item.correctedText}"
-                tvTranslation.text = buildString {
-                    append(if (item.translation.isBlank()) "中文：—" else "中文：${item.translation}")
-                    if (item.chineseAlias.isNotBlank()) {
-                        append("\nAI别名：").append(item.chineseAlias)
+                ivDot.setImageResource(
+                    when {
+                        item.status == MemoryItem.STATUS_FAILED -> R.drawable.dot_danger
+                        pending -> R.drawable.dot_accent
+                        else -> R.drawable.dot_mint
                     }
+                )
+                tvTime.text = formatTime(item.createdAt)
+                tvOriginal.text = item.originalText
+                val corrected = item.correctedText.trim()
+                if (corrected.isNotBlank() && corrected != item.originalText.trim()) {
+                    tvCorrected.visibility = View.VISIBLE
+                    tvCorrected.text = "修正：$corrected"
+                } else {
+                    tvCorrected.visibility = View.GONE
+                }
+                tvTranslation.text =
+                    if (item.translation.isBlank()) "中文待补全" else item.translation
+                tvTranslation.setTextColor(
+                    ContextCompat.getColor(
+                        itemView.context,
+                        if (item.translation.isBlank()) R.color.text_3 else R.color.ice
+                    )
+                )
+                if (item.chineseAlias.isNotBlank()) {
+                    tvAlias.visibility = View.VISIBLE
+                    tvAlias.text = "AI别名：${item.chineseAlias}"
+                } else {
+                    tvAlias.visibility = View.GONE
+                }
+                btnPlay.attachPressScale()
+                btnPlay.setOnClickListener {
+                    it.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    speakItem(item)
                 }
                 btnReprocess.visibility =
                     if (item.status == MemoryItem.STATUS_DONE) View.GONE else View.VISIBLE
@@ -480,8 +573,8 @@ class MemoryLibraryActivity : AppCompatActivity() {
         }
     }
 
-    private fun formatDate(time: Long): String =
-        SimpleDateFormat("yyyy-MM-dd", Locale.CHINA).format(Date(time))
+    private fun formatGroupTitle(time: Long): String =
+        SimpleDateFormat("M月d日 · HH:mm", Locale.CHINA).format(Date(time))
 
     private fun formatTime(time: Long): String =
         SimpleDateFormat("HH:mm:ss", Locale.CHINA).format(Date(time))

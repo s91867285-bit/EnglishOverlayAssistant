@@ -1,25 +1,122 @@
 <resources>
- <style name="Theme.EnglishOverlay" parent="Theme.MaterialComponents.DayNight.NoActionBar">
-  <item name="colorPrimary">#38BDF8</item>
-  <item name="colorPrimaryVariant">#1D4ED8</item>
-  <item name="colorSecondary">#A78BFA</item>
-  <item name="android:fontFamily">sans</item>
-  <item name="android:windowBackground">@drawable/bg_app_gradient</item>
-  <item name="android:windowIsTranslucent">false</item>
-  <item name="android:backgroundDimEnabled">false</item>
-  <item name="android:colorBackground">#0B1220</item>
-  <item name="android:windowLightStatusBar">false</item>
-  <item name="android:statusBarColor">#0B1220</item>
-  <item name="android:navigationBarColor">#0B1220</item>
-  <item name="android:textColorPrimary">#E8F4FF</item>
-  <item name="android:textColorSecondary">#94A3B8</item>
-  <item name="android:colorControlHighlight">#33FFFFFF</item>
- </style>
- <style name="Theme.EnglishOverlay.Transparent" parent="@android:style/Theme.Translucent.NoTitleBar">
-  <item name="android:windowIsTranslucent">true</item>
-  <item name="android:windowBackground">@android:color/transparent</item>
-  <item name="android:backgroundDimEnabled">false</item>
-  <item name="android:windowNoTitle">true</item>
-  <item name="android:windowDisablePreview">true</item>
- </style>
+    <!-- 深夜词典主题：墨蓝纸面、发丝线、黄铜点睛，零渐变零高光 -->
+    <style name="Theme.EnglishOverlay" parent="Theme.MaterialComponents.DayNight.NoActionBar">
+        <item name="colorPrimary">@color/accent</item>
+        <item name="colorPrimaryVariant">@color/accent</item>
+        <item name="colorSecondary">@color/ice</item>
+        <item name="colorOnPrimary">@color/on_accent</item>
+        <item name="colorSurface">@color/surface_1</item>
+        <item name="colorOnSurface">@color/text_1</item>
+        <item name="colorError">@color/danger</item>
+        <item name="android:fontFamily">sans</item>
+        <item name="android:windowBackground">@color/bg_base</item>
+        <item name="android:windowIsTranslucent">false</item>
+        <item name="android:backgroundDimEnabled">false</item>
+        <item name="android:colorBackground">@color/bg_base</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:statusBarColor">@color/bg_base</item>
+        <item name="android:navigationBarColor">@color/bg_base</item>
+        <item name="android:textColorPrimary">@color/text_1</item>
+        <item name="android:textColorSecondary">@color/text_2</item>
+        <item name="android:textColorHint">@color/text_3</item>
+        <item name="android:colorControlNormal">@color/text_2</item>
+        <item name="android:colorControlActivated">@color/accent</item>
+        <item name="android:colorControlHighlight">#14FFFFFF</item>
+        <item name="android:alertDialogTheme">@style/Theme.EnglishOverlay.Dialog</item>
+        <item name="materialAlertDialogTheme">@style/Theme.EnglishOverlay.Dialog</item>
+        <item name="bottomSheetDialogTheme">@style/Theme.EnglishOverlay.BottomSheet</item>
+    </style>
+    <style name="Theme.EnglishOverlay.Dialog" parent="Theme.MaterialComponents.DayNight.Dialog.Alert">
+        <item name="colorSurface">@color/surface_2</item>
+        <item name="colorOnSurface">@color/text_1</item>
+        <item name="colorPrimary">@color/accent</item>
+        <item name="android:windowBackground">@drawable/bg_dialog</item>
+    </style>
+    <style name="Theme.EnglishOverlay.BottomSheet" parent="Theme.MaterialComponents.DayNight.BottomSheetDialog">
+        <item name="colorSurface">@color/surface_2</item>
+        <item name="colorOnSurface">@color/text_1</item>
+        <item name="bottomSheetStyle">@style/Widget.EnglishOverlay.BottomSheet</item>
+    </style>
+    <style name="Widget.EnglishOverlay.BottomSheet" parent="Widget.MaterialComponents.BottomSheet.Modal">
+        <item name="android:background">@drawable/bg_bottom_sheet</item>
+    </style>
+    <style name="Theme.EnglishOverlay.Transparent" parent="@android:style/Theme.Translucent.NoTitleBar">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:backgroundDimEnabled">false</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowDisablePreview">true</item>
+    </style>
+    <style name="Widget.EnglishOverlay.Button.Primary" parent="">
+        <item name="android:layout_height">52dp</item>
+        <item name="android:background">@drawable/bg_btn_primary</item>
+        <item name="android:textColor">@color/on_accent</item>
+        <item name="android:textSize">16sp</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:textAllCaps">false</item>
+        <item name="android:letterSpacing">0</item>
+        <item name="android:stateListAnimator">@null</item>
+    </style>
+    <style name="Widget.EnglishOverlay.Button.Secondary" parent="">
+        <item name="android:layout_height">52dp</item>
+        <item name="android:background">@drawable/bg_btn_secondary</item>
+        <item name="android:textColor">@color/text_1</item>
+        <item name="android:textSize">15sp</item>
+        <item name="android:textAllCaps">false</item>
+        <item name="android:letterSpacing">0</item>
+        <item name="android:stateListAnimator">@null</item>
+    </style>
+    <style name="Widget.EnglishOverlay.Button.DangerText" parent="">
+        <item name="android:background">@android:color/transparent</item>
+        <item name="android:textColor">@color/danger</item>
+        <item name="android:textSize">15sp</item>
+        <item name="android:textAllCaps">false</item>
+        <item name="android:letterSpacing">0</item>
+        <item name="android:stateListAnimator">@null</item>
+    </style>
+    <style name="Widget.EnglishOverlay.Button.DangerOutline" parent="">
+        <item name="android:layout_height">52dp</item>
+        <item name="android:background">@drawable/bg_btn_danger_outline</item>
+        <item name="android:textColor">@color/danger</item>
+        <item name="android:textSize">16sp</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:textAllCaps">false</item>
+        <item name="android:letterSpacing">0</item>
+        <item name="android:stateListAnimator">@null</item>
+    </style>
+    <style name="Widget.EnglishOverlay.Input" parent="">
+        <item name="android:background">@drawable/bg_input_selector</item>
+        <item name="android:textColor">@color/text_1</item>
+        <item name="android:textColorHint">@color/text_3</item>
+        <item name="android:textSize">15sp</item>
+        <item name="android:paddingStart">14dp</item>
+        <item name="android:paddingEnd">14dp</item>
+        <item name="android:minHeight">48dp</item>
+    </style>
+    <style name="Text.EnglishOverlay.Title" parent="">
+        <item name="android:textColor">@color/text_1</item>
+        <item name="android:textSize">28sp</item>
+        <item name="android:textStyle">bold</item>
+    </style>
+    <style name="Text.EnglishOverlay.Section" parent="">
+        <item name="android:textColor">@color/text_2</item>
+        <item name="android:textSize">13sp</item>
+        <item name="android:textStyle">bold</item>
+    </style>
+    <style name="Text.EnglishOverlay.Body" parent="">
+        <item name="android:textColor">@color/text_1</item>
+        <item name="android:textSize">15sp</item>
+        <item name="android:lineSpacingMultiplier">1.55</item>
+    </style>
+    <style name="Text.EnglishOverlay.Caption" parent="">
+        <item name="android:textColor">@color/text_2</item>
+        <item name="android:textSize">13sp</item>
+        <item name="android:lineSpacingMultiplier">1.5</item>
+    </style>
+    <style name="Text.EnglishOverlay.English" parent="">
+        <item name="android:fontFamily">serif</item>
+        <item name="android:textColor">@color/text_1</item>
+        <item name="android:textSize">18sp</item>
+        <item name="android:lineSpacingMultiplier">1.45</item>
+    </style>
 </resources>

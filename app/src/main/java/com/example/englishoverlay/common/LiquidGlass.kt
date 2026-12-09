@@ -8,25 +8,25 @@ import android.view.animation.OvershootInterpolator
 import android.widget.Button
 
 /**
- * Liquid Glass 按压反馈：按下时轻微收缩（液态挤压），松手弹簧回弹并带一点过冲。
- * 只用硬件加速的属性动画（scale），静止时零动画、零重绘，不影响流畅度。
- * 不消费触摸事件，点击照常触发。
+ * 按压反馈（深夜词典版，旧 Liquid Glass 玻璃绘制已废弃）：
+ * 按下轻微收缩，松手克制回弹。纯 scale 属性动画，静止零动画零重绘，
+ * 不消费触摸事件，点击照常触发。函数签名保留，调用点不变。
  */
-fun View.attachLiquidPress(pressedScale: Float = 0.96f) {
+fun View.attachLiquidPress(pressedScale: Float = 0.97f) {
     setOnTouchListener { view, event ->
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN ->
                 view.animate().scaleX(pressedScale).scaleY(pressedScale)
                     .setDuration(90).start()
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
-                view.animate().scaleX(1f).scaleY(1f).setDuration(320)
-                    .setInterpolator(OvershootInterpolator(2.6f)).start()
+                view.animate().scaleX(1f).scaleY(1f).setDuration(240)
+                    .setInterpolator(OvershootInterpolator(1.8f)).start()
         }
         false
     }
 }
 
-/** 给当前界面里所有按钮统一挂上 Liquid Glass 按压反馈。 */
+/** 给当前界面里所有按钮统一挂上按压反馈。 */
 fun Activity.applyLiquidGlassPress() {
     val root = findViewById<ViewGroup>(android.R.id.content) ?: return
     applyToButtons(root)

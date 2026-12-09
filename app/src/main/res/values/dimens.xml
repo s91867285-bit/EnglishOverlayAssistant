@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <dimen name="page_padding">20dp</dimen>
+    <dimen name="card_radius">16dp</dimen>
+    <dimen name="card_radius_large">20dp</dimen>
+    <dimen name="button_radius">14dp</dimen>
+    <dimen name="panel_radius">22dp</dimen>
+    <dimen name="button_height">52dp</dimen>
+    <dimen name="list_row_height">64dp</dimen>
+    <dimen name="icon_size">24dp</dimen>
+    <dimen name="hairline">1dp</dimen>
+</resources>

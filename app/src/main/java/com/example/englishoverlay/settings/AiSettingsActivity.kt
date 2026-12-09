@@ -1,19 +1,29 @@
 package com.example.englishoverlay.settings
 
-import com.example.englishoverlay.common.applyLiquidGlassPress
-
 import android.content.Intent
 import android.os.Bundle
+import android.text.Editable
+import android.text.InputType
+import android.text.TextWatcher
+import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
+import android.widget.ImageButton
+import android.widget.ImageView
 import android.widget.SeekBar
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.appcompat.widget.SwitchCompat
 import androidx.lifecycle.lifecycleScope
 import com.example.englishoverlay.R
@@ -40,6 +50,11 @@ class AiSettingsActivity : AppCompatActivity() {
     private lateinit var btnTestConnection: Button
     private lateinit var tvAiTestResult: TextView
     private lateinit var tvCurrentModel: TextView
+    private lateinit var tvAiStatus: TextView
+    private lateinit var ivAiStatusDot: ImageView
+    private lateinit var llAiTestResult: View
+    private lateinit var ivAiTestDot: ImageView
+    private var keyVisible = false
 
     private val providers = AIProviderType.values().toList()
 
@@ -50,7 +65,6 @@ class AiSettingsActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_ai_settings)
-        applyLiquidGlassPress()
 
         spinnerProvider = findViewById(R.id.spinnerProvider)
         etBaseUrl = findViewById(R.id.etBaseUrl)
@@ -64,12 +78,17 @@ class AiSettingsActivity : AppCompatActivity() {
         btnTestConnection = findViewById(R.id.btnTestConnection)
         tvAiTestResult = findViewById(R.id.tvAiTestResult)
         tvCurrentModel = findViewById(R.id.tvCurrentModel)
+        tvAiStatus = findViewById(R.id.tvAiStatus)
+        ivAiStatusDot = findViewById(R.id.ivAiStatusDot)
+        llAiTestResult = findViewById(R.id.llAiTestResult)
+        ivAiTestDot = findViewById(R.id.ivAiTestDot)
+        setupChrome()
 
         spinnerProvider.adapter = ArrayAdapter(
             this,
-            android.R.layout.simple_spinner_dropdown_item,
+            R.layout.item_spinner,
             providers.map { it.displayName }
-        )
+        ).apply { setDropDownViewResource(R.layout.item_spinner_dropdown) }
         spinnerProvider.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(
                 parent: AdapterView<*>?, view: View?, position: Int, id: Long
@@ -97,7 +116,8 @@ class AiSettingsActivity : AppCompatActivity() {
 
         val switchOcrDebug = findViewById<SwitchCompat>(R.id.switchOcrDebug)
         switchOcrDebug.isChecked = AppState.ocrDebugEnabled.value
-        switchOcrDebug.setOnCheckedChangeListener { _, checked ->
+        switchOcrDebug.setOnCheckedChangeListener { view, checked ->
+            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
             AppState.ocrDebugEnabled.value = checked
             getSharedPreferences("debug", MODE_PRIVATE).edit()
                 .putBoolean("ocr_debug", checked).apply()
@@ -111,7 +131,7 @@ class AiSettingsActivity : AppCompatActivity() {
         }
         btnTestConnection.setOnClickListener { testConnection() }
         findViewById<Button>(R.id.btnSaveAi).setOnClickListener { save() }
-        findViewById<Button>(R.id.btnClearKey).setOnClickListener { clearKey() }
+        findViewById<Button>(R.id.btnClearKey).setOnClickListener { confirmClearKey() }
 
         loadIntoForm(AIConfigStore(this).load())
     }
@@ -131,36 +151,169 @@ class AiSettingsActivity : AppCompatActivity() {
         updateTemperatureLabel()
         updateCurrentModel(config)
         initializing = false
+        updateStatusBadge()
     }
 
     /** 切换服务商时自动填充默认 URL/模型；自定义保留当前填写内容供编辑。 */
     private fun applyProviderDefaults(provider: AIProviderType) {
         if (provider == AIProviderType.CUSTOM) {
-            tvAiTestResult.text = "已切换为自定义：请填写 Base URL 与模型（OpenAI 兼容协议）。"
+            setTestResult("已切换为自定义：请填写 Base URL 与模型（OpenAI 兼容协议）。")
             return
         }
         etBaseUrl.setText(provider.defaultBaseUrl)
         etModel.setText(provider.defaultModel)
-        tvAiTestResult.text = if (provider == AIProviderType.DOUBAO) {
-            "已填充豆包默认地址；模型处请填火山引擎推理接入点 ID（形如 ep-xxxx）。"
-        } else {
-            "已填充 ${provider.displayName} 的默认地址与模型，可按需修改。"
-        }
+        setTestResult(
+            if (provider == AIProviderType.DOUBAO) {
+                "已填充豆包默认地址；模型处请填火山引擎推理接入点 ID（形如 ep-xxxx）。"
+            } else {
+                "已填充 ${provider.displayName} 的默认地址与模型，可按需修改。"
+            }
+        )
     }
 
     private fun updateTemperatureLabel() {
         tvTemperature.text =
-            String.format(Locale.US, "温度：%.1f", seekTemperature.progress / 10.0)
+            String.format(Locale.US, "%.1f", seekTemperature.progress / 10.0)
     }
 
     private fun updateCurrentModel(config: AIConfig) {
-        tvCurrentModel.text = buildString {
-            append("当前模型：")
-            append(config.provider.displayName)
-            append(" / ")
-            append(config.model.ifBlank { "未填写" })
-            append(if (config.enabled) "（AI 已启用）" else "（AI 未启用）")
-            append(if (config.apiKey.isBlank()) "，未配置 Key" else "，Key 已配置")
+        tvCurrentModel.text =
+            config.provider.displayName + " / " + config.model.ifBlank { "未填写" }
+    }
+
+    /** 状态徽章按当前表单状态显示：未配置 Key 优先，其次启用/未启用。 */
+    private fun updateStatusBadge() {
+        val (label, dot, color) = when {
+            etApiKey.text.toString().isBlank() ->
+                Triple("未配置 Key", R.drawable.dot_accent, R.color.accent)
+            switchAiEnabled.isChecked ->
+                Triple("已启用", R.drawable.dot_mint, R.color.mint)
+            else -> Triple("未启用", R.drawable.dot_gray, R.color.text_2)
+        }
+        tvAiStatus.text = label
+        tvAiStatus.setTextColor(ContextCompat.getColor(this, color))
+        ivAiStatusDot.setImageResource(dot)
+    }
+
+    private enum class ResultState { INFO, SUCCESS, ERROR }
+
+    private fun setTestResult(message: String, state: ResultState = ResultState.INFO) {
+        tvAiTestResult.text = message
+        llAiTestResult.visibility = if (message.isBlank()) View.GONE else View.VISIBLE
+        ivAiTestDot.setImageResource(
+            when (state) {
+                ResultState.INFO -> R.drawable.dot_ice
+                ResultState.SUCCESS -> R.drawable.dot_mint
+                ResultState.ERROR -> R.drawable.dot_danger
+            }
+        )
+        tvAiTestResult.setTextColor(
+            ContextCompat.getColor(
+                this,
+                if (state == ResultState.ERROR) R.color.danger else R.color.text_2
+            )
+        )
+    }
+
+    private fun confirmClearKey() {
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("清除密钥")
+            .setMessage("将清除本机保存的 API Key，其他设置保留。确定清除？")
+            .setNegativeButton("取消", null)
+            .setPositiveButton("清除") { _, _ -> clearKey() }
+            .show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            ?.setTextColor(ContextCompat.getColor(this, R.color.danger))
+        dialog.getButton(AlertDialog.BUTTON_NEGATIVE)
+            ?.setTextColor(ContextCompat.getColor(this, R.color.text_2))
+    }
+
+    /** 纯视觉接线：返回、整行开关、Key 显隐、折叠区、风险说明、底部栏 inset、按压反馈。 */
+    private fun setupChrome() {
+        findViewById<ImageButton>(R.id.btnBackAi).setOnClickListener { finish() }
+
+        switchAiEnabled.setOnCheckedChangeListener { view, _ ->
+            if (!initializing) {
+                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+            }
+            updateStatusBadge()
+        }
+        findViewById<View>(R.id.llAiEnabledRow).setOnClickListener {
+            switchAiEnabled.isChecked = !switchAiEnabled.isChecked
+        }
+        findViewById<View>(R.id.llOcrDebugRow).setOnClickListener {
+            val switch = findViewById<SwitchCompat>(R.id.switchOcrDebug)
+            switch.isChecked = !switch.isChecked
+        }
+
+        etApiKey.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = Unit
+            override fun afterTextChanged(s: Editable?) = updateStatusBadge()
+        })
+
+        val btnEye = findViewById<ImageButton>(R.id.btnToggleKeyVisibility)
+        btnEye.setOnClickListener {
+            keyVisible = !keyVisible
+            val selection = etApiKey.selectionStart.coerceAtLeast(0)
+            etApiKey.inputType = if (keyVisible) {
+                InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+            } else {
+                InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            }
+            etApiKey.setSelection(selection.coerceAtMost(etApiKey.text.length))
+            btnEye.setImageResource(if (keyVisible) R.drawable.ic_eye_off else R.drawable.ic_eye)
+            btnEye.contentDescription = if (keyVisible) "隐藏 API Key" else "显示 API Key"
+        }
+
+        val advancedContent = findViewById<View>(R.id.llAdvancedContent)
+        val chevron = findViewById<ImageView>(R.id.ivAdvancedChevron)
+        findViewById<View>(R.id.llAdvancedHeader).setOnClickListener {
+            val expand = advancedContent.visibility != View.VISIBLE
+            advancedContent.visibility = if (expand) View.VISIBLE else View.GONE
+            chevron.animate().rotation(if (expand) 180f else 0f).setDuration(180).start()
+        }
+
+        val tvRisk = findViewById<TextView>(R.id.tvAiRisk)
+        val btnRisk = findViewById<Button>(R.id.btnToggleRisk)
+        btnRisk.setOnClickListener {
+            val expand = tvRisk.visibility != View.VISIBLE
+            tvRisk.visibility = if (expand) View.VISIBLE else View.GONE
+            btnRisk.text = if (expand) "收起完整说明" else "查看完整说明"
+        }
+
+        // 底部固定栏避开手势条：把系统栏 bottom inset 加到内边距上。
+        val bottomBar = findViewById<View>(R.id.llBottomBar)
+        val basePadding = bottomBar.paddingBottom
+        ViewCompat.setOnApplyWindowInsetsListener(bottomBar) { view, insets ->
+            val bottom = insets.getInsets(WindowInsetsCompat.Type.systemBars()).bottom
+            view.setPadding(
+                view.paddingLeft, view.paddingTop, view.paddingRight, basePadding + bottom
+            )
+            insets
+        }
+
+        attachPressFeedback(findViewById(android.R.id.content))
+    }
+
+    /** 按下轻缩 0.98、松手回弹；不消费触摸，点击照常触发。 */
+    private fun attachPressFeedback(view: View) {
+        if (view is Button || view is ImageButton ||
+            view.id == R.id.llAiEnabledRow || view.id == R.id.llOcrDebugRow ||
+            view.id == R.id.llAdvancedHeader
+        ) {
+            view.setOnTouchListener { v, event ->
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN ->
+                        v.animate().scaleX(0.98f).scaleY(0.98f).setDuration(90).start()
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
+                        v.animate().scaleX(1f).scaleY(1f).setDuration(160).start()
+                }
+                false
+            }
+        }
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) attachPressFeedback(view.getChildAt(i))
         }
     }
 
@@ -183,7 +336,7 @@ class AiSettingsActivity : AppCompatActivity() {
             else -> null
         }
         if (problem != null) {
-            tvAiTestResult.text = "无法保存：$problem"
+            setTestResult("无法保存：$problem", ResultState.ERROR)
             return null
         }
         return AIConfig(
@@ -204,11 +357,19 @@ class AiSettingsActivity : AppCompatActivity() {
         // 让 AIService 立即读到新配置，无需重启 App。
         runCatching { AIService.init(this) }
         updateCurrentModel(config)
-        tvAiTestResult.text = when {
-            !config.enabled -> "已保存。AI 总开关未打开，将使用本地词典粗译。"
-            config.apiKey.isBlank() -> "已保存，但尚未填写 API Key，AI 调用会失败。"
-            else -> "已保存：${config.provider.displayName} / ${config.model}"
-        }
+        setTestResult(
+            when {
+                !config.enabled -> "已保存。AI 总开关未打开，将使用本地词典粗译。"
+                config.apiKey.isBlank() -> "已保存，但尚未填写 API Key，AI 调用会失败。"
+                else -> "已保存：${config.provider.displayName} / ${config.model}"
+            },
+            if (config.enabled && config.apiKey.isNotBlank()) {
+                ResultState.SUCCESS
+            } else {
+                ResultState.INFO
+            }
+        )
+        updateStatusBadge()
         Toast.makeText(this, "AI 设置已保存", Toast.LENGTH_SHORT).show()
     }
 
@@ -219,27 +380,33 @@ class AiSettingsActivity : AppCompatActivity() {
         AIConfigStore(this).save(cleared)
         runCatching { AIService.init(this) }
         updateCurrentModel(cleared)
-        tvAiTestResult.text = "已清除本机保存的 API Key（其他设置保留）。如 Key 可能已泄露，请到服务商后台吊销。"
+        setTestResult("已清除本机保存的 API Key（其他设置保留）。如 Key 可能已泄露，请到服务商后台吊销。")
+        updateStatusBadge()
         Toast.makeText(this, "密钥已清除", Toast.LENGTH_SHORT).show()
     }
 
     private fun testConnection() {
         val form = readForm() ?: return
         if (form.apiKey.isBlank()) {
-            tvAiTestResult.text = "请先填写 API Key 再测试连接。"
+            setTestResult("请先填写 API Key 再测试连接。", ResultState.ERROR)
             return
         }
         // 测试时临时视为启用，允许在打开总开关前先验证配置。
         val config = form.copy(enabled = true)
         btnTestConnection.isEnabled = false
-        tvAiTestResult.text = "正在测试连接 ${config.provider.displayName} / ${config.model} …"
+        setTestResult("正在测试连接 ${config.provider.displayName} / ${config.model} …")
         lifecycleScope.launch {
             val result = runCatching { AIService.testConnection(config) }
                 .getOrElse { Result.failure(it) }
             btnTestConnection.isEnabled = true
-            tvAiTestResult.text = result.fold(
-                onSuccess = { "连接成功：$it" },
-                onFailure = { "连接失败：${it.message ?: it.javaClass.simpleName}" }
+            result.fold(
+                onSuccess = { setTestResult("连接成功：$it", ResultState.SUCCESS) },
+                onFailure = {
+                    setTestResult(
+                        "连接失败：${it.message ?: it.javaClass.simpleName}",
+                        ResultState.ERROR
+                    )
+                }
             )
         }
     }

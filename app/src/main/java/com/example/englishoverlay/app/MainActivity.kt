@@ -1,34 +1,50 @@
 package com.example.englishoverlay.app
 
-import com.example.englishoverlay.common.applyLiquidGlassPress
-
 import android.Manifest
 import android.app.Activity
 import android.app.StatusBarManager
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.Icon
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
+import android.text.style.StyleSpan
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
 import android.widget.Button
+import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.updatePadding
 import androidx.lifecycle.lifecycleScope
 import com.example.englishoverlay.R
 import com.example.englishoverlay.ai.AIService
 import com.example.englishoverlay.common.AppState
 import com.example.englishoverlay.common.HighRefresh
+import com.example.englishoverlay.common.applyPressFeedback
 import com.example.englishoverlay.memory.MemoryLibraryActivity
+import com.example.englishoverlay.memory.MemoryRepository
 import com.example.englishoverlay.ocr.ScreenCaptureService
 import com.example.englishoverlay.overlay.OverlayService
 import com.example.englishoverlay.overlay.OverlayTileService
+import com.google.android.material.bottomsheet.BottomSheetDialog
+import com.google.android.material.snackbar.Snackbar
 import java.util.function.Consumer
 import com.example.englishoverlay.settings.AiSettingsActivity
 import com.example.englishoverlay.speech.SpeechHub
@@ -37,6 +53,10 @@ import kotlinx.coroutines.launch
 class MainActivity : AppCompatActivity() {
 
     private lateinit var tvMainStatus: TextView
+    private var usageExpanded = true
+    private var memorySessionCount: Int? = null
+    private var memoryItemCount: Int? = null
+    private var windowBottomInset = 0
 
     /** 用户已点启动、正在等某一步权限结果，拿到后继续走启动流程。 */
     private var pendingStart = false
@@ -76,29 +96,59 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // 144 帧优化：主界面窗口投高刷票（min(144, 设备最高刷新率)），
-        // 玻璃按压动效在高刷屏上逐帧跟随；最终刷新率由系统决定。
+        // 按压动效在高刷屏上逐帧跟随；最终刷新率由系统决定。
         window.attributes = window.attributes.apply {
             HighRefresh.applyPreferredRefreshRate(this, this@MainActivity)
         }
         setContentView(R.layout.activity_main)
-        applyLiquidGlassPress()
+        applyWindowInsets()
 
         tvMainStatus = findViewById(R.id.tvMainStatus)
 
-        findViewById<Button>(R.id.btnStartOverlay).setOnClickListener {
+        val btnStart = findViewById<Button>(R.id.btnStartOverlay)
+        val btnStop = findViewById<Button>(R.id.btnStopAll)
+        btnStart.setOnClickListener {
             pendingStart = true
             continueStartFlow()
         }
-        findViewById<Button>(R.id.btnStopAll).setOnClickListener { stopAll() }
-        findViewById<Button>(R.id.btnMemoryLibrary).setOnClickListener {
+        btnStop.setOnClickListener { stopAll() }
+        // 功能行容器沿用原按钮 ID，点击逻辑不变。
+        findViewById<View>(R.id.btnMemoryLibrary).setOnClickListener {
             startActivity(Intent(this, MemoryLibraryActivity::class.java))
+            applySharedAxisTransition()
         }
-        findViewById<Button>(R.id.btnAiSettings).setOnClickListener {
+        findViewById<View>(R.id.btnAiSettings).setOnClickListener {
             startActivity(Intent(this, AiSettingsActivity::class.java))
+            applySharedAxisTransition()
         }
-        findViewById<Button>(R.id.btnAddTile).setOnClickListener { requestAddTile() }
+        findViewById<View>(R.id.btnAddTile).setOnClickListener { showTileBottomSheet() }
+
+        // 权限格「去授权」：走原有授权入口，但不进入启动流程（pendingStart 保持 false）。
+        findViewById<View>(R.id.btnOverlayPermAction).setOnClickListener {
+            requestOverlayPermission(fromStartFlow = false)
+        }
+        findViewById<View>(R.id.btnNotificationPermAction).setOnClickListener {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+
+        setupUsageSection()
+        highlightQuotedButtons(
+            R.id.tvStep1Desc, R.id.tvStep2Desc, R.id.tvStep3Desc,
+            R.id.tvStep4Desc, R.id.tvStep5Desc, R.id.tvStep6Desc
+        )
+
+        // 深夜词典按下反馈：scale 0.98 + 提亮，120ms（替代原玻璃风按压）。
+        btnStart.applyPressFeedback(cornerRadiusDp = 14f)
+        btnStop.applyPressFeedback(cornerRadiusDp = 14f)
+        findViewById<View>(R.id.btnMemoryLibrary).applyPressFeedback()
+        findViewById<View>(R.id.btnAiSettings).applyPressFeedback()
+        findViewById<View>(R.id.btnAddTile).applyPressFeedback()
+        findViewById<View>(R.id.rowUsageHeader).applyPressFeedback()
 
         observeState()
+        observeMemoryCounts()
         refreshStatus()
         handleTileStartIntent(intent)
     }
@@ -124,17 +174,40 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
+     * 「添加到控制中心」点击先出 3 步指引 BottomSheet；
+     * 点「通过系统弹窗添加」走原 requestAddTile 系统弹窗逻辑，不变。
+     */
+    private fun showTileBottomSheet() {
+        val dialog = BottomSheetDialog(this)
+        val sheet = layoutInflater.inflate(R.layout.layout_bottom_sheet_tile, null)
+        dialog.setContentView(sheet)
+        highlightQuotedButtonsIn(sheet, R.id.tvTileStep1Desc, R.id.tvTileStep2Desc, R.id.tvTileStep3Desc)
+        sheet.findViewById<Button>(R.id.btnTileSheetAdd).apply {
+            applyPressFeedback(cornerRadiusDp = 14f)
+            setOnClickListener {
+                dialog.dismiss()
+                requestAddTile()
+            }
+        }
+        sheet.findViewById<Button>(R.id.btnTileSheetClose).apply {
+            applyPressFeedback(cornerRadiusDp = 14f)
+            setOnClickListener { dialog.dismiss() }
+        }
+        dialog.show()
+    }
+
+    /**
      * 「添加到控制中心」：Android 13+ 用 StatusBarManager.requestAddTileService
      * 弹系统确认框；低版本或 vivo 等机型不支持时提示手动添加路径。
      */
     private fun requestAddTile() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-            toast(TILE_MANUAL_HINT)
+            showCapsuleSnackbar(TILE_MANUAL_HINT)
             return
         }
         val statusBar = getSystemService(StatusBarManager::class.java)
         if (statusBar == null) {
-            toast(TILE_MANUAL_HINT)
+            showCapsuleSnackbar(TILE_MANUAL_HINT)
             return
         }
         runCatching {
@@ -145,19 +218,17 @@ class MainActivity : AppCompatActivity() {
                 mainExecutor,
                 Consumer<Int> { result ->
                     runOnUiThread {
-                        toast(
-                            when (result) {
-                                StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED ->
-                                    "已添加到控制中心：下拉即可点「英语助手悬浮窗」开关"
-                                StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED ->
-                                    "控制中心已有「英语助手悬浮窗」快捷开关"
-                                else -> TILE_MANUAL_HINT
-                            }
-                        )
+                        when (result) {
+                            StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED ->
+                                toast("已添加到控制中心：下拉即可点「英语助手悬浮窗」开关")
+                            StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED ->
+                                toast("控制中心已有「英语助手悬浮窗」快捷开关")
+                            else -> showCapsuleSnackbar(TILE_MANUAL_HINT)
+                        }
                     }
                 }
             )
-        }.onFailure { toast(TILE_MANUAL_HINT) }
+        }.onFailure { showCapsuleSnackbar(TILE_MANUAL_HINT) }
     }
 
     override fun onResume() {
@@ -172,16 +243,7 @@ class MainActivity : AppCompatActivity() {
      */
     private fun continueStartFlow() {
         if (!Settings.canDrawOverlays(this)) {
-            toast("请先授予悬浮窗权限")
-            val intent = Intent(
-                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                Uri.parse("package:$packageName")
-            )
-            runCatching { overlayPermissionLauncher.launch(intent) }
-                .onFailure {
-                    pendingStart = false
-                    toast("无法打开悬浮窗权限设置页：${it.message}")
-                }
+            requestOverlayPermission(fromStartFlow = true)
             return
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -197,6 +259,20 @@ class MainActivity : AppCompatActivity() {
             .onFailure {
                 pendingStart = false
                 toast("无法打开屏幕录制授权：${it.message}")
+            }
+    }
+
+    /** 原启动流程的悬浮窗权限入口，抽出供权限格「去授权」复用；逻辑与原内联代码一致。 */
+    private fun requestOverlayPermission(fromStartFlow: Boolean) {
+        if (fromStartFlow) toast("请先授予悬浮窗权限")
+        val intent = Intent(
+            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+            Uri.parse("package:$packageName")
+        )
+        runCatching { overlayPermissionLauncher.launch(intent) }
+            .onFailure {
+                pendingStart = false
+                toast("无法打开悬浮窗权限设置页：${it.message}")
             }
     }
 
@@ -241,6 +317,12 @@ class MainActivity : AppCompatActivity() {
             AppState.isScanning.collect { refreshStatus() }
         }
         lifecycleScope.launch {
+            AppState.overlayRunning.collect { refreshStatus() }
+        }
+        lifecycleScope.launch {
+            AppState.captureRevoked.collect { refreshStatus() }
+        }
+        lifecycleScope.launch {
             AppState.aiStatus.collect { refreshStatus() }
         }
         lifecycleScope.launch {
@@ -256,6 +338,35 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /** 记忆库行副标题：轻量收集会话/记录数，读不到时保留 XML 默认文案。 */
+    private fun observeMemoryCounts() {
+        runCatching {
+            lifecycleScope.launch {
+                runCatching {
+                    MemoryRepository.sessions().collect { sessions ->
+                        memorySessionCount = sessions.size
+                        refreshMemorySubtitle()
+                    }
+                }
+            }
+            lifecycleScope.launch {
+                runCatching {
+                    MemoryRepository.allItemsFlow().collect { items ->
+                        memoryItemCount = items.size
+                        refreshMemorySubtitle()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun refreshMemorySubtitle() {
+        val sessions = memorySessionCount ?: return
+        val items = memoryItemCount ?: return
+        findViewById<TextView>(R.id.tvMemoryLibrarySubtitle)?.text =
+            "$sessions 个会话 · $items 条记录"
+    }
+
     private fun refreshStatus() {
         if (!::tvMainStatus.isInitialized) return
         val overlayGranted = Settings.canDrawOverlays(this)
@@ -265,26 +376,272 @@ class MainActivity : AppCompatActivity() {
                     this, Manifest.permission.POST_NOTIFICATIONS
                 ) == PackageManager.PERMISSION_GRANTED
         val aiConfig = runCatching { AIService.config() }.getOrNull()
-        val aiText = when {
-            aiConfig == null -> "AI：状态未知"
-            !aiConfig.enabled -> "AI：未启用（本地词典粗译）"
-            aiConfig.apiKey.isBlank() -> "AI：已启用但未配置 API Key"
-            else -> "AI：${aiConfig.provider.displayName} / ${aiConfig.model.ifBlank { "未填模型" }}"
+        val aiReady = aiConfig != null && aiConfig.enabled && aiConfig.apiKey.isNotBlank()
+        val running = AppState.isScanning.value || AppState.overlayRunning.value
+
+        // 顶栏副标题 + 主控卡大字 + 状态联动按钮显隐
+        tvMainStatus.text = if (running) {
+            "运行中 · ${if (aiReady) "AI" else "本地词典"}"
+        } else {
+            "未启动"
         }
-        val error = AppState.lastError.value
-        tvMainStatus.text = buildString {
-            append("悬浮窗权限：").append(if (overlayGranted) "已授予" else "未授予").append('\n')
-            append("通知权限：").append(if (notificationGranted) "已授予" else "未授予").append('\n')
-            append("屏幕识别：").append(if (AppState.isScanning.value) "运行中" else "未运行").append('\n')
+        findViewById<TextView>(R.id.tvRunState).text = if (running) "运行中" else "未启动"
+        findViewById<View>(R.id.dotRunState).setBackgroundResource(
+            if (running) R.drawable.dot_mint else R.drawable.dot_gray
+        )
+        findViewById<View>(R.id.btnStartOverlay).visibility =
+            if (running) View.GONE else View.VISIBLE
+        findViewById<View>(R.id.btnStopAll).visibility =
+            if (running) View.VISIBLE else View.GONE
+
+        // 录屏授权被停 / 最近错误
+        val note = buildString {
             if (AppState.captureRevoked.value) {
-                append("录屏授权：已被系统停止，点悬浮球或控制中心磁贴重新授权\n")
+                append("录屏授权已被系统停止，点悬浮球或控制中心磁贴重新授权")
             }
-            append("记忆模式：").append(if (AppState.memoryMode.value) "进行中" else "未开启").append('\n')
-            append("背诵辅助：").append(if (AppState.recitationMode.value) "进行中" else "未开启").append('\n')
-            append("AI 状态：").append(AppState.aiStatus.value.name).append('\n')
-            append(aiText)
-            if (!error.isNullOrBlank()) append("\n最近错误：").append(error)
+            val error = AppState.lastError.value
+            if (!error.isNullOrBlank()) {
+                if (isNotEmpty()) append('\n')
+                append("最近错误：").append(error)
+            }
         }
+        findViewById<TextView>(R.id.tvRunNote).apply {
+            text = note
+            visibility = if (note.isEmpty()) View.GONE else View.VISIBLE
+            setTextColor(
+                ContextCompat.getColor(
+                    this@MainActivity,
+                    if (AppState.lastError.value.isNullOrBlank()) R.color.accent else R.color.danger
+                )
+            )
+        }
+
+        // 状态网格
+        bindPermissionCell(
+            cellId = R.id.cellOverlayPerm,
+            dotId = R.id.dotOverlayPerm,
+            valueId = R.id.tvOverlayPermValue,
+            actionId = R.id.btnOverlayPermAction,
+            granted = overlayGranted
+        )
+        bindPermissionCell(
+            cellId = R.id.cellNotificationPerm,
+            dotId = R.id.dotNotificationPerm,
+            valueId = R.id.tvNotificationPermValue,
+            actionId = R.id.btnNotificationPermAction,
+            granted = notificationGranted
+        )
+        bindStatusCell(
+            dotId = R.id.dotScanning,
+            valueId = R.id.tvScanningValue,
+            dotRes = when {
+                AppState.captureRevoked.value -> R.drawable.dot_danger
+                AppState.isScanning.value -> R.drawable.dot_mint
+                else -> R.drawable.dot_gray
+            },
+            value = when {
+                AppState.captureRevoked.value -> "授权已停止"
+                AppState.isScanning.value -> "运行中"
+                else -> "未运行"
+            }
+        )
+        bindStatusCell(
+            dotId = R.id.dotMemoryMode,
+            valueId = R.id.tvMemoryModeValue,
+            dotRes = if (AppState.memoryMode.value) R.drawable.dot_mint else R.drawable.dot_gray,
+            value = if (AppState.memoryMode.value) "进行中" else "未开启"
+        )
+        bindStatusCell(
+            dotId = R.id.dotRecitationMode,
+            valueId = R.id.tvRecitationModeValue,
+            dotRes = if (AppState.recitationMode.value) R.drawable.dot_ice else R.drawable.dot_gray,
+            value = if (AppState.recitationMode.value) "进行中" else "未开启"
+        )
+
+        // AI 跨两列格 + AI 设置行副标题（服务商 · 状态）
+        val aiStatusText = aiStatusLabel(AppState.aiStatus.value.name)
+        val aiValue = when {
+            aiConfig == null -> "状态未知"
+            !aiConfig.enabled -> "未启用 · 本地词典粗译"
+            aiConfig.apiKey.isBlank() -> "已启用 · 未配置 API Key"
+            else -> "${aiConfig.provider.displayName} / " +
+                "${aiConfig.model.ifBlank { "未填模型" }} · $aiStatusText"
+        }
+        val aiSubtitle = when {
+            aiConfig == null -> "状态未知"
+            !aiConfig.enabled -> "未启用 · 本地词典粗译"
+            aiConfig.apiKey.isBlank() -> "${aiConfig.provider.displayName} · 未配置 API Key"
+            else -> "${aiConfig.provider.displayName} · $aiStatusText"
+        }
+        bindStatusCell(
+            dotId = R.id.dotAi,
+            valueId = R.id.tvAiValue,
+            dotRes = when {
+                aiConfig == null || !aiConfig.enabled -> R.drawable.dot_gray
+                aiConfig.apiKey.isBlank() -> R.drawable.dot_accent
+                AppState.aiStatus.value.name == "FAILED" -> R.drawable.dot_danger
+                AppState.aiStatus.value.name in
+                    setOf("ANALYZING", "TRANSLATING", "WAITING_NETWORK") -> R.drawable.dot_ice
+                else -> R.drawable.dot_mint
+            },
+            value = aiValue
+        )
+        findViewById<TextView>(R.id.tvAiSettingsSubtitle).text = aiSubtitle
+    }
+
+    /** AiStatus 枚举 → 中文；未知值原样显示。 */
+    private fun aiStatusLabel(name: String): String = when (name) {
+        "DISABLED" -> "未启用"
+        "IDLE" -> "空闲"
+        "ANALYZING" -> "分析中"
+        "TRANSLATING" -> "翻译中"
+        "DONE" -> "已完成"
+        "WAITING_NETWORK" -> "等待网络"
+        "FAILED" -> "失败"
+        else -> name
+    }
+
+    private fun bindStatusCell(dotId: Int, valueId: Int, dotRes: Int, value: String) {
+        findViewById<View>(dotId).setBackgroundResource(dotRes)
+        findViewById<TextView>(valueId).text = value
+    }
+
+    /** 权限格：未授予时 accent_soft 底 + 「去授权」，已授予恢复 surface_2。 */
+    private fun bindPermissionCell(
+        cellId: Int,
+        dotId: Int,
+        valueId: Int,
+        actionId: Int,
+        granted: Boolean
+    ) {
+        findViewById<View>(cellId).setBackgroundResource(
+            if (granted) R.drawable.bg_surface2 else R.drawable.bg_accent_soft
+        )
+        bindStatusCell(
+            dotId = dotId,
+            valueId = valueId,
+            dotRes = if (granted) R.drawable.dot_mint else R.drawable.dot_accent,
+            value = if (granted) "已授予" else "未授予"
+        )
+        findViewById<View>(actionId).visibility = if (granted) View.GONE else View.VISIBLE
+    }
+
+    // ---- 使用说明折叠（首次默认展开，之后记住选择；首次之后默认折叠） ----
+
+    private fun setupUsageSection() {
+        val prefs = getSharedPreferences(PREFS_MAIN_UI, MODE_PRIVATE)
+        usageExpanded = if (prefs.contains(KEY_USAGE_EXPANDED)) {
+            prefs.getBoolean(KEY_USAGE_EXPANDED, false)
+        } else {
+            // 首次展开展示，落盘为折叠：下次进入默认折叠，除非用户手动改过。
+            prefs.edit().putBoolean(KEY_USAGE_EXPANDED, false).apply()
+            true
+        }
+        applyUsageExpanded(animateChevron = false)
+        findViewById<View>(R.id.rowUsageHeader).setOnClickListener {
+            usageExpanded = !usageExpanded
+            prefs.edit().putBoolean(KEY_USAGE_EXPANDED, usageExpanded).apply()
+            applyUsageExpanded(animateChevron = true)
+        }
+    }
+
+    private fun applyUsageExpanded(animateChevron: Boolean) {
+        findViewById<View>(R.id.tvUsage).visibility =
+            if (usageExpanded) View.VISIBLE else View.GONE
+        val chevron = findViewById<ImageView>(R.id.ivUsageChevron)
+        val target = if (usageExpanded) 180f else 0f
+        if (animateChevron) {
+            chevron.animate().rotation(target).setDuration(200).start()
+        } else {
+            chevron.rotation = target
+        }
+    }
+
+    // ---- 视觉小工具 ----
+
+    /** 状态栏/手势条 inset：内容不被遮挡。 */
+    private fun applyWindowInsets() {
+        val content = findViewById<View>(R.id.contentRoot)
+        val baseTop = content.paddingTop
+        val baseBottom = content.paddingBottom
+        ViewCompat.setOnApplyWindowInsetsListener(content) { view, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            windowBottomInset = bars.bottom
+            view.updatePadding(top = baseTop + bars.top, bottom = baseBottom + bars.bottom)
+            insets
+        }
+    }
+
+    /** 页面切换 shared-axis：位移约 30dp + 淡入，250ms。 */
+    private fun applySharedAxisTransition() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            overrideActivityTransition(
+                OVERRIDE_TRANSITION_OPEN,
+                R.anim.slide_in_right,
+                R.anim.slide_out_left
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            overridePendingTransition(R.anim.slide_in_right, R.anim.slide_out_left)
+        }
+    }
+
+    /** 步骤说明中「按钮名」accent 色 + 加粗。 */
+    private fun highlightQuotedButtons(vararg ids: Int) =
+        highlightQuotedButtonsIn(window.decorView, *ids)
+
+    private fun highlightQuotedButtonsIn(root: View, vararg ids: Int) {
+        val accent = ContextCompat.getColor(this, R.color.accent)
+        for (id in ids) {
+            val textView = root.findViewById<TextView>(id) ?: continue
+            val raw = textView.text?.toString() ?: continue
+            val spannable = SpannableString(raw)
+            var from = 0
+            while (true) {
+                val open = raw.indexOf('「', from)
+                if (open < 0) break
+                val close = raw.indexOf('」', open)
+                if (close < 0) break
+                spannable.setSpan(
+                    ForegroundColorSpan(accent), open, close + 1,
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                )
+                spannable.setSpan(
+                    StyleSpan(Typeface.BOLD), open, close + 1,
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                )
+                from = close + 1
+            }
+            textView.text = spannable
+        }
+    }
+
+    /** 底部胶囊 Snackbar：surface_2 底 + outline 描边，替代手动添加磁贴的长 Toast。 */
+    private fun showCapsuleSnackbar(message: String) {
+        val root = findViewById<View>(R.id.rootScroll)
+        val snackbar = Snackbar.make(root, message, 6000)
+        val density = resources.displayMetrics.density
+        val capsule = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = 999f * density
+            setColor(ContextCompat.getColor(this@MainActivity, R.color.surface_2))
+            setStroke(
+                (1f * density).toInt().coerceAtLeast(1),
+                ContextCompat.getColor(this@MainActivity, R.color.outline)
+            )
+        }
+        snackbar.view.background = capsule
+        snackbar.setTextColor(ContextCompat.getColor(this, R.color.text_1))
+        snackbar.view.findViewById<TextView>(
+            com.google.android.material.R.id.snackbar_text
+        )?.maxLines = 4
+        (snackbar.view.layoutParams as? ViewGroup.MarginLayoutParams)?.let { params ->
+            val margin = (16f * density).toInt()
+            params.setMargins(margin, margin, margin, margin + windowBottomInset)
+            if (params is FrameLayout.LayoutParams) params.gravity = Gravity.BOTTOM
+            snackbar.view.layoutParams = params
+        }
+        snackbar.show()
     }
 
     private fun toast(message: String) {
@@ -292,6 +649,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     companion object {
+        private const val PREFS_MAIN_UI = "main_ui"
+        private const val KEY_USAGE_EXPANDED = "usage_expanded"
+
         /** vivo OriginOS 手动添加磁贴路径（低版本/系统弹窗不支持时）。 */
         private const val TILE_MANUAL_HINT =
             "请手动添加：下拉控制中心 → 编辑/自定义 → 在应用快捷功能区找到" +

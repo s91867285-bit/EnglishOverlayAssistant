@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 深夜词典 Token -->
+    <color name="bg_base">#0B1020</color>
+    <color name="surface_1">#131A2C</color>
+    <color name="surface_2">#1A2238</color>
+    <color name="surface_2_pressed">#202A44</color>
+    <color name="panel">#F5151C30</color>
+    <color name="panel_solid">#151C30</color>
+    <color name="outline">#2A3452</color>
+    <color name="outline_strong">#3A4668</color>
+    <color name="text_1">#EEF1F8</color>
+    <color name="text_2">#A3ADC4</color>
+    <color name="text_3">#7B86A0</color>
+    <color name="accent">#F5B94C</color>
+    <color name="accent_pressed">#FFC766</color>
+    <color name="on_accent">#1A1204</color>
+    <color name="accent_soft">#24F5B94C</color>
+    <color name="ice">#9CC3FF</color>
+    <color name="ice_soft">#249CC3FF</color>
+    <color name="mint">#4FD1A1</color>
+    <color name="danger">#FF7A7A</color>
+    <color name="danger_soft">#24FF7A7A</color>
+    <color name="dot_gray">#5A657F</color>
+</resources>
