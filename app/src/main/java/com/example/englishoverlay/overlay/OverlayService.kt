@@ -4,6 +4,7 @@ import android.animation.ValueAnimator
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.view.ContextThemeWrapper
 import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Color
@@ -12,6 +13,7 @@ import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.RectF
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
@@ -198,13 +200,27 @@ class OverlayService : Service() {
             stopSelf()
             return
         }
-        SpeechHub.init(this) // 幂等，Application 已 init 时无效果
+        runCatching { SpeechHub.init(this) } // 幂等，Application 已 init 时无效果
+            .onFailure { Log.e(TAG, "SpeechHub init failed", it) }
         windowManager = getSystemService(WindowManager::class.java)
-        createBall()
-        createPanel()
-        observeState()
+        // V5.1 闪退修复：悬浮窗创建任一步失败都不许拖垮进程。
+        // 球失败走程序化兜底球；面板失败保留球、点球时重试创建。
+        runCatching { createBall() }.onFailure { e ->
+            Log.e(TAG, "createBall failed, using fallback ball", e)
+            AppState.lastError.value = "悬浮球创建失败，已用兜底球：${e.message}"
+            runCatching { createFallbackBall() }
+                .onFailure { Log.e(TAG, "createFallbackBall failed", it) }
+        }
+        runCatching { createPanel() }.onFailure { e ->
+            Log.e(TAG, "createPanel failed, will retry on ball tap", e)
+            AppState.lastError.value = "悬浮面板创建失败，点悬浮球重试：${e.message}"
+            panelView = null
+            panelParams = null
+        }
+        runCatching { observeState() }
+            .onFailure { Log.e(TAG, "observeState failed", it) }
         instance = this
-        AppState.overlayRunning.value = true
+        AppState.overlayRunning.value = ballView != null
         if (pendingExpandPanel) {
             // 磁贴/重新授权后要求直接展开（服务刚建好时兑现）。
             pendingExpandPanel = false
@@ -298,8 +314,43 @@ class OverlayService : Service() {
             HighRefresh.applyPreferredRefreshRate(this, this@OverlayService)
         }
 
+/**
+     * V5.1：Service 上下文不保证带应用主题，悬浮窗布局/矢量图里的主题
+     * 属性在 vivo 等机型上可能解析失败导致 inflation 崩溃。显式套
+     * 应用主题再 inflate，与主界面 Activity 上下文保持一致。
+     */
+    private fun overlayInflater(): LayoutInflater =
+        LayoutInflater.from(ContextThemeWrapper(this, R.style.Theme_EnglishOverlay))
+
+    /** 布局版悬浮球创建失败时的程序化兜底球：纯色圆 + A 字，点击展开/重试面板。 */
+    private fun createFallbackBall() {
+        if (ballView != null) return
+        val size = dp(56)
+        val view = TextView(this).apply {
+            text = "A"
+            textSize = 20f
+            gravity = Gravity.CENTER
+            setTextColor(token(R.color.text_1))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(token(R.color.panel_solid))
+                setStroke(dp(1).coerceAtLeast(1), token(R.color.outline))
+            }
+            elevation = dp(6).toFloat()
+        }
+        val params = baseParams(size, size).apply {
+            x = screenWidth() - dp(76)
+            y = dp(180)
+        }
+        attachDrag(view, params, onClick = { onBallClicked() })
+        ballView = view
+        ballParams = params
+        windowManager.addView(view, params)
+        publishBallNorm()
+    }
+
     private fun createBall() {
-        val view = LayoutInflater.from(this).inflate(R.layout.layout_overlay_ball, null)
+        val view = overlayInflater().inflate(R.layout.layout_overlay_ball, null)
         ballCore = view.findViewById(R.id.vBallCore)
         ringInner = view.findViewById(R.id.vRingInner)
         ringOuter = view.findViewById(R.id.vRingOuter)
@@ -325,7 +376,7 @@ class OverlayService : Service() {
     }
 
     private fun createPanel() {
-        val view = LayoutInflater.from(this).inflate(R.layout.layout_overlay_panel, null)
+        val view = overlayInflater().inflate(R.layout.layout_overlay_panel, null)
         panelHeader = view.findViewById(R.id.panelHeader)
         tvEnglish = view.findViewById(R.id.tvEnglish)
         tvTranslation = view.findViewById(R.id.tvTranslation)
@@ -1068,8 +1119,13 @@ class OverlayService : Service() {
     }
 
     private fun tintedIcon(resId: Int, colorRes: Int): Drawable {
-        val d = ContextCompat.getDrawable(this, resId)!!.mutate()
-        d.setTint(token(colorRes))
+        // 图标加载失败不许崩：退透明占位，按钮文案仍可用。
+        val d = runCatching {
+            ContextCompat.getDrawable(
+                ContextThemeWrapper(this, R.style.Theme_EnglishOverlay), resId
+            )?.mutate()
+        }.getOrNull() ?: return ColorDrawable(Color.TRANSPARENT)
+        runCatching { d.setTint(token(colorRes)) }
         return d
     }
 
@@ -1139,6 +1195,14 @@ class OverlayService : Service() {
     }
 
     private fun expandPanel() {
+        if (panelView == null) {
+            // V5.1：面板创建曾失败时点球重试，仍失败只提示不崩。
+            runCatching { createPanel() }.onFailure { e ->
+                Log.e(TAG, "createPanel retry failed", e)
+                AppState.lastError.value = "悬浮面板创建失败：${e.message}"
+                toast("悬浮面板创建失败，请重启应用再试")
+            }
+        }
         val panel = panelView ?: return
         val ball = ballView ?: return
         if (isPanelVisible) return
