@@ -3,6 +3,8 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -27,12 +29,20 @@ jobs:
           name: EnglishOverlayAssistant-debug-apk
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION_CODE=$(grep -oP 'versionCode\s*=\s*\K[0-9]+' app/build.gradle.kts | head -1)
+          VERSION_NAME=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts | head -1)
+          TAG="v${VERSION_CODE}"
+          APK=$(ls app/build/outputs/apk/debug/*.apk | head -1)
+          cp "$APK" "EnglishOverlayAssistant-${VERSION_NAME}.apk"
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" "EnglishOverlayAssistant-${VERSION_NAME}.apk" --clobber
+          else
+            gh release create "$TAG" "EnglishOverlayAssistant-${VERSION_NAME}.apk" \
+              --title "EnglishOverlayAssistant ${VERSION_NAME}" \
+              --notes "versionCode ${VERSION_CODE} / ${VERSION_NAME}。应用内更新会自动检测此版本。"
+          fi
 
-
-      - name: Build debug APK
-        run: gradle assembleDebug --stacktrace
-      - uses: actions/upload-artifact@v4
-        with:
-          name: EnglishOverlayAssistant-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
-          if-no-files-found: error
