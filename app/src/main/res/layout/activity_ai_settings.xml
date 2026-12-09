@@ -200,8 +200,8 @@
                         android:layout_height="wrap_content"
                         android:layout_marginStart="12dp"
                         app:showText="false"
-                        app:thumb="@drawable/switch_thumb"
-                        app:track="@drawable/switch_track" />
+                        android:thumb="@drawable/switch_thumb"
+                        android:track="@drawable/switch_track" />
                 </LinearLayout>
             </LinearLayout>
 
@@ -678,8 +678,8 @@
                             android:layout_height="wrap_content"
                             android:layout_marginStart="12dp"
                             app:showText="false"
-                            app:thumb="@drawable/switch_thumb"
-                            app:track="@drawable/switch_track" />
+                            android:thumb="@drawable/switch_thumb"
+                            android:track="@drawable/switch_track" />
                     </LinearLayout>
 
                     <Button
