@@ -22,9 +22,11 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
+import android.util.AttributeSet
 import android.text.method.ScrollingMovementMethod
 import android.util.Log
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.View
@@ -33,6 +35,7 @@ import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
 import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.TextView
 import android.widget.Toast
@@ -99,6 +102,7 @@ class OverlayService : Service() {
     private var btnRecitation: Button? = null
     private var btnCollapse: Button? = null
     private var btnClose: Button? = null
+    private var capsuleBar: GlassCapsuleBar? = null
 
     // 悬浮球控件
     private var ballCore: View? = null
@@ -282,6 +286,7 @@ class OverlayService : Service() {
         btnRecitation = view.findViewById(R.id.btnRecitation)
         btnCollapse = view.findViewById(R.id.btnCollapse)
         btnClose = view.findViewById(R.id.btnClose)
+        capsuleBar = view.findViewById(R.id.capsuleBar)
 
         panelBorder = GlassPanelDrawable(cornerRadiusPx = dp(22).toFloat(), strokePx = dp(1).toFloat())
         view.elevation = dp(16).toFloat()
@@ -299,10 +304,14 @@ class OverlayService : Service() {
         btnRecitation?.setOnClickListener { onRecitationClicked() }
         btnCollapse?.setOnClickListener { collapsePanel() }
         btnClose?.setOnClickListener { closeOverlay() }
+        // 连体椭圆胶囊：按钮透明、无独立背景/按压动画，玻璃底与滑动高光
+        // 全部由 GlassCapsuleBar 绘制；触摸由胶囊统一处理（按下滑动、
+        // 松手触发停留按钮），点击仍走各按钮 OnClickListener（performClick）。
         listOf(btnPlay, btnReRecognize, btnMemory, btnRecitation, btnCollapse, btnClose).forEach { btn ->
             btn?.let {
-                it.background = glassButtonDrawable(buttonColor(it.id))
-                attachElastic(it)
+                it.background = null
+                it.stateListAnimator = null
+                it.elevation = 0f
             }
         }
         refreshPlayButton()
@@ -328,14 +337,6 @@ class OverlayService : Service() {
         panelView = view
         panelParams = params
         windowManager.addView(view, params)
-    }
-
-    private fun buttonColor(id: Int): Int = when (id) {
-        R.id.btnPlay -> Color.parseColor("#0EA5E9")
-        R.id.btnMemory -> Color.parseColor("#164E63")
-        R.id.btnRecitation -> Color.parseColor("#4A3410")
-        R.id.btnClose -> Color.parseColor("#3B1D2A")
-        else -> Color.parseColor("#26314A")
     }
 
     // ---------------- 状态观察 ----------------
@@ -688,9 +689,9 @@ class OverlayService : Service() {
     private fun refreshRecitationButton() {
         val on = AppState.recitationMode.value
         btnRecitation?.text = if (on) "结束背诵" else "背诵辅助"
-        btnRecitation?.background =
-            glassButtonDrawable(Color.parseColor(if (on) "#B45309" else "#4A3410"))
-        btnRecitation?.setTextColor(Color.parseColor(if (on) "#FDE68A" else "#FDE68A"))
+        // 激活态：胶囊内该段常驻橙色玻璃晕染（与白色滑动高光区分）。
+        capsuleBar?.setSegmentTint(2, if (on) Color.parseColor("#B45309") else null)
+        btnRecitation?.setTextColor(Color.parseColor("#FDE68A"))
     }
 
     private fun endMemory() {
@@ -764,7 +765,7 @@ class OverlayService : Service() {
     private fun refreshMemoryButton() {
         val memory = AppState.memoryMode.value
         btnMemory?.text = if (memory) "结束记忆" else "开始记忆"
-        btnMemory?.background = glassButtonDrawable(Color.parseColor(if (memory) "#B45309" else "#164E63"))
+        capsuleBar?.setSegmentTint(1, if (memory) Color.parseColor("#B45309") else null)
         btnMemory?.setTextColor(Color.parseColor(if (memory) "#FDE68A" else "#A5F3FC"))
     }
 
@@ -777,8 +778,8 @@ class OverlayService : Service() {
             AppState.recitationMode.value -> {
                 val pending = AppState.recitationDebug.value.pendingConfirm
                 btn.text = if (pending) "确认朗读" else "朗读"
-                btn.background = glassButtonDrawable(
-                    Color.parseColor(if (pending) "#B45309" else "#0EA5E9")
+                capsuleBar?.setSegmentTint(
+                    0, Color.parseColor(if (pending) "#B45309" else "#0EA5E9")
                 )
                 setPlayIcon(btn, pause = false)
             }
@@ -789,22 +790,22 @@ class OverlayService : Service() {
                     savingText != null -> "保存中…"
                     else -> "朗读并记忆"
                 }
-                btn.background = glassButtonDrawable(Color.parseColor("#059669"))
+                capsuleBar?.setSegmentTint(0, Color.parseColor("#059669"))
                 setPlayIcon(btn, pause = false)
             }
             speaking -> {
                 btn.text = "暂停"
-                btn.background = glassButtonDrawable(Color.parseColor("#0EA5E9"))
+                capsuleBar?.setSegmentTint(0, Color.parseColor("#0EA5E9"))
                 setPlayIcon(btn, pause = true)
             }
             paused -> {
                 btn.text = "继续"
-                btn.background = glassButtonDrawable(Color.parseColor("#0EA5E9"))
+                capsuleBar?.setSegmentTint(0, Color.parseColor("#0EA5E9"))
                 setPlayIcon(btn, pause = false)
             }
             else -> {
                 btn.text = "朗读"
-                btn.background = glassButtonDrawable(Color.parseColor("#0EA5E9"))
+                capsuleBar?.setSegmentTint(0, Color.parseColor("#0EA5E9"))
                 setPlayIcon(btn, pause = false)
             }
         }
@@ -1273,6 +1274,8 @@ class OverlayService : Service() {
         }
         fun bind(view: View) {
             if (view is Button) return
+            // 胶囊按钮排触摸优先滑动选择，整棵子树不挂面板拖动，防误拖。
+            if (view.id == R.id.capsuleBar) return
             view.setOnTouchListener(listener)
             if (view is ViewGroup) {
                 for (i in 0 until view.childCount) bind(view.getChildAt(i))
@@ -1280,37 +1283,6 @@ class OverlayService : Service() {
         }
         bind(root)
     }
-
-    /** 按钮液态按压：收缩 + 高光扫过，松开弹簧回弹（不消费事件，点击照常触发）。 */
-    private fun attachElastic(button: Button) {
-        button.setOnTouchListener { view, event ->
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    view.animate().scaleX(0.94f).scaleY(0.94f).setDuration(90).start()
-                    (view.background as? LiquidGlassButtonDrawable)?.let { glass ->
-                        ValueAnimator.ofFloat(0f, 1f).apply {
-                            duration = 380
-                            addUpdateListener { anim ->
-                                glass.sheen = anim.animatedValue as Float
-                                view.invalidate()
-                            }
-                            start()
-                        }
-                    }
-                }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
-                    view.animate().scaleX(1f).scaleY(1f).setDuration(340)
-                        .setInterpolator(OvershootInterpolator(3f)).start()
-            }
-            false
-        }
-    }
-
-    // ---------------- drawable 工厂 ----------------
-
-    /** 液态玻璃按钮 drawable（折射描边 + 按压高光扫过）。 */
-    private fun glassButtonDrawable(base: Int): LiquidGlassButtonDrawable =
-        LiquidGlassButtonDrawable(base, dp(18).toFloat(), dp(1).toFloat())
 
     private fun ringDrawable(): GradientDrawable = GradientDrawable().apply {
         shape = GradientDrawable.OVAL
@@ -1713,107 +1685,6 @@ private class LiquidGlassBallDrawable : Drawable() {
     override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
 }
 
-/**
- * Liquid Glass 按钮：半透明渐变 + 折射双描边 + 顶部高光，
- * 按压时 [sheen] 0..1 驱动一道高光扫过，静止时零重绘。
- */
-private class LiquidGlassButtonDrawable(
-    private val base: Int,
-    private val cornerRadiusPx: Float,
-    private val strokePx: Float
-) : Drawable() {
-
-    var sheen: Float = -1f
-
-    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-    private val highlightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-    private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = strokePx * 1.2f
-    }
-    private val innerRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = strokePx
-        color = Color.argb(64, 0, 0, 0)
-    }
-    private val sheenPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-
-    override fun draw(canvas: Canvas) {
-        val b = bounds
-        val rect = RectF(
-            b.left + strokePx, b.top + strokePx,
-            b.right - strokePx, b.bottom - strokePx
-        )
-        val light = Color.argb(205, Color.red(base), Color.green(base), Color.blue(base))
-        val deep = Color.argb(
-            160, Color.red(base) / 2, Color.green(base) / 2, Color.blue(base) / 2
-        )
-        fillPaint.shader = LinearGradient(
-            b.left.toFloat(), b.top.toFloat(), b.right.toFloat(), b.bottom.toFloat(),
-            intArrayOf(light, deep), null, Shader.TileMode.CLAMP
-        )
-        canvas.drawRoundRect(rect, cornerRadiusPx, cornerRadiusPx, fillPaint)
-        highlightPaint.shader = LinearGradient(
-            b.left.toFloat(), b.top.toFloat(), b.left.toFloat(), b.top + b.height() * 0.55f,
-            intArrayOf(Color.argb(104, 255, 255, 255), Color.argb(0, 255, 255, 255)),
-            null, Shader.TileMode.CLAMP
-        )
-        canvas.drawRoundRect(rect, cornerRadiusPx, cornerRadiusPx, highlightPaint)
-        if (sheen in 0f..1f) {
-            val clip = Path().apply {
-                addRoundRect(rect, cornerRadiusPx, cornerRadiusPx, Path.Direction.CW)
-            }
-            canvas.save()
-            canvas.clipPath(clip)
-            val bandW = b.width() * 0.4f
-            val cx = b.left - bandW + (b.width() + bandW * 2) * sheen
-            sheenPaint.shader = LinearGradient(
-                cx - bandW, b.top.toFloat(), cx + bandW, b.bottom.toFloat(),
-                intArrayOf(
-                    Color.argb(0, 255, 255, 255),
-                    Color.argb(84, 255, 255, 255),
-                    Color.argb(0, 255, 255, 255)
-                ), null, Shader.TileMode.CLAMP
-            )
-            canvas.drawRect(cx - bandW, b.top.toFloat(), cx + bandW, b.bottom.toFloat(), sheenPaint)
-            canvas.restore()
-        }
-        rimPaint.shader = LinearGradient(
-            b.left.toFloat(), b.top.toFloat(), b.right.toFloat(), b.bottom.toFloat(),
-            intArrayOf(
-                Color.argb(200, 255, 255, 255),
-                Color.argb(90, 186, 230, 253),
-                Color.argb(40, 15, 23, 42)
-            ), null, Shader.TileMode.CLAMP
-        )
-        canvas.drawRoundRect(rect, cornerRadiusPx, cornerRadiusPx, rimPaint)
-        val inner = RectF(rect).apply { inset(strokePx * 1.4f, strokePx * 1.4f) }
-        canvas.drawRoundRect(
-            inner, cornerRadiusPx - strokePx * 1.4f, cornerRadiusPx - strokePx * 1.4f,
-            innerRimPaint
-        )
-    }
-
-    override fun setAlpha(alpha: Int) {
-        fillPaint.alpha = alpha
-        highlightPaint.alpha = alpha
-        rimPaint.alpha = alpha
-        innerRimPaint.alpha = alpha
-        sheenPaint.alpha = alpha
-    }
-
-    override fun setColorFilter(colorFilter: android.graphics.ColorFilter?) {
-        fillPaint.colorFilter = colorFilter
-        highlightPaint.colorFilter = colorFilter
-        rimPaint.colorFilter = colorFilter
-        innerRimPaint.colorFilter = colorFilter
-        sheenPaint.colorFilter = colorFilter
-    }
-
-    @Deprecated("Deprecated in Java")
-    override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
-}
-
 /** 悬浮球上的白色音波条图标。 */
 private class WaveBarsDrawable(private val sizePx: Int) : Drawable() {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -1890,4 +1761,412 @@ private class PlayPauseDrawable(private val sizePx: Int, private val pause: Bool
 
     @Deprecated("Deprecated in Java")
     override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+}
+
+/**
+ * 连体椭圆玻璃胶囊按钮排（V4.3，用户要求：每个按钮连接成一个椭圆形，
+ * 按钮之间滑动严格遵循玻璃动效）。
+ *
+ * 结构：单一全圆角椭圆玻璃底（半透明渐变 + 折射双描边 + 顶部高光 +
+ * 底部焦散），内部六个透明按钮无间隙、无独立圆角，仅细分隔线；
+ * 激活段（记忆中/背诵中/朗读状态色）以常驻彩色玻璃晕染区分。
+ *
+ * 玻璃滑动动效：一块白色玻璃高光滑块（lens）在胶囊内滑动——
+ * 按下时从手指处弹性长出并滑到所在按钮，滑动跨按钮时弹簧过冲
+ * （Overshoot）跟随，快速滑动时滑块沿运动方向拉伸、高光偏移，
+ * 同段内被手指磁吸微偏；松手回弹定格后淡出。静止时零动画零重绘，
+ * 只在触摸/滑动/回弹期间 invalidate。
+ *
+ * 交互语义：按下滑动、松手触发手指停留的按钮（performClick，原
+ * OnClickListener 不变）；滑出胶囊松手不触发；单点照常触发。
+ * 触摸被胶囊拦截，面板拖动监听不挂胶囊子树，滑动不误拖面板。
+ */
+class GlassCapsuleBar @JvmOverloads constructor(
+    context: Context,
+    attrs: AttributeSet? = null,
+    defStyleAttr: Int = 0
+) : FrameLayout(context, attrs, defStyleAttr) {
+
+    private val density = resources.displayMetrics.density
+    private fun dpF(v: Float): Float = v * density
+
+    /** 激活段常驻晕染：段下标 -> 颜色；null 移除。 */
+    private val segmentTints = mutableMapOf<Int, Int>()
+
+    // 高光滑块状态
+    private var lensCenterX = 0f
+    private var lensWidth = 0f
+    private var lensAlpha = 0f
+    private var lensStretch = 1f
+    private var highlightShift = 0f
+    private var targetIndex = -1
+    private var touching = false
+    private var lastTouchX = 0f
+    private var lastTouchTimeMs = 0L
+
+    private var lensAnimator: ValueAnimator? = null
+    private var fadeAnimator: ValueAnimator? = null
+    private var decayAnimator: ValueAnimator? = null
+
+    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val highlightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = dpF(1.2f)
+    }
+    private val innerRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = dpF(1f)
+        color = Color.argb(70, 0, 0, 0)
+    }
+    private val tintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val dividerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = dpF(0.7f)
+        color = Color.argb(46, 255, 255, 255)
+    }
+    private val lensPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val lensRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = dpF(1.1f)
+    }
+    private val specularPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val causticPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = dpF(1.6f)
+        color = Color.argb(90, 186, 230, 253)
+    }
+
+    init {
+        setWillNotDraw(false)
+        isClickable = true
+        isFocusable = false
+    }
+
+    /** 设置/清除某段常驻激活晕染（记忆中、背诵中、朗读状态色）。 */
+    fun setSegmentTint(index: Int, color: Int?) {
+        if (color == null) segmentTints.remove(index) else segmentTints[index] = color
+        invalidate()
+    }
+
+    private fun segments(): List<View> {
+        val row = getChildAt(0) as? ViewGroup ?: return emptyList()
+        return (0 until row.childCount).map { row.getChildAt(it) }
+    }
+
+    private fun segmentIndexAt(x: Float): Int {
+        val segs = segments()
+        if (segs.isEmpty()) return -1
+        segs.forEachIndexed { i, v -> if (x >= v.left && x < v.right) return i }
+        return if (x < segs.first().left) 0 else segs.lastIndex
+    }
+
+    private fun segmentCenter(index: Int): Float {
+        val v = segments().getOrNull(index) ?: return width / 2f
+        return (v.left + v.right) / 2f
+    }
+
+    private fun segmentLensWidth(index: Int): Float {
+        val v = segments().getOrNull(index) ?: return dpF(48f)
+        return (v.width - dpF(5f)).coerceAtLeast(dpF(24f))
+    }
+
+    // ---------------- 绘制 ----------------
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        if (width == 0 || height == 0) return
+        val radius = height / 2f
+        val rect = RectF(dpF(0.8f), dpF(0.8f), width - dpF(0.8f), height - dpF(0.8f))
+
+        // 单一椭圆玻璃底：对角半透明渐变
+        fillPaint.shader = LinearGradient(
+            0f, 0f, width.toFloat(), height.toFloat(),
+            intArrayOf(
+                Color.argb(196, 38, 58, 92),
+                Color.argb(172, 18, 30, 54),
+                Color.argb(188, 10, 20, 40)
+            ), null, Shader.TileMode.CLAMP
+        )
+        canvas.drawRoundRect(rect, radius, radius, fillPaint)
+
+        val capsuleClip = Path().apply {
+            addRoundRect(rect, radius, radius, Path.Direction.CW)
+        }
+        canvas.save()
+        canvas.clipPath(capsuleClip)
+
+        // 激活段常驻彩色晕染（在滑动高光之下，与白色 lens 区分）
+        val segs = segments()
+        for ((index, color) in segmentTints) {
+            val v = segs.getOrNull(index) ?: continue
+            val inset = dpF(3f)
+            val segRect = RectF(v.left + dpF(2f), inset, v.right - dpF(2f), height - inset)
+            val segRadius = (height - inset * 2) / 2f
+            tintPaint.shader = LinearGradient(
+                segRect.left, segRect.top, segRect.left, segRect.bottom,
+                intArrayOf(
+                    Color.argb(168, Color.red(color), Color.green(color), Color.blue(color)),
+                    Color.argb(104, Color.red(color) / 2, Color.green(color) / 2, Color.blue(color) / 2)
+                ), null, Shader.TileMode.CLAMP
+            )
+            canvas.drawRoundRect(segRect, segRadius, segRadius, tintPaint)
+        }
+
+        // 细分隔线（首尾段不画，贴近椭圆两端处缩短）
+        for (i in 1 until segs.size) {
+            val x = segs[i].left.toFloat()
+            canvas.drawLine(x, dpF(11f), x, height - dpF(11f), dividerPaint)
+        }
+
+        // 顶部玻璃高光
+        highlightPaint.shader = LinearGradient(
+            0f, 0f, 0f, height * 0.58f,
+            intArrayOf(Color.argb(92, 255, 255, 255), Color.argb(0, 255, 255, 255)),
+            null, Shader.TileMode.CLAMP
+        )
+        canvas.drawRect(rect, highlightPaint)
+
+        // 玻璃高光滑块（lens）：白玻璃填充 + 折射描边 + 偏移镜面高光 + 底部焦散
+        if (lensAlpha > 0.01f && lensWidth > 0f) {
+            val a = lensAlpha.coerceIn(0f, 1f)
+            val w = lensWidth * lensStretch
+            val inset = dpF(3f)
+            val lensRect = RectF(
+                (lensCenterX - w / 2f).coerceAtLeast(dpF(2f)),
+                inset,
+                (lensCenterX + w / 2f).coerceAtMost(width - dpF(2f)),
+                height - inset
+            )
+            val lensRadius = (height - inset * 2) / 2f
+            lensPaint.shader = LinearGradient(
+                lensRect.left, lensRect.top, lensRect.right, lensRect.bottom,
+                intArrayOf(
+                    Color.argb((118 * a).toInt(), 255, 255, 255),
+                    Color.argb((52 * a).toInt(), 186, 230, 253),
+                    Color.argb((26 * a).toInt(), 125, 211, 252)
+                ), null, Shader.TileMode.CLAMP
+            )
+            canvas.drawRoundRect(lensRect, lensRadius, lensRadius, lensPaint)
+            // 镜面高光椭圆：随滑动方向偏移
+            val specCx = lensRect.centerX() + highlightShift
+            val specW = lensRect.width() * 0.52f
+            specularPaint.shader = RadialGradient(
+                specCx, lensRect.top + lensRect.height() * 0.26f,
+                specW.coerceAtLeast(1f),
+                intArrayOf(Color.argb((150 * a).toInt(), 255, 255, 255), Color.argb(0, 255, 255, 255)),
+                null, Shader.TileMode.CLAMP
+            )
+            canvas.save()
+            canvas.scale(1f, 0.42f, specCx, lensRect.top + lensRect.height() * 0.26f)
+            canvas.drawCircle(specCx, lensRect.top + lensRect.height() * 0.26f, specW, specularPaint)
+            canvas.restore()
+            // 底部焦散弧
+            causticPaint.alpha = (120 * a).toInt()
+            val causticRect = RectF(lensRect).apply { inset(dpF(4f), dpF(2.5f)) }
+            canvas.drawArc(causticRect, 18f, 144f, false, causticPaint)
+            // 折射描边：上亮下暗
+            lensRimPaint.shader = LinearGradient(
+                lensRect.left, lensRect.top, lensRect.left, lensRect.bottom,
+                intArrayOf(
+                    Color.argb((215 * a).toInt(), 255, 255, 255),
+                    Color.argb((70 * a).toInt(), 186, 230, 253),
+                    Color.argb((46 * a).toInt(), 15, 23, 42)
+                ), null, Shader.TileMode.CLAMP
+            )
+            canvas.drawRoundRect(lensRect, lensRadius, lensRadius, lensRimPaint)
+        }
+        canvas.restore()
+
+        // 胶囊折射双描边：外亮边（左上亮、右下暗）+ 内暗边
+        rimPaint.shader = LinearGradient(
+            0f, 0f, width.toFloat(), height.toFloat(),
+            intArrayOf(
+                Color.argb(220, 255, 255, 255),
+                Color.argb(96, 186, 230, 253),
+                Color.argb(44, 15, 23, 42)
+            ), null, Shader.TileMode.CLAMP
+        )
+        canvas.drawRoundRect(rect, radius, radius, rimPaint)
+        val inner = RectF(rect).apply { inset(dpF(1.6f), dpF(1.6f)) }
+        canvas.drawRoundRect(inner, radius - dpF(1.6f), radius - dpF(1.6f), innerRimPaint)
+    }
+
+    // ---------------- 动效 ----------------
+
+    /** 弹簧滑动：中心与宽度以 Overshoot 过冲到目标段，透明度快速升满。 */
+    private fun animateLensTo(index: Int, fromX: Float?, durationMs: Long, overshoot: Float) {
+        lensAnimator?.cancel()
+        fadeAnimator?.cancel()
+        val startCenter = if (lensAlpha < 0.05f && fromX != null) fromX else lensCenterX
+        val startWidth = if (lensAlpha < 0.05f) segmentLensWidth(index) * 0.55f else lensWidth
+        val startAlpha = lensAlpha
+        val endCenter = segmentCenter(index)
+        val endWidth = segmentLensWidth(index)
+        lensAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = durationMs
+            interpolator = OvershootInterpolator(overshoot)
+            addUpdateListener { anim ->
+                val f = anim.animatedValue as Float
+                lensCenterX = startCenter + (endCenter - startCenter) * f
+                lensWidth = startWidth + (endWidth - startWidth) * f
+                lensAlpha = (startAlpha + (1f - startAlpha) * f.coerceIn(0f, 1f)).coerceIn(0f, 1f)
+                invalidate()
+            }
+            start()
+        }
+    }
+
+    /** 松手定格：回弹到段中心（拉伸/高光偏移归零）后淡出。 */
+    private fun settleAndFade(index: Int) {
+        lensAnimator?.cancel()
+        decayAnimator?.cancel()
+        val startCenter = lensCenterX
+        val startWidth = lensWidth * lensStretch
+        val startShift = highlightShift
+        val endCenter = segmentCenter(index)
+        val endWidth = segmentLensWidth(index)
+        lensAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 260
+            interpolator = OvershootInterpolator(2.2f)
+            addUpdateListener { anim ->
+                val f = anim.animatedValue as Float
+                lensCenterX = startCenter + (endCenter - startCenter) * f
+                lensWidth = startWidth + (endWidth - startWidth) * f
+                lensStretch = 1f
+                highlightShift = startShift * (1f - f.coerceIn(0f, 1f))
+                invalidate()
+            }
+            start()
+        }
+        fadeLens(delayMs = 240)
+    }
+
+    private fun fadeLens(delayMs: Long = 0) {
+        fadeAnimator?.cancel()
+        val startAlpha = lensAlpha
+        fadeAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 220
+            startDelay = delayMs
+            addUpdateListener { anim ->
+                val f = anim.animatedValue as Float
+                lensAlpha = startAlpha * (1f - f)
+                if (lensAlpha <= 0.01f) {
+                    lensAlpha = 0f
+                    lensStretch = 1f
+                    highlightShift = 0f
+                }
+                invalidate()
+            }
+            start()
+        }
+    }
+
+    /** 滑动拉伸/高光偏移衰减回静止形态（只在触摸期间运行）。 */
+    private fun decayStretch() {
+        decayAnimator?.cancel()
+        val startStretch = lensStretch
+        val startShift = highlightShift
+        decayAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 200
+            interpolator = DecelerateInterpolator()
+            addUpdateListener { anim ->
+                val f = anim.animatedValue as Float
+                lensStretch = startStretch + (1f - startStretch) * f
+                highlightShift = startShift * (1f - f)
+                invalidate()
+            }
+            start()
+        }
+    }
+
+    // ---------------- 触摸 ----------------
+
+    override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
+        // 胶囊统一处理按下/滑动/松手，按钮不直接收触摸（防误拖面板）。
+        return event.actionMasked == MotionEvent.ACTION_DOWN
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                parent?.requestDisallowInterceptTouchEvent(true)
+                touching = true
+                lastTouchX = event.x
+                lastTouchTimeMs = SystemClock.elapsedRealtime()
+                targetIndex = segmentIndexAt(event.x)
+                if (targetIndex >= 0) {
+                    animateLensTo(targetIndex, fromX = event.x, durationMs = 280, overshoot = 1.6f)
+                }
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (!touching) return true
+                val now = SystemClock.elapsedRealtime()
+                val dt = (now - lastTouchTimeMs).coerceAtLeast(1L)
+                val velocityX = (event.x - lastTouchX) / dt * 1000f // px/s
+                lastTouchX = event.x
+                lastTouchTimeMs = now
+                val index = segmentIndexAt(event.x)
+                if (index >= 0 && index != targetIndex) {
+                    // 跨按钮：弹簧过冲滑到新段，轻触感确认换段
+                    targetIndex = index
+                    performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    animateLensTo(index, fromX = null, durationMs = 230, overshoot = 1.9f)
+                } else if (index >= 0) {
+                    // 同段磁吸微偏：滑块被手指轻轻拉向一侧
+                    lensAnimator?.cancel()
+                    val center = segmentCenter(index)
+                    lensCenterX = center + (event.x - center) * 0.16f
+                    lensWidth = segmentLensWidth(index)
+                    lensAlpha = 1f
+                    invalidate()
+                }
+                // 快速滑动：沿运动方向拉伸 + 高光偏移，随后衰减
+                val stretch = 1f + (abs(velocityX) / 5200f).coerceAtMost(0.30f)
+                if (stretch > lensStretch) lensStretch = stretch
+                highlightShift = (velocityX * 0.012f).coerceIn(-dpF(16f), dpF(16f))
+                decayStretch()
+                invalidate()
+                return true
+            }
+            MotionEvent.ACTION_UP -> {
+                touching = false
+                val inside = event.x >= -dpF(6f) && event.x <= width + dpF(6f) &&
+                    event.y >= -dpF(10f) && event.y <= height + dpF(10f)
+                val index = if (inside) segmentIndexAt(event.x) else -1
+                if (index >= 0) {
+                    // 松手触发手指停留的按钮；滑块回弹定格后淡出
+                    targetIndex = index
+                    segments().getOrNull(index)?.performClick()
+                    settleAndFade(index)
+                } else {
+                    // 滑出胶囊松手：不触发，滑块直接淡出
+                    fadeLens()
+                }
+                performClick()
+                return true
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                touching = false
+                fadeLens()
+                return true
+            }
+        }
+        return super.onTouchEvent(event)
+    }
+
+    override fun performClick(): Boolean {
+        super.performClick()
+        return true
+    }
+
+    override fun onDetachedFromWindow() {
+        lensAnimator?.cancel()
+        fadeAnimator?.cancel()
+        decayAnimator?.cancel()
+        lensAlpha = 0f
+        touching = false
+        super.onDetachedFromWindow()
+    }
 }

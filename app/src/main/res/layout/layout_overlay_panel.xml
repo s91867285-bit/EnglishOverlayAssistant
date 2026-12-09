@@ -87,114 +87,124 @@
         android:textColor="#BBF7D0"
         android:textSize="14sp" />
 
-    <!-- 按钮一行：朗读 / 开始记忆 / 背诵辅助 / ↻重新识别 / 收起 / 关闭 -->
-    <LinearLayout
+    <!-- 连体椭圆胶囊按钮排（V4.3）：六个按钮连成一个整体椭圆形，
+         单一椭圆玻璃底由 GlassCapsuleBar 绘制，按钮透明无间隙无独立圆角，
+         内部细分隔线；按下滑动时玻璃高光滑块弹性跟随，松手触发停留按钮。
+         顺序固定：0朗读 1记忆 2背诵 3↻ 4收起 5关闭（OverlayService 段位下标）。 -->
+    <com.example.englishoverlay.overlay.GlassCapsuleBar
+        android:id="@+id/capsuleBar"
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="7dp"
-        android:orientation="horizontal">
+        android:layout_height="44dp"
+        android:layout_marginTop="7dp">
 
-        <Button
-            android:id="@+id/btnPlay"
-            android:layout_width="0dp"
-            android:layout_height="40dp"
-            android:layout_weight="1.6"
-            android:background="@drawable/bg_glass_button_primary"
-            android:minWidth="0dp"
-            android:paddingStart="2dp"
-            android:paddingEnd="2dp"
-            android:ellipsize="none"
-            android:includeFontPadding="false"
-            android:singleLine="true"
-            android:text="朗读"
-            android:textColor="#FFFFFF"
-            android:textSize="12sp"
-            android:textStyle="bold" />
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:orientation="horizontal">
 
-        <Button
-            android:id="@+id/btnMemory"
-            android:layout_width="0dp"
-            android:layout_height="40dp"
-            android:layout_marginStart="4dp"
-            android:layout_weight="1.3"
-            android:background="@drawable/bg_glass_button"
-            android:minWidth="0dp"
-            android:paddingStart="1dp"
-            android:paddingEnd="1dp"
-            android:ellipsize="none"
-            android:includeFontPadding="false"
-            android:singleLine="true"
-            android:text="开始记忆"
-            android:textColor="#A5F3FC"
-            android:textSize="11.5sp" />
+            <Button
+                android:id="@+id/btnPlay"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="1.7"
+                android:background="@android:color/transparent"
+                android:stateListAnimator="@null"
+                android:minWidth="0dp"
+                android:paddingStart="2dp"
+                android:paddingEnd="2dp"
+                android:ellipsize="none"
+                android:includeFontPadding="false"
+                android:singleLine="true"
+                android:text="朗读"
+                android:textColor="#FFFFFF"
+                android:textSize="12sp"
+                android:textStyle="bold" />
 
-        <Button
-            android:id="@+id/btnRecitation"
-            android:layout_width="0dp"
-            android:layout_height="40dp"
-            android:layout_marginStart="4dp"
-            android:layout_weight="1.3"
-            android:background="@drawable/bg_glass_button"
-            android:minWidth="0dp"
-            android:paddingStart="1dp"
-            android:paddingEnd="1dp"
-            android:ellipsize="none"
-            android:includeFontPadding="false"
-            android:singleLine="true"
-            android:text="背诵辅助"
-            android:textColor="#FDE68A"
-            android:textSize="11.5sp" />
+            <Button
+                android:id="@+id/btnMemory"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="1.35"
+                android:background="@android:color/transparent"
+                android:stateListAnimator="@null"
+                android:minWidth="0dp"
+                android:paddingStart="1dp"
+                android:paddingEnd="1dp"
+                android:ellipsize="none"
+                android:includeFontPadding="false"
+                android:singleLine="true"
+                android:text="开始记忆"
+                android:textColor="#A5F3FC"
+                android:textSize="11.5sp" />
 
-        <Button
-            android:id="@+id/btnReRecognize"
-            android:layout_width="0dp"
-            android:layout_height="40dp"
-            android:layout_marginStart="4dp"
-            android:layout_weight="0.45"
-            android:background="@drawable/bg_glass_button"
-            android:contentDescription="重新识别"
-            android:minWidth="0dp"
-            android:paddingStart="0dp"
-            android:paddingEnd="0dp"
-            android:ellipsize="none"
-            android:includeFontPadding="false"
-            android:singleLine="true"
-            android:text="↻"
-            android:textColor="#BAE6FD"
-            android:textSize="16sp" />
+            <Button
+                android:id="@+id/btnRecitation"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="1.35"
+                android:background="@android:color/transparent"
+                android:stateListAnimator="@null"
+                android:minWidth="0dp"
+                android:paddingStart="1dp"
+                android:paddingEnd="1dp"
+                android:ellipsize="none"
+                android:includeFontPadding="false"
+                android:singleLine="true"
+                android:text="背诵辅助"
+                android:textColor="#FDE68A"
+                android:textSize="11.5sp" />
 
-        <Button
-            android:id="@+id/btnCollapse"
-            android:layout_width="0dp"
-            android:layout_height="40dp"
-            android:layout_marginStart="4dp"
-            android:layout_weight="0.7"
-            android:background="@drawable/bg_glass_chip"
-            android:minWidth="0dp"
-            android:paddingStart="1dp"
-            android:paddingEnd="1dp"
-            android:ellipsize="none"
-            android:includeFontPadding="false"
-            android:singleLine="true"
-            android:text="收起"
-            android:textColor="#CBD5E1"
-            android:textSize="11.5sp" />
+            <Button
+                android:id="@+id/btnReRecognize"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="0.42"
+                android:background="@android:color/transparent"
+                android:stateListAnimator="@null"
+                android:contentDescription="重新识别"
+                android:minWidth="0dp"
+                android:paddingStart="0dp"
+                android:paddingEnd="0dp"
+                android:ellipsize="none"
+                android:includeFontPadding="false"
+                android:singleLine="true"
+                android:text="↻"
+                android:textColor="#BAE6FD"
+                android:textSize="16sp" />
 
-        <Button
-            android:id="@+id/btnClose"
-            android:layout_width="0dp"
-            android:layout_height="40dp"
-            android:layout_marginStart="4dp"
-            android:layout_weight="0.7"
-            android:background="@drawable/bg_glass_warning"
-            android:minWidth="0dp"
-            android:paddingStart="1dp"
-            android:paddingEnd="1dp"
-            android:ellipsize="none"
-            android:includeFontPadding="false"
-            android:singleLine="true"
-            android:text="关闭"
-            android:textColor="#FDA4AF"
-            android:textSize="11.5sp" />
-    </LinearLayout>
+            <Button
+                android:id="@+id/btnCollapse"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="0.68"
+                android:background="@android:color/transparent"
+                android:stateListAnimator="@null"
+                android:minWidth="0dp"
+                android:paddingStart="1dp"
+                android:paddingEnd="1dp"
+                android:ellipsize="none"
+                android:includeFontPadding="false"
+                android:singleLine="true"
+                android:text="收起"
+                android:textColor="#CBD5E1"
+                android:textSize="11.5sp" />
+
+            <Button
+                android:id="@+id/btnClose"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="0.68"
+                android:background="@android:color/transparent"
+                android:stateListAnimator="@null"
+                android:minWidth="0dp"
+                android:paddingStart="1dp"
+                android:paddingEnd="1dp"
+                android:ellipsize="none"
+                android:includeFontPadding="false"
+                android:singleLine="true"
+                android:text="关闭"
+                android:textColor="#FDA4AF"
+                android:textSize="11.5sp" />
+        </LinearLayout>
+    </com.example.englishoverlay.overlay.GlassCapsuleBar>
 </LinearLayout>
