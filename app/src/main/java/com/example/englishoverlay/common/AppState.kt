@@ -10,6 +10,8 @@ object AppState {
  val translationText=MutableStateFlow("")
  val aiStatus=MutableStateFlow(AiStatus.IDLE)
  val isScanning=MutableStateFlow(false)
+ /** V4.2 录屏授权被系统/用户停止（录屏抢占等）：悬浮球保留，点击走重新授权，不留僵尸面板。 */
+ val captureRevoked=MutableStateFlow(false)
  /** 悬浮窗服务是否在跑（控制中心磁贴状态同步用）。 */
  val overlayRunning=MutableStateFlow(false)
  val memoryMode=MutableStateFlow(false)

@@ -38,6 +38,7 @@ import com.example.englishoverlay.memory.MemoryRepository
 import com.example.englishoverlay.memory.RecitationDebug
 import com.example.englishoverlay.memory.RecitationGate
 import com.example.englishoverlay.overlay.OverlayService
+import com.example.englishoverlay.overlay.OverlayTileService
 import com.example.englishoverlay.speech.SpeechHub
 import com.example.englishoverlay.translation.TranslationService
 import kotlinx.coroutines.CancellationException
@@ -65,11 +66,18 @@ import java.util.concurrent.atomic.AtomicBoolean
  * AI 纠错/翻译在独立协程里异步跑，绝不阻塞 OCR 帧循环；
  * 新一轮识别结果与上一轮相同时不重复触发 AI（省流量/费用）。
  *
- * V4.1 隐藏截帧：面板展开时不再只靠排除面板矩形（被面板盖住的英文/
- * 背诵中文会漏识别）。收到一帧先丢弃并请求悬浮窗把面板 alpha 设为 0，
- * 等沉降时间后微移触发一帧无面板的干净画面，截到该帧转 Bitmap 后
- * 立即恢复面板再 OCR；干净帧不做面板矩形排除。英文与背诵中文同理。
- * 看门狗保证超时必恢复面板、清状态，下一周期重试，不死锁不停滞。
+ * V4.2 防闪烁截帧：默认面板可见截屏 + 面板矩形排除，绝不隐藏面板
+ * （V4.1 每约 1.8 秒隐藏一次造成真机反复闪烁）。只有手动 ↻、或可见
+ * 截屏找不到目标内容（英文模式无英文/背诵模式无中文，疑似被面板
+ * 盖住）时才隐藏截一帧干净画面，且限频 ≥5 秒、拖动面板期间及拖动
+ * 结束后 1 秒内禁止、连续无目标隐藏至多 2 次后停手（展开/拖动/切
+ * 模式后重置）；隐藏沉降压到约 2 帧，截到 Bitmap 立即恢复。可见
+ * 截屏已识别到内容时绝不隐藏。干净帧不做面板矩形排除，被盖住的
+ * 英文/背诵中文照常识别。看门狗保证超时必恢复面板。
+ *
+ * V4.2 授权撤销：MediaProjection.Callback.onStop（系统录屏抢占等）
+ * 幂等清理——停截屏/实时识别、置 AppState.captureRevoked、收起面板
+ * 保留悬浮球（点击重新授权）、同步磁贴，绝不留僵尸悬浮窗。
  */
 class ScreenCaptureService : Service() {
 
@@ -100,6 +108,29 @@ class ScreenCaptureService : Service() {
 
     private var hiddenCaptureWatchdog: Runnable? = null
 
+    // ---- V4.2 隐藏截帧限频/兜底状态 ----
+    /** 上次发起隐藏截帧时刻（限频基准）。 */
+    @Volatile
+    private var lastHiddenCaptureAtMs = 0L
+
+    /** 可见截屏无目标、等待下一帧隐藏兜底。 */
+    @Volatile
+    private var needHiddenFallback = false
+
+    /** 上次干净帧是否找到目标（true=内容疑似在面板下，可见空帧不清屏）。 */
+    @Volatile
+    private var lastHiddenHadTarget = false
+
+    /** 连续干净帧无目标次数，达到上限停手防反复闪烁。 */
+    @Volatile
+    private var hiddenNoTargetStreak = 0
+
+    /** 定时触发帧（限频到期/干净帧后复查可见区）的 Runnable，防重复排程。 */
+    private var scheduledTrigger: Runnable? = null
+
+    /** onStop 幂等闸门：重复回调只清理一次；每次 startCapture 重置。 */
+    private val projectionStopHandled = AtomicBoolean(false)
+
     @Volatile
     private var lastProcessAtMs = 0L
 
@@ -129,10 +160,19 @@ class ScreenCaptureService : Service() {
 
     private val projectionCallback = object : MediaProjection.Callback() {
         override fun onStop() {
-            // 用户在系统通知里停止了投影，或系统回收：释放并退出。
+            // 系统录屏抢占/用户停止/系统回收（回调在捕获线程）。
+            // 幂等：重复 onStop 只清理一次，绝不留僵尸悬浮窗。
+            if (!projectionStopHandled.compareAndSet(false, true)) return
             Log.i(TAG, "MediaProjection stopped by system/user")
             releaseCapture(stopProjection = false)
+            AppState.captureRevoked.value = true
             AppState.isScanning.value = false
+            AppState.lastError.value = "录屏授权已被系统停止，点悬浮球重新授权"
+            // 收起面板、保留悬浮球并提示；磁贴状态同步为未启动。
+            OverlayService.onCaptureRevoked()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                OverlayTileService.requestUpdate(this@ScreenCaptureService)
+            }
             stopSelf()
         }
     }
@@ -152,8 +192,20 @@ class ScreenCaptureService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
+                // notifyRevoked=false 为主动关闭（关悬浮窗/磁贴关/主界面停），
+                // 不弹撤销提示；通知栏「停止识别」默认 true，保留悬浮球待重新授权。
+                val notifyRevoked = intent.getBooleanExtra(EXTRA_NOTIFY_REVOKED, true)
+                projectionStopHandled.set(true) // 主动停止后 onStop 不再重复清理
                 releaseCapture(stopProjection = true)
+                if (notifyRevoked) AppState.captureRevoked.value = true
                 AppState.isScanning.value = false
+                if (notifyRevoked) {
+                    AppState.lastError.value = "识别已停止，点悬浮球重新授权"
+                    OverlayService.onCaptureRevoked()
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    OverlayTileService.requestUpdate(this)
+                }
                 stopSelf()
                 return START_NOT_STICKY
             }
@@ -214,6 +266,8 @@ class ScreenCaptureService : Service() {
             return
         }
         mediaProjection = projection
+        projectionStopHandled.set(false)
+        resetHiddenFallbackState(clearRateLimit = true)
 
         // 3) 建 VirtualDisplay 前注册回调（Android 14 起为硬性要求）。
         projection.registerCallback(projectionCallback, captureHandlerOrCreate())
@@ -236,7 +290,9 @@ class ScreenCaptureService : Service() {
             return
         }
         AppState.isScanning.value = true
+        AppState.captureRevoked.value = false
         AppState.lastError.value = null
+        instance = this
         Log.i(TAG, "Screen capture started ${displayWidth}x$displayHeight")
     }
 
@@ -310,11 +366,13 @@ class ScreenCaptureService : Service() {
     /**
      * 帧回调（捕获线程）：节流、丢帧、转 Bitmap、异步 OCR。
      *
-     * 面板展开时走隐藏截帧两段式：
-     * 1) 第一帧（含面板）丢弃，请求悬浮窗 alpha=0 隐藏面板；
-     * 2) 沉降期内的帧丢弃（可能仍含面板，悬浮窗沉降后微移会再触发一帧）；
-     * 3) 沉降后第一帧为干净帧：转 Bitmap 后立即恢复面板，OCR 不排除面板区域。
-     * 看门狗超时恢复面板并清状态，实时周期下一轮重试，绝不卡在隐藏态。
+     * V4.2 防闪烁门控：默认面板可见截屏 + 矩形排除，绝不隐藏。
+     * 仅当手动 ↻（forceHiddenCapture）或可见截屏无目标已置
+     * [needHiddenFallback] 时才隐藏截帧，且须过限频（≥5 秒，手动
+     * 除外）与拖动守卫（拖动中/拖动结束后 1 秒内禁止，手动仅禁
+     * 拖动中）。隐藏两段式：丢弃含面板帧并请求 alpha=0 → 沉降约
+     * 2 帧后微移触发干净帧 → 转 Bitmap 立即恢复面板再 OCR。
+     * 看门狗超时恢复面板并清状态，绝不卡在隐藏态。
      */
     private fun onImageAvailable(reader: ImageReader) {
         val image: Image = try {
@@ -349,17 +407,38 @@ class ScreenCaptureService : Service() {
             }
 
             if (ocrBusy.get()) {
-                return // OCR 忙：丢帧且不消费手动强制标记，等下一帧
+                return // OCR 忙：丢帧且不消费手动/兜底标记，等下一帧
             }
-            val force = forceNextCapture.getAndSet(false)
-            if (!force && now - lastProcessAtMs < THROTTLE_MS) {
+
+            val manualHidden = forceHiddenCapture.get()
+            val fallbackHidden = needHiddenFallback
+            val panelVisible = OverlayService.isPanelVisible
+            val dragBlocked = OverlayService.isPanelDragging ||
+                (OverlayService.lastPanelDragEndAtMs > 0 &&
+                    now - OverlayService.lastPanelDragEndAtMs < DRAG_HIDE_GUARD_MS)
+            val rateBlocked = lastHiddenCaptureAtMs > 0 &&
+                now - lastHiddenCaptureAtMs < HIDDEN_CAPTURE_MIN_INTERVAL_MS
+            // 本帧是否走隐藏截帧：手动绕过限频与拖动后守卫（仅禁拖动中，
+            // 点按钮时本就不在拖动）；兜底必须同时过限频与拖动守卫。
+            val wantHidden = panelVisible && when {
+                manualHidden -> !OverlayService.isPanelDragging
+                fallbackHidden -> !dragBlocked && !rateBlocked
+                else -> false
+            }
+            // 节流：手动/可立即执行的兜底帧绕过节流，避免等到下一实时周期。
+            val bypassThrottle = forceNextCapture.get() || wantHidden
+            if (!bypassThrottle && now - lastProcessAtMs < THROTTLE_MS) {
                 return // 节流：finally 里关闭 image 丢弃这一帧
             }
 
-            if (OverlayService.isPanelVisible) {
-                // 面板展开：不识别含面板的帧，先隐藏面板等干净帧。
+            if (wantHidden) {
                 // 隐藏失败（面板刚收起等竞态）则退回普通帧 + 矩形排除兜底。
                 if (OverlayService.hidePanelForCapture()) {
+                    forceNextCapture.set(false)
+                    forceHiddenCapture.set(false)
+                    needHiddenFallback = false
+                    cancelScheduledTrigger()
+                    lastHiddenCaptureAtMs = now
                     pendingHiddenCapture = true
                     hiddenCaptureReadyAtMs =
                         now + OverlayService.CAPTURE_HIDE_SETTLE_MS + HIDE_READY_MARGIN_MS
@@ -367,8 +446,13 @@ class ScreenCaptureService : Service() {
                     scheduleHiddenCaptureWatchdog()
                     return
                 }
+                // 隐藏没成功：清手动标记按可见帧处理，兜底标记保留待重试。
+                forceHiddenCapture.set(false)
             }
 
+            // 默认路径：面板可见截屏（矩形排除在 launchOcr 内处理），不闪烁。
+            forceNextCapture.set(false)
+            if (!panelVisible) forceHiddenCapture.set(false)
             if (!ocrBusy.compareAndSet(false, true)) return
             lastProcessAtMs = now
             val bitmap = imageToBitmap(image) ?: run {
@@ -381,6 +465,96 @@ class ScreenCaptureService : Service() {
         }
     }
 
+    /**
+     * 一帧 OCR 完成后的目标判定，驱动隐藏兜底状态机（任意线程可调）：
+     * - 可见帧有目标：绝不隐藏，清兜底与连空计数。
+     * - 可见帧无目标：疑似被面板盖住，置兜底标记并排程触发帧
+     *   （限频未到则等到期；连续干净帧无目标已达上限则停手）。
+     * - 干净帧有目标：内容在面板下，5 秒后先复查可见区（面板可能
+     *   已被拖开），可见仍无目标才再隐藏，跟踪切句。
+     * - 干净帧无目标：连空计数+1，未达上限 5 秒后复查，达上限停手，
+     *   直到展开/拖动/切模式重置，避免无内容页面反复闪烁。
+     */
+    private fun onOcrTargetResult(cleanFrame: Boolean, hadTarget: Boolean) {
+        if (!OverlayService.isPanelVisible) {
+            needHiddenFallback = false
+            cancelScheduledTrigger()
+            return
+        }
+        if (hadTarget) {
+            hiddenNoTargetStreak = 0
+            if (cleanFrame) {
+                lastHiddenHadTarget = true
+                needHiddenFallback = false
+                scheduleCaptureTrigger(HIDDEN_CAPTURE_MIN_INTERVAL_MS)
+            } else {
+                needHiddenFallback = false
+                cancelScheduledTrigger()
+            }
+            return
+        }
+        if (cleanFrame) {
+            lastHiddenHadTarget = false
+            hiddenNoTargetStreak++
+            needHiddenFallback = false
+            if (hiddenNoTargetStreak < MAX_HIDDEN_NO_TARGET_STREAK) {
+                scheduleCaptureTrigger(HIDDEN_CAPTURE_MIN_INTERVAL_MS)
+            } else {
+                cancelScheduledTrigger()
+                Log.i(TAG, "Hidden fallback paused after $hiddenNoTargetStreak empty clean frames")
+            }
+            return
+        }
+        // 可见帧无目标。
+        if (hiddenNoTargetStreak >= MAX_HIDDEN_NO_TARGET_STREAK && !lastHiddenHadTarget) {
+            needHiddenFallback = false
+            return // 已确认面板下也无内容，停手防闪烁；状态变化后重置
+        }
+        needHiddenFallback = true
+        val now = SystemClock.elapsedRealtime()
+        val rateWaitMs = if (lastHiddenCaptureAtMs > 0) {
+            (lastHiddenCaptureAtMs + HIDDEN_CAPTURE_MIN_INTERVAL_MS - now).coerceAtLeast(0)
+        } else {
+            0L
+        }
+        // 限频已过：尽快微移触发下一帧走隐藏；未过：到期再触发。
+        scheduleCaptureTrigger(if (rateWaitMs > 0) rateWaitMs else FALLBACK_TRIGGER_DELAY_MS)
+    }
+
+    /** 排程一次面板微移触发帧（去重：新排程覆盖旧排程）。 */
+    private fun scheduleCaptureTrigger(delayMs: Long) {
+        val handler = captureHandler ?: return
+        scheduledTrigger?.let { handler.removeCallbacks(it) }
+        val trigger = Runnable {
+            scheduledTrigger = null
+            if (!OverlayService.isPanelVisible || AppState.captureRevoked.value) {
+                return@Runnable
+            }
+            if (OverlayService.isPanelDragging) {
+                // 拖动中不触发，等拖动守卫过后再试。
+                scheduleCaptureTrigger(DRAG_HIDE_GUARD_MS)
+                return@Runnable
+            }
+            OverlayService.requestCaptureNudge()
+        }
+        scheduledTrigger = trigger
+        handler.postDelayed(trigger, delayMs)
+    }
+
+    private fun cancelScheduledTrigger() {
+        scheduledTrigger?.let { captureHandler?.removeCallbacks(it) }
+        scheduledTrigger = null
+    }
+
+    /** 重置隐藏兜底状态（展开/拖动结束/切模式/重新授权时）。 */
+    private fun resetHiddenFallbackState(clearRateLimit: Boolean) {
+        needHiddenFallback = false
+        lastHiddenHadTarget = false
+        hiddenNoTargetStreak = 0
+        if (clearRateLimit) lastHiddenCaptureAtMs = 0L
+        cancelScheduledTrigger()
+    }
+
     /** 看门狗：干净帧迟迟不来（如画面冻结）时恢复面板、清状态，下一周期重试。 */
     private fun scheduleHiddenCaptureWatchdog() {
         hiddenCaptureWatchdog?.let { captureHandler?.removeCallbacks(it) }
@@ -389,8 +563,9 @@ class ScreenCaptureService : Service() {
             if (pendingHiddenCapture && generation == hiddenCaptureGeneration) {
                 Log.w(TAG, "Hidden capture timed out, restoring panel")
                 finishHiddenCapture(restorePanel = true)
-                // 允许下一帧立即重试，不被节流挡住造成停滞。
+                // 超时按一次无目标干净帧计，防止反复隐藏闪烁；不被节流挡住。
                 lastProcessAtMs = 0L
+                onOcrTargetResult(cleanFrame = true, hadTarget = false)
             }
         }
         hiddenCaptureWatchdog = watchdog
@@ -430,11 +605,22 @@ class ScreenCaptureService : Service() {
                     AppState.ocrDebugBitmap?.recycle()
                     AppState.ocrDebugBitmap = copy
                 }
-                if (AppState.recitationMode.value) {
+                val recitation = AppState.recitationMode.value
+                val hadTarget: Boolean
+                if (recitation) {
                     // 背诵辅助：只走本地中文检索+朗读，绝不保存、不调 AI 翻译。
-                    handleRecitation(blocks, scaled.width, scaled.height, panelRect)
+                    hadTarget = handleRecitation(
+                        blocks, scaled.width, scaled.height, panelRect, cleanFrame
+                    )
                 } else {
-                    handleOcrResult(result)
+                    hadTarget = result.segments.isNotEmpty()
+                    handleOcrResult(result, cleanFrame)
+                }
+                // 模式在 OCR 期间被切换则本帧判定作废，下一帧按新模式重判。
+                if (AppState.recitationMode.value == recitation) {
+                    onOcrTargetResult(cleanFrame, hadTarget)
+                } else {
+                    resetHiddenFallbackState(clearRateLimit = true)
                 }
                 AppState.lastOcrAtMs = SystemClock.elapsedRealtime()
                 AppState.ocrFrameSeq.value += 1
@@ -479,22 +665,26 @@ class ScreenCaptureService : Service() {
      * 高置信自动朗读已存英文，中等置信等用户在面板确认，低置信不读。
      * 全程本地，不依赖 Gemini/网络；绝不写入记忆库。
      */
+    /** 返回本帧是否识别到中文目标（驱动隐藏兜底状态机）。 */
     private suspend fun handleRecitation(
         blocks: List<OcrTextBlock>, imageWidth: Int, imageHeight: Int,
-        panelRect: FloatArray?
-    ) {
+        panelRect: FloatArray?, cleanFrame: Boolean
+    ): Boolean {
         val startedAt = SystemClock.elapsedRealtime()
         val candidates = ChineseOcrExtractor.extract(
             blocks, imageWidth, imageHeight, AppState.ballNorm, panelRect
         )
         if (candidates.isEmpty()) {
+            // 可见帧无中文但上次干净帧有：中文在面板下，不清面板显示、
+            // 不重置防重复闸门，等限频干净帧复查切句。
+            if (!cleanFrame && lastHiddenHadTarget) return false
             recitationEmptyStreak++
             if (recitationEmptyStreak >= RECITATION_EMPTY_RESET) recitationGate.reset()
             AppState.recitationDebug.value = RecitationDebug(
                 reason = "未识别到中文（请对准背诵页面中文）",
                 elapsedMs = SystemClock.elapsedRealtime() - startedAt
             )
-            return
+            return false
         }
         recitationEmptyStreak = 0
         val pairs = runCatching { MemoryRepository.pairs() }.getOrElse {
@@ -503,7 +693,7 @@ class ScreenCaptureService : Service() {
                 reason = "读取记忆库失败：${it.message}",
                 elapsedMs = SystemClock.elapsedRealtime() - startedAt
             )
-            return
+            return true
         }
         // 多个中文候选逐一匹配，取置信度最高者（页面主句优先于杂项）。
         var bestResult: com.example.englishoverlay.memory.ChineseMatchResult? = null
@@ -516,7 +706,7 @@ class ScreenCaptureService : Service() {
             }
             if (result.level == MatchLevel.HIGH) break
         }
-        val result = bestResult ?: return
+        val result = bestResult ?: return true
         val pair = result.best
         var spoken = false
         var pending = false
@@ -552,17 +742,21 @@ class ScreenCaptureService : Service() {
             pendingConfirm = pending,
             matchedItemId = pair?.id ?: -1L
         )
+        return true
     }
 
     /**
      * 流水线结果写 AppState，并异步触发 AI 纠错/翻译（不阻塞帧循环）。
      * 原始 OCR 与候选分开保存；AI 只接收已筛选候选 segments。
      */
-    private fun handleOcrResult(result: OcrPipelineResult) {
+    private fun handleOcrResult(result: OcrPipelineResult, cleanFrame: Boolean) {
         AppState.rawOcrText.value = result.rawText
         val segments = result.segments
 
         if (segments.isEmpty()) {
+            // 可见帧无英文但上次干净帧有：英文在面板下，保留面板显示，
+            // 不计入清屏连空，等限频干净帧复查切句，避免显示闪烁清掉。
+            if (!cleanFrame && lastHiddenHadTarget) return
             emptyStreak++
             if (emptyStreak >= (if (OverlayService.isPanelVisible) EMPTY_CLEAR_THRESHOLD_PANEL else EMPTY_CLEAR_THRESHOLD) && lastSegments.isNotEmpty()) {
                 lastSegments = emptyList()
@@ -634,6 +828,10 @@ class ScreenCaptureService : Service() {
     private fun releaseCapture(stopProjection: Boolean) {
         // 若正处隐藏截帧中途被停止，先恢复面板，绝不把面板留在 alpha=0。
         if (pendingHiddenCapture) finishHiddenCapture(restorePanel = true)
+        cancelScheduledTrigger()
+        needHiddenFallback = false
+        forceNextCapture.set(false)
+        forceHiddenCapture.set(false)
         aiJob?.cancel()
         aiJob = null
         runCatching {
@@ -657,6 +855,7 @@ class ScreenCaptureService : Service() {
     }
 
     override fun onDestroy() {
+        if (instance === this) instance = null
         releaseCapture(stopProjection = true)
         AppState.isScanning.value = false
         serviceScope.cancel()
@@ -703,7 +902,7 @@ class ScreenCaptureService : Service() {
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_menu_view)
             .setContentTitle("英语悬浮助手正在识别屏幕")
-            .setContentText("点按打开应用；展开面板时实时识别（截帧瞬间短暂隐藏面板）")
+            .setContentText("点按打开应用；展开面板时实时识别")
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(openPending)
@@ -731,24 +930,55 @@ class ScreenCaptureService : Service() {
         /** 背诵模式连续无中文帧数达到此值重置防重复闸门。 */
         private const val RECITATION_EMPTY_RESET = 3
 
-        /** 隐藏请求到可接受干净帧的额外余量（主线程贴 alpha + 合成延迟）。 */
-        private const val HIDE_READY_MARGIN_MS = 40L
+        /** 隐藏请求到可接受干净帧的额外余量（主线程贴 alpha + 合成延迟，约 1 帧）。 */
+        private const val HIDE_READY_MARGIN_MS = 17L
+
+        /** V4.2 隐藏截帧限频：两次兜底隐藏至少间隔 5 秒（手动 ↻ 除外）。 */
+        private const val HIDDEN_CAPTURE_MIN_INTERVAL_MS = 5000L
+
+        /** 拖动面板结束后禁止隐藏截帧的守卫时长。 */
+        private const val DRAG_HIDE_GUARD_MS = 1000L
+
+        /** 连续干净帧无目标达到此数后停手，直到展开/拖动/切模式重置。 */
+        private const val MAX_HIDDEN_NO_TARGET_STREAK = 2
+
+        /** 可见无目标且限频已过时，微移触发隐藏帧前的短延迟。 */
+        private const val FALLBACK_TRIGGER_DELAY_MS = 60L
 
         /** 隐藏截帧看门狗：超时恢复面板并允许下一帧重试。 */
         private const val HIDDEN_CAPTURE_TIMEOUT_MS = 900L
 
-        /** 手动 ↻ 重新识别：下一帧绕过节流（仍走隐藏截帧）。 */
+        /** 手动 ↻ 重新识别：下一帧绕过节流。 */
         private val forceNextCapture = AtomicBoolean(false)
 
-        /** 面板 ↻ 点击时调用：让紧接着触发的那一帧不被节流丢弃。 */
+        /** 手动 ↻ 允许这一次隐藏截帧（绕过限频，盖住也能识别）。 */
+        private val forceHiddenCapture = AtomicBoolean(false)
+
+        /** 当前运行实例（面板展开/拖动/收起时重置兜底状态用）。 */
+        @Volatile
+        private var instance: ScreenCaptureService? = null
+
+        /** 面板 ↻ 点击时调用：下一帧绕过节流并走一次隐藏截帧。 */
         fun requestForceCapture() {
             forceNextCapture.set(true)
+            forceHiddenCapture.set(true)
+        }
+
+        /** 面板展开/拖动结束/切模式：重置连空计数并允许一次隐藏兜底检查。 */
+        fun onPanelExpandedOrMoved() {
+            instance?.resetHiddenFallbackState(clearRateLimit = true)
+        }
+
+        /** 面板收起：取消兜底排程，不再隐藏截帧。 */
+        fun onPanelCollapsed() {
+            instance?.resetHiddenFallbackState(clearRateLimit = false)
         }
 
         const val ACTION_START = "com.example.englishoverlay.action.START_CAPTURE"
         const val ACTION_STOP = "com.example.englishoverlay.action.STOP_CAPTURE"
         const val EXTRA_RESULT_CODE = "extra_result_code"
         const val EXTRA_DATA = "extra_data"
+        const val EXTRA_NOTIFY_REVOKED = "extra_notify_revoked"
 
         /** 以用户刚授权的录屏结果启动前台捕获服务。 */
         fun start(ctx: Context, resultCode: Int, data: Intent) {
@@ -760,8 +990,14 @@ class ScreenCaptureService : Service() {
             ContextCompat.startForegroundService(ctx, intent)
         }
 
-        fun stop(ctx: Context) {
-            val intent = Intent(ctx, ScreenCaptureService::class.java).setAction(ACTION_STOP)
+        /**
+         * 停止捕获。[notifyRevoked]=true（默认，通知栏停止等）保留悬浮球
+         * 并提示重新授权；主动关闭全套时传 false，不弹撤销提示。
+         */
+        fun stop(ctx: Context, notifyRevoked: Boolean = true) {
+            val intent = Intent(ctx, ScreenCaptureService::class.java)
+                .setAction(ACTION_STOP)
+                .putExtra(EXTRA_NOTIFY_REVOKED, notifyRevoked)
             // 服务可能已不在运行；startService 在后台受限时兜底 stopService。
             runCatching { ctx.startService(intent) }
                 .onFailure { ctx.stopService(Intent(ctx, ScreenCaptureService::class.java)) }

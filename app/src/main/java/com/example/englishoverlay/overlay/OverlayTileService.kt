@@ -12,6 +12,7 @@ import android.service.quicksettings.TileService
 import android.util.Log
 import androidx.annotation.RequiresApi
 import com.example.englishoverlay.R
+import com.example.englishoverlay.app.CaptureAuthActivity
 import com.example.englishoverlay.common.AppState
 import com.example.englishoverlay.ocr.ScreenCaptureService
 import com.example.englishoverlay.speech.SpeechHub
@@ -23,13 +24,13 @@ import com.example.englishoverlay.speech.SpeechHub
  * 「英语助手悬浮窗」长按拖入；或在应用内点「添加到控制中心」
  * （Android 13+ 弹系统确认框，低版本/不支持的机型手动拖入）。
  *
- * 点击行为：
- * - 悬浮窗+识别都在跑：直接关闭两者（磁贴变未激活）。
+ * 点击行为（V4.2）：
+ * - 悬浮窗+识别都在跑：直接关闭两者（磁贴变未激活），不弹界面。
  * - 识别服务在跑、悬浮窗没在（录屏授权仍有效）：直接拉起悬浮窗，无需再授权。
- * - 缺录屏授权/悬浮窗权限：拉起应用走授权流程（MainActivity 收到
- *   [EXTRA_START_FROM_TILE] 后自动继续启动流程）。Android 14+ 录屏授权
- *   每次启动都必须用户在系统弹窗确认、授权结果只能用一次，这是系统限制，
- *   磁贴无法绕过；所以从全关状态点磁贴会多一步系统确认弹窗。
+ * - 缺录屏授权/悬浮窗权限：拉起透明跳板 CaptureAuthActivity，只弹
+ *   系统录屏确认，成功/取消都立即 finish 回之前的前台应用，不进
+ *   主界面。Android 14+ 录屏授权每次启动都必须用户在系统弹窗确认、
+ *   授权结果只能用一次，这是系统限制，磁贴无法绕过。
  *
  * 磁贴状态与悬浮窗开关同步：onStartListening/onClick 后按
  * [AppState.overlayRunning] + [AppState.isScanning] 刷新；服务启停时
@@ -63,12 +64,13 @@ class OverlayTileService : TileService() {
         val scanning = AppState.isScanning.value
         when {
             overlayOn && scanning -> {
-                // 都在跑：直接关。
+                // 都在跑：直接关（主动关闭，不弹撤销提示）。
                 runCatching { SpeechHub.manager.stop() }
                 AppState.recitationMode.value = false
                 OverlayService.stop(this)
-                ScreenCaptureService.stop(this)
+                ScreenCaptureService.stop(this, notifyRevoked = false)
                 AppState.isScanning.value = false
+                AppState.captureRevoked.value = false
                 Log.i(TAG, "Tile: stopped overlay + capture")
             }
             scanning && !overlayOn && Settings.canDrawOverlays(this) -> {
@@ -77,22 +79,23 @@ class OverlayTileService : TileService() {
                 Log.i(TAG, "Tile: capture already running, started overlay directly")
             }
             else -> {
-                // 缺授权（悬浮窗权限或本次录屏授权）：拉起应用走授权流程。
-                launchAppForAuthorization()
-                Log.i(TAG, "Tile: launching app for authorization flow")
+                // 缺授权：透明跳板只弹系统录屏确认，完成后回之前的前台
+                // 应用，不进主界面；悬浮球还在（授权被撤销）则授权后展开面板。
+                launchAuthTrampoline(expandPanel = overlayOn)
+                Log.i(TAG, "Tile: launching transparent auth trampoline")
             }
         }
         updateTileState()
     }
 
-    private fun launchAppForAuthorization() {
-        val intent = Intent().setClassName(packageName, "$packageName.app.MainActivity")
+    private fun launchAuthTrampoline(expandPanel: Boolean) {
+        val intent = Intent(this, CaptureAuthActivity::class.java)
             .addFlags(
                 Intent.FLAG_ACTIVITY_NEW_TASK or
                     Intent.FLAG_ACTIVITY_CLEAR_TOP or
                     Intent.FLAG_ACTIVITY_SINGLE_TOP
             )
-            .putExtra(EXTRA_START_FROM_TILE, true)
+            .putExtra(CaptureAuthActivity.EXTRA_EXPAND_PANEL, expandPanel)
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 // Android 14+ 必须用 PendingIntent 版 startActivityAndCollapse。
@@ -105,7 +108,7 @@ class OverlayTileService : TileService() {
                 @Suppress("DEPRECATION")
                 startActivityAndCollapse(intent)
             }
-        }.onFailure { Log.e(TAG, "launch MainActivity from tile failed", it) }
+        }.onFailure { Log.e(TAG, "launch CaptureAuthActivity from tile failed", it) }
     }
 
     /** 磁贴状态 = 悬浮窗与识别是否都在跑；副标题写清当前状态。 */

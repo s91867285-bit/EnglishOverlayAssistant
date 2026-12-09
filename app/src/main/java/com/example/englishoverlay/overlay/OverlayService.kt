@@ -37,6 +37,7 @@ import android.widget.ImageView
 import android.widget.TextView
 import android.widget.Toast
 import com.example.englishoverlay.R
+import com.example.englishoverlay.app.CaptureAuthActivity
 import com.example.englishoverlay.common.AiStatus
 import com.example.englishoverlay.common.AppState
 import com.example.englishoverlay.memory.ChineseMatcher
@@ -63,11 +64,13 @@ import kotlin.math.min
  * 进入记忆后朗读按钮立即变「朗读并记忆」；只有点它才保存到当前 session，
  * AI 未完成时先存 PENDING；结束记忆关闭 session。开始/结束记忆本身不保存任何内容。
  *
- * 面板展开期间持续实时识别：截帧前由捕获服务请求短暂隐藏面板
- * （[hidePanelForCapture]，alpha=0 约 90ms 后微移触发一帧干净画面），
- * 被面板盖住的英文/背诵中文也能识别，截到帧立即恢复；面板矩形排除
- * 仅作兜底。班级小管家切句触发新帧自动更新；另有约 1.8 秒周期兜底
- * 触发，内容未变化不重复翻译。收起/关闭停止实时触发。
+ * 面板展开期间持续实时识别（V4.2 防闪烁）：默认面板可见截屏 + 面板
+ * 矩形排除，绝不隐藏面板；只有手动 ↻、或可见截屏找不到目标内容
+ * （疑似被面板盖住）时才限频短暂隐藏截一帧干净画面（见
+ * [hidePanelForCapture]，捕获服务负责限频/拖动守卫）。班级小管家切句
+ * 触发新帧自动更新；另有约 1.8 秒周期兜底触发，内容未变化不重复
+ * 翻译。收起/关闭停止实时触发。录屏授权被系统撤销时收起面板、保留
+ * 悬浮球，点击悬浮球走透明跳板重新授权，不留僵尸面板。
  */
 class OverlayService : Service() {
 
@@ -145,6 +148,11 @@ class OverlayService : Service() {
         observeState()
         instance = this
         AppState.overlayRunning.value = true
+        if (pendingExpandPanel) {
+            // 磁贴/重新授权后要求直接展开（服务刚建好时兑现）。
+            pendingExpandPanel = false
+            mainHandler.post { if (!AppState.captureRevoked.value) expandPanel() }
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             OverlayTileService.requestUpdate(this)
         }
@@ -176,6 +184,8 @@ class OverlayService : Service() {
 
     override fun onDestroy() {
         isPanelVisible = false
+        isPanelDragging = false
+        lastPanelDragEndAtMs = 0L
         panelGeneration++
         hiddenForCapture = false
         captureNudgeRunnable?.let { mainHandler.removeCallbacks(it) }
@@ -241,7 +251,7 @@ class OverlayService : Service() {
             y = dp(180)
         }
         attachDrag(
-            view, params, onClick = { expandPanel() },
+            view, params, onClick = { onBallClicked() },
             onPress = { pressed -> onBallPress(pressed) },
             onDragVelocity = { vx, vy -> onBallDragVelocity(vx, vy) }
         )
@@ -291,7 +301,7 @@ class OverlayService : Service() {
 
         val params = baseParams(panelWidth(), WindowManager.LayoutParams.WRAP_CONTENT).apply {
             // V4.1 矮胖型：宽约占屏 82%、总高压缩，初始靠左下（避开中央录音区）；
-            // 可任意拖动不吸附。截帧前会短暂隐藏，被盖住的内容也能识别。
+            // 可任意拖动不吸附。默认可见截屏+矩形排除；无目标时限频隐藏截帧兜底。
             x = dp(8)
             y = (screenHeight() * 0.58f).toInt()
                 .coerceAtMost((screenHeight() - dp(215)).coerceAtLeast(0))
@@ -515,6 +525,7 @@ class OverlayService : Service() {
         if (AppState.recitationMode.value) {
             AppState.recitationMode.value = false
             AppState.recitationConfirmedKey = ""
+            ScreenCaptureService.onPanelExpandedOrMoved()
             toast("背诵辅助已结束")
             refreshTexts()
         } else {
@@ -597,7 +608,7 @@ class OverlayService : Service() {
             }
             AppState.recitationMode.value = false
             runCatching { SpeechHub.manager.stop() }
-            ScreenCaptureService.stop(this@OverlayService)
+            ScreenCaptureService.stop(this@OverlayService, notifyRevoked = false)
             stopSelf()
         }
     }
@@ -657,6 +668,59 @@ class OverlayService : Service() {
 
     // ---------------- 展开/收起动画 ----------------
 
+    /**
+     * 悬浮球点击：录屏授权已被撤销/识别未运行时不展开僵尸面板，
+     * 改走透明跳板重新授权（成功后自动展开，回到之前的前台应用）。
+     */
+    private fun onBallClicked() {
+        if (AppState.captureRevoked.value || !AppState.isScanning.value) {
+            toast("录屏授权已停止，正在重新授权")
+            CaptureAuthActivity.launch(this, expandPanel = true)
+        } else {
+            expandPanel()
+        }
+    }
+
+    /**
+     * V4.2 录屏授权被系统/用户停止（系统录屏抢占、通知里停止等）：
+     * 立即收起面板、停实时识别、恢复悬浮球并明确提示；悬浮球点击
+     * 走重新授权。绝不留「面板还在但识别已退出」的僵尸状态。
+     * 可从任意线程调用（内部切主线程）；关闭流程中忽略。
+     */
+    private fun onCaptureRevokedInternal() {
+        mainHandler.post {
+            if (closing) return@post
+            panelGeneration++
+            hiddenForCapture = false
+            captureNudgeRunnable?.let { mainHandler.removeCallbacks(it) }
+            captureNudgeRunnable = null
+            isPanelDragging = false
+            stopRealtimeRecognize()
+            runCatching { SpeechHub.manager.stop() }
+            panelView?.let { panel ->
+                panel.animate().cancel()
+                panel.alpha = 1f
+                panel.scaleX = 1f
+                panel.scaleY = 1f
+                panel.visibility = View.GONE
+            }
+            isPanelVisible = false
+            AppState.panelRectNorm = null
+            ballView?.let { ball ->
+                ball.animate().cancel()
+                ball.visibility = View.VISIBLE
+                ball.alpha = 1f
+                ball.scaleX = 1f
+                ball.scaleY = 1f
+            }
+            publishBallNorm()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                OverlayTileService.requestUpdate(this)
+            }
+            toast("录屏已停止：点悬浮球重新授权")
+        }
+    }
+
     private fun expandPanel() {
         val panel = panelView ?: return
         val ball = ballView ?: return
@@ -664,6 +728,8 @@ class OverlayService : Service() {
         panelGeneration++
         hiddenForCapture = false
         isPanelVisible = true
+        // 首次展开允许一次隐藏兜底检查（先可见截屏，无目标才隐藏）。
+        ScreenCaptureService.onPanelExpandedOrMoved()
         AppState.ballNorm = null // 球已隐藏，不再排除球区域
         publishPanelRect()
         startRealtimeRecognize()
@@ -712,14 +778,14 @@ class OverlayService : Service() {
     /**
      * 展开期间约 1.8 秒检查一次：屏幕内容变化（切句）本身会触发新帧；
      * 若超过约 1.6 秒没有新 OCR 结果（帧被节流丢弃或画面静止），
-     * 以面板 1px 微移强制触发一帧；捕获服务收到帧后先短暂隐藏面板
-     * 再截干净帧（见 [hidePanelForCapture]），识别串行执行、不重叠。
+     * 以面板 1px 微移强制触发一帧；捕获服务默认可见截屏+矩形排除，
+     * 仅无目标/手动时限频隐藏截帧，识别串行执行、不重叠、不闪烁。
      */
     private fun startRealtimeRecognize() {
         stopRealtimeRecognize()
         val runnable = object : Runnable {
             override fun run() {
-                if (!isPanelVisible) return
+                if (!isPanelVisible || AppState.captureRevoked.value) return
                 publishPanelRect()
                 val idleMs = SystemClock.elapsedRealtime() - AppState.lastOcrAtMs
                 if (idleMs > REALTIME_IDLE_MS) nudgePanelForFrame()
@@ -746,13 +812,13 @@ class OverlayService : Service() {
         publishPanelRect()
     }
 
-    /** 手动重新识别（↻小图标）：立即强制触发一帧，截帧前同样先隐藏面板。 */
+    /** 手动重新识别（↻小图标）：立即强制触发一帧，并允许这一次隐藏截帧（盖住也能识别）。 */
     private fun forceReRecognize() {
         if (!isPanelVisible) return
         tvAiStatus?.text = "正在识别"
         publishPanelRect()
-        // 下一帧绕过节流并走隐藏截帧；微移一次触发该帧即可，
-        // 不再二次微移，避免恢复后又触发一轮隐藏闪烁。
+        // 下一帧绕过节流并走隐藏截帧（用户主动触发的一次闪烁可接受）；
+        // 微移一次触发该帧即可，不再二次微移。
         ScreenCaptureService.requestForceCapture()
         nudgePanelForFrame()
     }
@@ -766,6 +832,8 @@ class OverlayService : Service() {
         captureNudgeRunnable?.let { mainHandler.removeCallbacks(it) }
         captureNudgeRunnable = null
         stopRealtimeRecognize()
+        isPanelDragging = false
+        ScreenCaptureService.onPanelCollapsed()
         panel.animate().cancel()
         ball.animate().cancel()
         panel.animate().alpha(0f).scaleX(0.85f).scaleY(0.85f)
@@ -1023,7 +1091,10 @@ class OverlayService : Service() {
                 MotionEvent.ACTION_MOVE -> {
                     val dx = event.rawX - downRawX
                     val dy = event.rawY - downRawY
-                    if (!dragging && abs(dx) + abs(dy) > dp(10)) dragging = true
+                    if (!dragging && abs(dx) + abs(dy) > dp(10)) {
+                        dragging = true
+                        isPanelDragging = true // 拖动期间禁止隐藏截帧，防闪烁
+                    }
                     if (dragging) {
                         val panelH = panelView?.height?.takeIf { it > 0 } ?: dp(190)
                         params.x = (startX + dx).toInt()
@@ -1036,7 +1107,14 @@ class OverlayService : Service() {
                     true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (dragging) {
+                        // 拖动结束：记录时刻（其后 1 秒内禁止隐藏截帧），
+                        // 面板换了位置，允许重新做一次隐藏兜底检查。
+                        lastPanelDragEndAtMs = SystemClock.elapsedRealtime()
+                        ScreenCaptureService.onPanelExpandedOrMoved()
+                    }
                     dragging = false
+                    isPanelDragging = false
                     publishPanelRect()
                     true
                 }
@@ -1182,7 +1260,7 @@ class OverlayService : Service() {
         private const val STATUS_PENDING = "PENDING"
         private const val STATUS_DONE = "DONE"
 
-        /** 面板是否展开（展开期间实时识别，截帧前短暂隐藏面板）。 */
+        /** 面板是否展开（展开期间实时识别，默认可见截屏不隐藏）。 */
         @Volatile
         var isPanelVisible: Boolean = false
             private set
@@ -1191,8 +1269,52 @@ class OverlayService : Service() {
         @Volatile
         private var instance: OverlayService? = null
 
-        /** 隐藏后等合成器产出无面板帧的沉降时间（约 5~6 帧 @60Hz）。 */
-        const val CAPTURE_HIDE_SETTLE_MS = 90L
+        /**
+         * 隐藏后等合成器产出无面板帧的沉降时间（V4.2 压到约 2 帧 @60Hz，
+         * 随后微移强制触发干净帧；隐藏总时长约 50~90ms）。
+         */
+        const val CAPTURE_HIDE_SETTLE_MS = 34L
+
+        /** 面板是否正在被拖动（拖动期间捕获服务禁止隐藏截帧）。 */
+        @Volatile
+        var isPanelDragging: Boolean = false
+            private set
+
+        /** 面板最近一次拖动结束时刻（其后 1 秒内禁止隐藏截帧）。 */
+        @Volatile
+        var lastPanelDragEndAtMs: Long = 0L
+            private set
+
+        /** 授权成功后要求展开面板（服务未建好时先记下，onCreate 兑现）。 */
+        @Volatile
+        private var pendingExpandPanel = false
+
+        /** 请求展开面板：服务在跑直接展开，未建好则记下待 onCreate 展开。 */
+        fun requestExpandPanel() {
+            val svc = instance
+            if (svc == null) {
+                pendingExpandPanel = true
+            } else {
+                svc.mainHandler.post {
+                    if (!AppState.captureRevoked.value) svc.expandPanel()
+                }
+            }
+        }
+
+        /** 录屏授权被撤销：收起面板、保留悬浮球（任意线程可调，幂等）。 */
+        fun onCaptureRevoked() {
+            instance?.onCaptureRevokedInternal()
+        }
+
+        /** 捕获服务限频兜底触发：面板 1px 微移生成一帧（拖动/隐藏中跳过）。 */
+        fun requestCaptureNudge() {
+            val svc = instance ?: return
+            svc.mainHandler.post {
+                if (isPanelVisible && !isPanelDragging && !svc.hiddenForCapture) {
+                    svc.nudgePanelForFrame()
+                }
+            }
+        }
 
         /**
          * 请求为截帧短暂隐藏面板。true=已进入隐藏流程，调用方应丢弃当前

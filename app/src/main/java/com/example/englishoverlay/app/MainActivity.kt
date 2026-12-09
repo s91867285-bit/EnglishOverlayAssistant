@@ -204,7 +204,7 @@ class MainActivity : AppCompatActivity() {
             }
         runCatching { OverlayService.start(this) }
             .onFailure {
-                ScreenCaptureService.stop(this)
+                ScreenCaptureService.stop(this, notifyRevoked = false)
                 toast("悬浮窗启动失败：${it.message}")
                 return
             }
@@ -217,10 +217,11 @@ class MainActivity : AppCompatActivity() {
 
     private fun stopAll() {
         runCatching { OverlayService.stop(this) }
-        runCatching { ScreenCaptureService.stop(this) }
+        runCatching { ScreenCaptureService.stop(this, notifyRevoked = false) }
         runCatching { AIService.cancelAll() }
         runCatching { SpeechHub.manager.stop() }
         AppState.isScanning.value = false
+        AppState.captureRevoked.value = false
         AppState.recitationMode.value = false
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             OverlayTileService.requestUpdate(this)
@@ -269,6 +270,9 @@ class MainActivity : AppCompatActivity() {
             append("悬浮窗权限：").append(if (overlayGranted) "已授予" else "未授予").append('\n')
             append("通知权限：").append(if (notificationGranted) "已授予" else "未授予").append('\n')
             append("屏幕识别：").append(if (AppState.isScanning.value) "运行中" else "未运行").append('\n')
+            if (AppState.captureRevoked.value) {
+                append("录屏授权：已被系统停止，点悬浮球或控制中心磁贴重新授权\n")
+            }
             append("记忆模式：").append(if (AppState.memoryMode.value) "进行中" else "未开启").append('\n')
             append("背诵辅助：").append(if (AppState.recitationMode.value) "进行中" else "未开启").append('\n')
             append("AI 状态：").append(AppState.aiStatus.value.name).append('\n')
