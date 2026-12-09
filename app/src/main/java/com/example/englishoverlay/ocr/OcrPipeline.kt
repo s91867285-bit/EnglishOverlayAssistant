@@ -93,7 +93,7 @@ object OcrPipeline {
     private val batteryRegex = Regex("""^\d{1,3}\s*%$""")
     private val dateRegex = Regex("""^\d{4}[-/]\d{1,2}[-/]\d{1,2}$|^\d{1,2}[-/]\d{1,2}$""")
     private val networkTokens = setOf("4g", "5g", "3g", "2g", "wi-fi", "wifi", "lte", "volte", "hd")
-    private val phoneticChars = setOf('ɪ', 'ʊ', 'ə', 'ʃ', 'ʒ', 'θ', 'ð', 'ŋ', 'æ', 'ɑ', 'ɔ', 'ʌ', 'ɜ', 'ɒ', 'eɪ', 'ˈ', 'ˌ')
+    private val phoneticChars = setOf('ɪ', 'ʊ', 'ə', 'ʃ', 'ʒ', 'θ', 'ð', 'ŋ', 'æ', 'ɑ', 'ɔ', 'ʌ', 'ɜ', 'ɒ', 'ˈ', 'ˌ')
 
     /** 本应用自身悬浮窗文字，永不作为学习内容。 */
     private val ownUiTexts = listOf(

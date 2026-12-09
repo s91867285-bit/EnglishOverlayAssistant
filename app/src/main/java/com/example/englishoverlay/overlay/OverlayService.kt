@@ -255,9 +255,9 @@ class OverlayService : Service() {
             }
         }
         // 拖标题栏移动面板。
-        attachDrag(view.findViewById(R.id.panelHeader), params, onClick = null) {
+        attachDrag(view.findViewById(R.id.panelHeader), params, onClick = null, onMoved = {
             panelView?.let { safeUpdateLayout(it, params) }
-        }
+        })
         view.visibility = View.GONE
         panelView = view
         panelParams = params
