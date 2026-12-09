@@ -1,7 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<!-- FileProvider 路径：仅暴露 cacheDir/updates/ 下的更新安装包 -->
-<paths>
-    <cache-path
-        name="updates"
-        path="updates/" />
-</paths>
