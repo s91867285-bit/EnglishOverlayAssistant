@@ -36,6 +36,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.view.animation.AnticipateInterpolator
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
 import android.widget.Button
@@ -99,6 +100,7 @@ class OverlayService : Service() {
     private var panelParams: WindowManager.LayoutParams? = null
 
     // 面板控件
+    private var panelHeader: View? = null
     private var tvEnglish: TextView? = null
     private var tvTranslation: TextView? = null
     private var tvAiStatus: TextView? = null
@@ -119,13 +121,16 @@ class OverlayService : Service() {
     private var ballGlass: LiquidGlassBallDrawable? = null
     private var sheenAnimator: ValueAnimator? = null
 
-    // ---- V4.5 整体悬浮窗拖动玻璃动效 ----
-    // 拖动中：随速度轻微倾斜/拉伸、高光偏移、阴影加深（浮起）；
-    // 松手：弹簧回弹到静止形态（轻微过冲）。帧循环只在拖动/回弹期间运行。
+    // ---- V4.6 整体悬浮窗拖动玻璃动效（大幅增强）----
+    // V4.5 参数太克制真机几乎看不见；V4.6 拉开幅度：倾斜 ±4°、沿运动
+    // 方向拉伸最高约 3.5%、垂直反向压缩约 1.5%、浮起放大 3%、阴影
+    // dp16->dp44、高光大幅偏移 + sheen 扫光（拖动开始/松手各一次）、
+    // 折射描边随速度变亮、内容视差。松手弹簧（阻尼比约 0.5）可见过冲。
+    // 帧循环只在拖动/回弹期间运行，静止零动画零重绘。
     private var panelDragFxRunning = false
     private var panelDragFxLastNanos = 0L
     private var panelDragActive = false      // 手指拖动中（目标值跟随速度）
-    private var panelFxRotation = 0f        // 当前倾斜角（度，克制 ±1.6）
+    private var panelFxRotation = 0f        // 当前倾斜角（度，钳制 ±4）
     private var panelFxScaleX = 1f
     private var panelFxScaleY = 1f
     private var panelFxElevation = 0f       // 当前阴影高度 px（静止 dp16）
@@ -136,6 +141,8 @@ class OverlayService : Service() {
     private var panelFxTargetScaleY = 1f
     private var panelFxTargetShiftX = 0f
     private var panelFxTargetShiftY = 0f
+    private var panelFxRimGlow = 0f         // 折射描边亮度 0..1（随拖动速度）
+    private var panelFxTargetRimGlow = 0f
     // 松手弹簧速度（rotation/scale/elevation 各一份）
     private var panelFxVelRotation = 0f
     private var panelFxVelScaleX = 0f
@@ -318,6 +325,7 @@ class OverlayService : Service() {
 
     private fun createPanel() {
         val view = LayoutInflater.from(this).inflate(R.layout.layout_overlay_panel, null)
+        panelHeader = view.findViewById(R.id.panelHeader)
         tvEnglish = view.findViewById(R.id.tvEnglish)
         tvTranslation = view.findViewById(R.id.tvTranslation)
         tvAiStatus = view.findViewById(R.id.tvAiStatus)
@@ -932,25 +940,29 @@ class OverlayService : Service() {
         ball.animate().cancel()
         // 展开动画期间对面板窗口 Surface 投高帧率票（API 30+/31+）。
         HighRefresh.requestSurfaceFrameRate(panel, HighRefresh.targetFps(this))
+        // V4.6 展开：以悬浮球中心为变换轴，面板弹性长出（scale 0.7->1
+        // 过冲、alpha、高光扫过、折射边亮起后衰减），球同步收缩消失。
+        val panelH = panel.height.takeIf { it > 0 } ?: dp(190)
+        val ballCx = (ballParams?.x ?: 0) + (ballView?.width?.takeIf { it > 0 } ?: dp(64)) / 2f
+        val ballCy = (ballParams?.y ?: 0) + (ballView?.height?.takeIf { it > 0 } ?: dp(64)) / 2f
+        panel.pivotX = (ballCx - (panelParams?.x ?: 0)).coerceIn(0f, panelWidth().toFloat())
+        panel.pivotY = (ballCy - (panelParams?.y ?: 0)).coerceIn(0f, panelH.toFloat())
         panel.visibility = View.VISIBLE
         panel.alpha = 0f
-        panel.scaleX = 0.85f
-        panel.scaleY = 0.85f
-        panel.pivotX = if ((ballParams?.x ?: 0) > screenWidth() / 2) {
-            panelWidth().toFloat()
-        } else {
-            0f
-        }
-        panel.pivotY = 0f
+        panel.scaleX = 0.7f
+        panel.scaleY = 0.7f
+        panel.elevation = dp(16).toFloat()
+        panelBorder?.rimGlow = 1f
+        panel.invalidate()
         panel.animate().alpha(1f).scaleX(1f).scaleY(1f)
-            .setDuration(260)
-            .setInterpolator(OvershootInterpolator(1.5f))
+            .setDuration(430)
+            .setInterpolator(OvershootInterpolator(1.9f))
             .start()
-        ball.animate().alpha(0f).scaleX(0.6f).scaleY(0.6f)
-            .setDuration(160)
+        ball.animate().alpha(0f).scaleX(0.5f).scaleY(0.5f)
+            .setDuration(200)
             .withEndAction { ball.visibility = View.GONE }
             .start()
-        startSheenAnimation()
+        startSheenAnimation(decayRimGlow = true)
     }
 
     // ---------------- 面板展开实时识别 ----------------
@@ -1034,9 +1046,19 @@ class OverlayService : Service() {
         ScreenCaptureService.onPanelCollapsed()
         panel.animate().cancel()
         ball.animate().cancel()
-        panel.animate().alpha(0f).scaleX(0.85f).scaleY(0.85f)
-            .setDuration(200)
-            .setInterpolator(DecelerateInterpolator())
+        // V4.6 收起：以悬浮球中心为轴反向收缩回球（先微胀再收），
+        // 折射边亮起；球延迟弹性长回。
+        val panelH = panel.height.takeIf { it > 0 } ?: dp(190)
+        val ballCx = (ballParams?.x ?: 0) + (ballView?.width?.takeIf { it > 0 } ?: dp(64)) / 2f
+        val ballCy = (ballParams?.y ?: 0) + (ballView?.height?.takeIf { it > 0 } ?: dp(64)) / 2f
+        panel.pivotX = (ballCx - (panelParams?.x ?: 0)).coerceIn(0f, panelWidth().toFloat())
+        panel.pivotY = (ballCy - (panelParams?.y ?: 0)).coerceIn(0f, panelH.toFloat())
+        panelBorder?.rimGlow = 0.85f
+        panel.invalidate()
+        startSheenAnimation(decayRimGlow = true)
+        panel.animate().alpha(0f).scaleX(0.7f).scaleY(0.7f)
+            .setDuration(320)
+            .setInterpolator(AnticipateInterpolator(1.1f))
             .withEndAction {
                 panel.visibility = View.GONE
                 // 收起后恢复默认帧率投票，避免常驻高刷耗电。
@@ -1044,16 +1066,18 @@ class OverlayService : Service() {
                 AppState.panelRectNorm = null
                 publishBallNorm()
                 isPanelVisible = false
+                panelBorder?.rimGlow = 0f
                 stopSheenAnimation()
             }
             .start()
         ball.visibility = View.VISIBLE
         ball.alpha = 0f
-        ball.scaleX = 0.6f
-        ball.scaleY = 0.6f
+        ball.scaleX = 0.5f
+        ball.scaleY = 0.5f
         ball.animate().alpha(1f).scaleX(1f).scaleY(1f)
-            .setDuration(240)
-            .setInterpolator(OvershootInterpolator(1.4f))
+            .setStartDelay(70)
+            .setDuration(400)
+            .setInterpolator(OvershootInterpolator(2.2f))
             .start()
     }
 
@@ -1123,19 +1147,25 @@ class OverlayService : Service() {
      * 面板展开时一道高光扫过玻璃表面（一次性，约 700ms 后停止）。
      * 静止时零动画、零重绘，对齐 Liquid Glass 的静止零渲染原则。
      */
-    private fun startSheenAnimation() {
+    /**
+     * 一道 sheen 扫光。展开/收起时 [decayRimGlow] 让折射边亮起后随
+     * 扫光衰减；拖动开始/松手时 rimGlow 由拖动帧循环接管，不在此衰减。
+     */
+    private fun startSheenAnimation(decayRimGlow: Boolean = false) {
         sheenAnimator?.cancel()
         sheenAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 700
+            duration = 650
             addUpdateListener { anim ->
-                panelBorder?.sheen = anim.animatedValue as Float
+                val t = anim.animatedValue as Float
+                panelBorder?.sheen = t
+                if (decayRimGlow) panelBorder?.rimGlow = 1f - t
                 panelView?.invalidate()
             }
             addListener(object : android.animation.AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: android.animation.Animator) {
                     // 展开动画结束且胶囊未在滑动：恢复默认帧率投票，
                     // 静止展开不常驻高刷；滑动时胶囊会重新投票。
-                    if (capsuleBar?.isTouchingOrAnimating != true) {
+                    if (capsuleBar?.isTouchingOrAnimating != true && !panelDragFxRunning) {
                         panelView?.let { HighRefresh.clearSurfaceFrameRate(it) }
                     }
                 }
@@ -1150,40 +1180,45 @@ class OverlayService : Service() {
         panelBorder?.sheen = -1f
     }
 
-    /** 悬浮球按压：液态膨胀（swell），松手弹簧回弹。 */
+    /** V4.6 悬浮球按压：明显收缩到约 0.9，松手弹簧弹回（可见过冲）。 */
     private fun onBallPress(pressed: Boolean) {
         val core = ballCore ?: return
         if (pressed) {
             ballView?.let { HighRefresh.requestSurfaceFrameRate(it, HighRefresh.targetFps(this)) }
             highlightAnimator?.cancel()
             core.animate().cancel()
-            core.animate().scaleX(1.14f).scaleY(1.14f).setDuration(160)
-                .setInterpolator(OvershootInterpolator(2.2f)).start()
+            core.animate().scaleX(0.9f).scaleY(0.9f).setDuration(140)
+                .setInterpolator(DecelerateInterpolator()).start()
         } else {
             core.animate().cancel()
-            core.animate().scaleX(1f).scaleY(1f).setDuration(420)
-                .setInterpolator(OvershootInterpolator(3.2f)).start()
+            core.animate().scaleX(1f).scaleY(1f).setDuration(480)
+                .setInterpolator(OvershootInterpolator(3.4f)).start()
             animateHighlightHome()
         }
     }
 
-    /** 拖动时高光朝运动方向偏移，并带一点液态拉伸；只在变化明显时重绘。 */
+    /**
+     * V4.6 拖动：高光大幅朝运动方向偏移，球体沿速度分量液态拉伸
+     * （单轴最高约 +8%、垂直反向压缩），浮起基准 1.03；只在变化
+     * 明显时重绘。vx/vy 为单次 MOVE 的像素位移。
+     */
     private fun onBallDragVelocity(vx: Float, vy: Float) {
         val glass = ballGlass ?: return
         val core = ballCore ?: return
-        val tx = (vx / dp(26)).coerceIn(-1f, 1f)
-        val ty = (vy / dp(26)).coerceIn(-1f, 1f)
-        if (kotlin.math.abs(tx - glass.highlightX) > 0.04f ||
-            kotlin.math.abs(ty - glass.highlightY) > 0.04f
+        val tx = (vx / dp(13)).coerceIn(-1f, 1f)
+        val ty = (vy / dp(13)).coerceIn(-1f, 1f)
+        if (kotlin.math.abs(tx - glass.highlightX) > 0.03f ||
+            kotlin.math.abs(ty - glass.highlightY) > 0.03f
         ) {
             glass.highlightX = tx
             glass.highlightY = ty
             core.invalidate()
         }
-        val stretch = (kotlin.math.abs(vx) + kotlin.math.abs(vy)) / dp(220)
-        val sx = 1.14f + stretch.coerceAtMost(0.08f)
-        core.scaleX = sx
-        core.scaleY = 2.28f - sx
+        val stretchX = (kotlin.math.abs(vx) / dp(80)).coerceAtMost(0.08f)
+        val stretchY = (kotlin.math.abs(vy) / dp(80)).coerceAtMost(0.08f)
+        core.animate().cancel()
+        core.scaleX = 1.03f + stretchX - stretchY * 0.55f
+        core.scaleY = 1.03f + stretchY - stretchX * 0.55f
     }
 
     /** 松手后高光平滑回到左上默认位置。 */
@@ -1371,7 +1406,7 @@ class OverlayService : Service() {
         bind(root)
     }
 
-    // ---------------- V4.5 面板拖动玻璃动效 ----------------
+    // ---------------- V4.6 面板拖动玻璃动效（大幅增强） ----------------
 
     /** 拖动越过阈值：浮起（阴影目标加深）、投高帧率票、启动帧循环。 */
     private fun beginPanelDragFx() {
@@ -1392,21 +1427,29 @@ class OverlayService : Service() {
             panelDragFxLastNanos = 0L
             Choreographer.getInstance().postFrameCallback(panelDragFxCallback)
         }
+        // 拖动开始一道 sheen 扫光（rimGlow 由帧循环按速度接管）
+        startSheenAnimation()
     }
 
     /**
-     * 拖动速度 -> 动效目标：横向速度倾斜（±1.6° 克制不晕）+ 沿运动
-     * 方向轻微拉伸（最高约 +1.2%）+ 整体浮起放大 1.5% + 高光偏移。
+     * V4.6 拖动速度 -> 动效目标（幅度拉开到明显可见）：
+     * 横向速度倾斜 ±4°；沿运动方向拉伸最高约 +3.5%、垂直反向
+     * 压缩约 1.5%；整体浮起放大 3%；高光大幅偏移（速度约
+     * 1400px/s 即饱和）；折射描边亮度随速度模长升至 1。
      * 位置仍 1:1 跟手（窗口坐标由拖动监听直接决定），动效只是形态层。
      */
     private fun updatePanelDragFxTargets(vx: Float, vy: Float) {
-        panelFxTargetRotation = (vx * 0.0008f).coerceIn(-1.6f, 1.6f)
-        val stretchX = (abs(vx) / 160000f).coerceAtMost(0.012f)
-        val stretchY = (abs(vy) / 160000f).coerceAtMost(0.012f)
-        panelFxTargetScaleX = 1.015f + stretchX - stretchY * 0.5f
-        panelFxTargetScaleY = 1.015f + stretchY - stretchX * 0.5f
-        panelFxTargetShiftX = (vx / 2200f).coerceIn(-1f, 1f)
-        panelFxTargetShiftY = (vy / 2200f).coerceIn(-1f, 1f)
+        panelFxTargetRotation = (vx * 0.0022f).coerceIn(-4f, 4f)
+        val stretchX = (abs(vx) / 90000f).coerceAtMost(0.035f)
+        val stretchY = (abs(vy) / 90000f).coerceAtMost(0.035f)
+        val compressX = (abs(vy) / 160000f).coerceAtMost(0.015f)
+        val compressY = (abs(vx) / 160000f).coerceAtMost(0.015f)
+        panelFxTargetScaleX = 1.03f + stretchX - compressX
+        panelFxTargetScaleY = 1.03f + stretchY - compressY
+        panelFxTargetShiftX = (vx / 1400f).coerceIn(-1f, 1f)
+        panelFxTargetShiftY = (vy / 1400f).coerceIn(-1f, 1f)
+        val speed = kotlin.math.sqrt(vx * vx + vy * vy)
+        panelFxTargetRimGlow = (0.35f + speed / 2600f).coerceIn(0f, 1f)
     }
 
     /** 松手：目标回静止，帧循环切弹簧物理回弹（轻微过冲）。 */
@@ -1417,6 +1460,9 @@ class OverlayService : Service() {
         panelFxTargetScaleY = 1f
         panelFxTargetShiftX = 0f
         panelFxTargetShiftY = 0f
+        panelFxTargetRimGlow = 0f
+        // 松手再扫一道 sheen，与弹簧回弹并行
+        startSheenAnimation()
         // 弹簧初速度清零，由当前位置与目标的位移自然产生回弹
         panelFxVelRotation = 0f
         panelFxVelScaleX = 0f
@@ -1439,9 +1485,13 @@ class OverlayService : Service() {
         panelFxScaleY = 1f
         panelFxShiftX = 0f
         panelFxShiftY = 0f
+        panelFxRimGlow = 0f
+        panelFxTargetRimGlow = 0f
         panelFxElevation = dp(16).toFloat()
         panelBorder?.dragShiftX = 0f
         panelBorder?.dragShiftY = 0f
+        panelBorder?.rimGlow = 0f
+        applyPanelParallax(0f, 0f)
         panelView?.let { panel ->
             panel.rotation = 0f
             panel.elevation = dp(16).toFloat()
@@ -1464,7 +1514,7 @@ class OverlayService : Service() {
         }
         panelDragFxLastNanos = frameTimeNanos
         val restElevation = dp(16).toFloat()
-        val liftElevation = dp(30).toFloat()
+        val liftElevation = dp(44).toFloat()
 
         if (panelDragActive) {
             // 拖动中：指数平滑跟随速度目标（k 与帧率无关），形态连续无跳变
@@ -1472,17 +1522,19 @@ class OverlayService : Service() {
                 val f = 1f - kotlin.math.exp(-k * dt)
                 return cur + (target - cur) * f
             }
-            panelFxRotation = smooth(panelFxRotation, panelFxTargetRotation, 12f)
-            panelFxScaleX = smooth(panelFxScaleX, panelFxTargetScaleX, 12f)
-            panelFxScaleY = smooth(panelFxScaleY, panelFxTargetScaleY, 12f)
-            panelFxShiftX = smooth(panelFxShiftX, panelFxTargetShiftX, 10f)
-            panelFxShiftY = smooth(panelFxShiftY, panelFxTargetShiftY, 10f)
-            panelFxElevation = smooth(panelFxElevation, liftElevation, 10f)
+            panelFxRotation = smooth(panelFxRotation, panelFxTargetRotation, 14f)
+            panelFxScaleX = smooth(panelFxScaleX, panelFxTargetScaleX, 14f)
+            panelFxScaleY = smooth(panelFxScaleY, panelFxTargetScaleY, 14f)
+            panelFxShiftX = smooth(panelFxShiftX, panelFxTargetShiftX, 12f)
+            panelFxShiftY = smooth(panelFxShiftY, panelFxTargetShiftY, 12f)
+            panelFxRimGlow = smooth(panelFxRimGlow, panelFxTargetRimGlow, 12f)
+            panelFxElevation = smooth(panelFxElevation, liftElevation, 12f)
         } else {
-            // 松手弹簧：a = k(target-x) - c*v，k=210、阻尼比约 0.55，
-            // 轻微过冲的液态回弹；高光偏移指数衰减回 0。
-            val stiffness = 210f
-            val damping = 16f
+            // 松手弹簧：a = k(target-x) - c*v，k=260、阻尼比约 0.5
+            // （c=2*0.5*sqrt(260)≈16.1），可见过冲的液态回弹，
+            // 约 350-450ms 落定；高光偏移/描边亮度指数衰减回 0。
+            val stiffness = 260f
+            val damping = 16.1f
             // 四个量各自半隐式欧拉积分（不用 Pair，帧内零分配）
             panelFxVelRotation +=
                 (stiffness * (0f - panelFxRotation) - damping * panelFxVelRotation) * dt
@@ -1497,22 +1549,27 @@ class OverlayService : Service() {
                 (stiffness * (restElevation - panelFxElevation) -
                     damping * panelFxVelElevation) * dt
             panelFxElevation += panelFxVelElevation * dt
-            val f = 1f - kotlin.math.exp(-10f * dt)
+            val f = 1f - kotlin.math.exp(-9f * dt)
             panelFxShiftX += (0f - panelFxShiftX) * f
             panelFxShiftY += (0f - panelFxShiftY) * f
+            panelFxRimGlow += (0f - panelFxRimGlow) * f
         }
 
         panel.rotation = panelFxRotation
         panel.scaleX = panelFxScaleX
         panel.scaleY = panelFxScaleY
         panel.elevation = panelFxElevation
+        // 内容视差：标题/文本与胶囊反向微移，营造玻璃厚度感
+        applyPanelParallax(panelFxShiftX, panelFxShiftY)
         val border = panelBorder
         if (border != null &&
             (abs(border.dragShiftX - panelFxShiftX) > 0.01f ||
-                abs(border.dragShiftY - panelFxShiftY) > 0.01f)
+                abs(border.dragShiftY - panelFxShiftY) > 0.01f ||
+                abs(border.rimGlow - panelFxRimGlow) > 0.01f)
         ) {
             border.dragShiftX = panelFxShiftX
             border.dragShiftY = panelFxShiftY
+            border.rimGlow = panelFxRimGlow
             panel.invalidate()
         }
 
@@ -1520,7 +1577,8 @@ class OverlayService : Service() {
             abs(panelFxRotation) < 0.02f && abs(panelFxVelRotation) < 0.5f &&
             abs(panelFxScaleX - 1f) < 0.0008f && abs(panelFxScaleY - 1f) < 0.0008f &&
             abs(panelFxElevation - restElevation) < 0.5f &&
-            abs(panelFxShiftX) < 0.01f && abs(panelFxShiftY) < 0.01f
+            abs(panelFxShiftX) < 0.01f && abs(panelFxShiftY) < 0.01f &&
+            panelFxRimGlow < 0.01f
         if (settled) {
             // 精确复位静止形态，停帧循环、清帧率投票（静止零重绘）
             panelFxRotation = 0f
@@ -1528,6 +1586,7 @@ class OverlayService : Service() {
             panelFxScaleY = 1f
             panelFxShiftX = 0f
             panelFxShiftY = 0f
+            panelFxRimGlow = 0f
             panelFxElevation = restElevation
             panel.rotation = 0f
             panel.scaleX = 1f
@@ -1535,6 +1594,8 @@ class OverlayService : Service() {
             panel.elevation = restElevation
             panelBorder?.dragShiftX = 0f
             panelBorder?.dragShiftY = 0f
+            panelBorder?.rimGlow = 0f
+            applyPanelParallax(0f, 0f)
             panel.invalidate()
             panelDragFxRunning = false
             if (capsuleBar?.isTouchingOrAnimating != true) {
@@ -1543,6 +1604,24 @@ class OverlayService : Service() {
             return
         }
         Choreographer.getInstance().postFrameCallback(panelDragFxCallback)
+    }
+
+    /**
+     * V4.6 内容视差：标题/英文/翻译反向微移（最高约 2dp/1.5dp），
+     * 胶囊同向微移（约 1.2dp），与高光层错动营造玻璃厚度。
+     * 只改 translation，不触发布局；静止时归零。
+     */
+    private fun applyPanelParallax(shiftX: Float, shiftY: Float) {
+        val contentX = -shiftX * dp(2)
+        val contentY = -shiftY * dp(2) * 0.75f
+        panelHeader?.translationX = contentX
+        panelHeader?.translationY = contentY
+        tvEnglish?.translationX = contentX
+        tvEnglish?.translationY = contentY
+        tvTranslation?.translationX = contentX
+        tvTranslation?.translationY = contentY
+        capsuleBar?.translationX = shiftX * dp(1) * 1.2f
+        capsuleBar?.translationY = shiftY * dp(1) * 0.9f
     }
 
     private fun ringDrawable(): GradientDrawable = GradientDrawable().apply {
@@ -1735,9 +1814,12 @@ private class GlassPanelDrawable(
 
     var sheen: Float = -1f
 
-    /** V4.5 拖动高光偏移 -1..1：顶部高光/折射随拖动方向移动。 */
+    /** 拖动高光偏移 -1..1：顶部高光/折射随拖动方向大幅移动（V4.6）。 */
     var dragShiftX: Float = 0f
     var dragShiftY: Float = 0f
+
+    /** V4.6 折射描边亮度 0..1：拖动速度/展开收起时升至 1，静止为 0。 */
+    var rimGlow: Float = 0f
 
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val highlightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
@@ -1752,6 +1834,12 @@ private class GlassPanelDrawable(
         color = Color.argb(70, 0, 0, 0)
     }
     private val sheenPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    // V4.6 rimGlow 专用：外圈发光描边 + 高光叠加（alpha 随 rimGlow 调制）
+    private val rimGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        color = Color.argb(255, 186, 230, 253)
+    }
+    private val glowHighlightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
 
     // 144 帧零分配：RectF/Path/渐变全部缓存，bounds 变化时才重建；
     // sheen 扫光渐变用 Matrix 平移复用，draw 内不创建对象。
@@ -1804,12 +1892,12 @@ private class GlassPanelDrawable(
             ), null, Shader.TileMode.CLAMP
         )
         // sheen 基准渐变：以 0 为中心、带宽为单位，draw 时 Matrix 平移。
-        sheenBandW = b.width() * 0.45f
+        sheenBandW = b.width() * 0.55f
         sheenGradient = LinearGradient(
             -sheenBandW, b.top.toFloat(), sheenBandW, b.bottom.toFloat(),
             intArrayOf(
                 Color.argb(0, 255, 255, 255),
-                Color.argb(56, 255, 255, 255),
+                Color.argb(115, 255, 255, 255),
                 Color.argb(0, 255, 255, 255)
             ), null, Shader.TileMode.CLAMP
         )
@@ -1823,14 +1911,20 @@ private class GlassPanelDrawable(
         // 顶部玻璃高光（拖动时随方向偏移，Matrix 平移缓存渐变零分配）
         if (dragShiftX != 0f || dragShiftY != 0f) {
             highlightMatrix.setTranslate(
-                dragShiftX * b.width() * 0.10f,
-                dragShiftY * b.height() * 0.06f
+                dragShiftX * b.width() * 0.22f,
+                dragShiftY * b.height() * 0.14f
             )
             highlightGradient?.setLocalMatrix(highlightMatrix)
         } else {
             highlightGradient?.setLocalMatrix(null)
         }
         canvas.drawRoundRect(rect, cornerRadiusPx, cornerRadiusPx, highlightPaint)
+        // V4.6 rimGlow：顶部高光再叠一层提亮，玻璃面随速度「亮起来」
+        if (rimGlow > 0.01f) {
+            glowHighlightPaint.shader = highlightGradient
+            glowHighlightPaint.alpha = (rimGlow * 200f).toInt().coerceIn(0, 255)
+            canvas.drawRoundRect(rect, cornerRadiusPx, cornerRadiusPx, glowHighlightPaint)
+        }
         // 底部焦散：下边缘一道柔和的青白反光，模拟光线穿过玻璃底部汇聚。
         canvas.drawRoundRect(rect, cornerRadiusPx, cornerRadiusPx, causticPaint)
         // 展开时高光扫过（Matrix 平移缓存渐变，零分配）
@@ -1847,6 +1941,12 @@ private class GlassPanelDrawable(
         }
         // 边缘折射：外圈描边上/左高光、底部转暗
         canvas.drawRoundRect(rect, cornerRadiusPx, cornerRadiusPx, rimPaint)
+        // V4.6 折射边发光：rimGlow 越高描边越亮越粗（速度调制）
+        if (rimGlow > 0.01f) {
+            rimGlowPaint.strokeWidth = strokePx * (1.6f + 2.2f * rimGlow)
+            rimGlowPaint.alpha = (rimGlow * 215f).toInt().coerceIn(0, 255)
+            canvas.drawRoundRect(rect, cornerRadiusPx, cornerRadiusPx, rimGlowPaint)
+        }
         // 内圈暗边，增强玻璃厚度感
         canvas.drawRoundRect(
             innerRect, cornerRadiusPx - strokePx * 1.6f, cornerRadiusPx - strokePx * 1.6f,
@@ -1861,6 +1961,8 @@ private class GlassPanelDrawable(
         rimPaint.alpha = alpha
         innerRimPaint.alpha = alpha
         sheenPaint.alpha = alpha
+        // rimGlowPaint/glowHighlightPaint 的 alpha 在 draw 内按 rimGlow 调制，
+        // 不在此覆盖（展开 alpha 动画期间发光层略提前显现，可接受）。
     }
 
     override fun setColorFilter(colorFilter: android.graphics.ColorFilter?) {
@@ -1870,6 +1972,8 @@ private class GlassPanelDrawable(
         rimPaint.colorFilter = colorFilter
         innerRimPaint.colorFilter = colorFilter
         sheenPaint.colorFilter = colorFilter
+        rimGlowPaint.colorFilter = colorFilter
+        glowHighlightPaint.colorFilter = colorFilter
     }
 
     @Deprecated("Deprecated in Java")
@@ -1958,8 +2062,8 @@ private class LiquidGlassBallDrawable : Drawable() {
         val cx = b.exactCenterX()
         val cy = b.exactCenterY()
         val r = radius
-        val hx = cx - r * 0.38f + highlightX * r * 0.34f
-        val hy = cy - r * 0.42f + highlightY * r * 0.34f
+        val hx = cx - r * 0.38f + highlightX * r * 0.52f
+        val hy = cy - r * 0.42f + highlightY * r * 0.52f
         // 透镜填充：径向渐变中心偏向高光，边缘加深模拟折射
         val fillGradient = if (success) fillGradientSuccess else fillGradientNormal
         fillMatrix.setScale(r * 1.55f, r * 1.55f)
@@ -2532,7 +2636,7 @@ class GlassCapsuleBar @JvmOverloads constructor(
             // 段内整体亮起（sin 包络）+ 触点扩散圆
             tapPaint.shader = null
             tapPaint.color = Color.WHITE
-            tapPaint.alpha = (kotlin.math.sin(p * Math.PI).toFloat() * 52f).toInt()
+            tapPaint.alpha = (kotlin.math.sin(p * Math.PI).toFloat() * 88f).toInt()
             canvas.drawRoundRect(pressRect, segRadius, segRadius, tapPaint)
             tapClipPath.reset()
             tapClipPath.addRoundRect(pressRect, segRadius, segRadius, Path.Direction.CW)
@@ -2540,7 +2644,7 @@ class GlassCapsuleBar @JvmOverloads constructor(
             canvas.clipPath(tapClipPath)
             val radius = (0.18f + 0.82f * p) * pressRect.width() * 0.78f
             val fade = (1f - p) * (1f - p)
-            tapPaint.alpha = (fade * 105f).toInt()
+            tapPaint.alpha = (fade * 170f).toInt()
             canvas.drawCircle(tapX, tapY, radius, tapPaint)
             canvas.restore()
         }
