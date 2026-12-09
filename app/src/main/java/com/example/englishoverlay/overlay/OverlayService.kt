@@ -118,6 +118,30 @@ class OverlayService : Service() {
     private var panelBorder: GlassPanelDrawable? = null
     private var ballGlass: LiquidGlassBallDrawable? = null
     private var sheenAnimator: ValueAnimator? = null
+
+    // ---- V4.5 整体悬浮窗拖动玻璃动效 ----
+    // 拖动中：随速度轻微倾斜/拉伸、高光偏移、阴影加深（浮起）；
+    // 松手：弹簧回弹到静止形态（轻微过冲）。帧循环只在拖动/回弹期间运行。
+    private var panelDragFxRunning = false
+    private var panelDragFxLastNanos = 0L
+    private var panelDragActive = false      // 手指拖动中（目标值跟随速度）
+    private var panelFxRotation = 0f        // 当前倾斜角（度，克制 ±1.6）
+    private var panelFxScaleX = 1f
+    private var panelFxScaleY = 1f
+    private var panelFxElevation = 0f       // 当前阴影高度 px（静止 dp16）
+    private var panelFxShiftX = 0f          // 高光偏移 -1..1
+    private var panelFxShiftY = 0f
+    private var panelFxTargetRotation = 0f
+    private var panelFxTargetScaleX = 1f
+    private var panelFxTargetScaleY = 1f
+    private var panelFxTargetShiftX = 0f
+    private var panelFxTargetShiftY = 0f
+    // 松手弹簧速度（rotation/scale/elevation 各一份）
+    private var panelFxVelRotation = 0f
+    private var panelFxVelScaleX = 0f
+    private var panelFxVelScaleY = 0f
+    private var panelFxVelElevation = 0f
+    private val panelDragFxCallback = Choreographer.FrameCallback { t -> onPanelDragFxFrame(t) }
     private var highlightAnimator: ValueAnimator? = null
     private var scanAnimator: ValueAnimator? = null
     private var successRestore: Runnable? = null
@@ -863,6 +887,7 @@ class OverlayService : Service() {
             captureNudgeRunnable?.let { mainHandler.removeCallbacks(it) }
             captureNudgeRunnable = null
             isPanelDragging = false
+            resetPanelDragFx()
             stopRealtimeRecognize()
             runCatching { SpeechHub.manager.stop() }
             panelView?.let { panel ->
@@ -902,6 +927,7 @@ class OverlayService : Service() {
         AppState.ballNorm = null // 球已隐藏，不再排除球区域
         publishPanelRect()
         startRealtimeRecognize()
+        resetPanelDragFx()
         panel.animate().cancel()
         ball.animate().cancel()
         // 展开动画期间对面板窗口 Surface 投高帧率票（API 30+/31+）。
@@ -1004,6 +1030,7 @@ class OverlayService : Service() {
         captureNudgeRunnable = null
         stopRealtimeRecognize()
         isPanelDragging = false
+        resetPanelDragFx()
         ScreenCaptureService.onPanelCollapsed()
         panel.animate().cancel()
         ball.animate().cancel()
@@ -1275,6 +1302,7 @@ class OverlayService : Service() {
         var startX = 0
         var startY = 0
         var dragging = false
+        var tracker: VelocityTracker? = null
         val listener = View.OnTouchListener { _, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
@@ -1283,16 +1311,25 @@ class OverlayService : Service() {
                     startX = params.x
                     startY = params.y
                     dragging = false
+                    tracker?.recycle()
+                    tracker = VelocityTracker.obtain().also { it.addMovement(event) }
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
+                    tracker?.addMovement(event)
                     val dx = event.rawX - downRawX
                     val dy = event.rawY - downRawY
                     if (!dragging && abs(dx) + abs(dy) > dp(10)) {
                         dragging = true
                         isPanelDragging = true // 拖动期间禁止隐藏截帧，防闪烁
+                        beginPanelDragFx()
                     }
                     if (dragging) {
+                        tracker?.computeCurrentVelocity(1000)
+                        updatePanelDragFxTargets(
+                            tracker?.xVelocity ?: 0f,
+                            tracker?.yVelocity ?: 0f
+                        )
                         val panelH = panelView?.height?.takeIf { it > 0 } ?: dp(190)
                         params.x = (startX + dx).toInt()
                             .coerceIn(0, (screenWidth() - params.width).coerceAtLeast(0))
@@ -1304,11 +1341,15 @@ class OverlayService : Service() {
                     true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    tracker?.recycle()
+                    tracker = null
                     if (dragging) {
                         // 拖动结束：记录时刻（其后 1 秒内禁止隐藏截帧），
-                        // 面板换了位置，允许重新做一次隐藏兜底检查。
+                        // 面板换了位置，允许重新做一次隐藏兜底检查；
+                        // 玻璃动效弹簧回弹到静止形态（与位置停留无关，不吸附）。
                         lastPanelDragEndAtMs = SystemClock.elapsedRealtime()
                         ScreenCaptureService.onPanelExpandedOrMoved()
+                        endPanelDragFx()
                     }
                     dragging = false
                     isPanelDragging = false
@@ -1328,6 +1369,180 @@ class OverlayService : Service() {
             }
         }
         bind(root)
+    }
+
+    // ---------------- V4.5 面板拖动玻璃动效 ----------------
+
+    /** 拖动越过阈值：浮起（阴影目标加深）、投高帧率票、启动帧循环。 */
+    private fun beginPanelDragFx() {
+        val panel = panelView ?: return
+        panel.animate().cancel()
+        // 以面板中心为变换轴（此时 scale=1/rotation=0，切换无跳变）
+        if (panel.width > 0) panel.pivotX = panel.width / 2f
+        if (panel.height > 0) panel.pivotY = panel.height / 2f
+        if (panelFxElevation <= 0f) panelFxElevation = dp(16).toFloat()
+        panelDragActive = true
+        panelFxVelRotation = 0f
+        panelFxVelScaleX = 0f
+        panelFxVelScaleY = 0f
+        panelFxVelElevation = 0f
+        HighRefresh.requestSurfaceFrameRate(panel, HighRefresh.targetFps(this))
+        if (!panelDragFxRunning) {
+            panelDragFxRunning = true
+            panelDragFxLastNanos = 0L
+            Choreographer.getInstance().postFrameCallback(panelDragFxCallback)
+        }
+    }
+
+    /**
+     * 拖动速度 -> 动效目标：横向速度倾斜（±1.6° 克制不晕）+ 沿运动
+     * 方向轻微拉伸（最高约 +1.2%）+ 整体浮起放大 1.5% + 高光偏移。
+     * 位置仍 1:1 跟手（窗口坐标由拖动监听直接决定），动效只是形态层。
+     */
+    private fun updatePanelDragFxTargets(vx: Float, vy: Float) {
+        panelFxTargetRotation = (vx * 0.0008f).coerceIn(-1.6f, 1.6f)
+        val stretchX = (abs(vx) / 160000f).coerceAtMost(0.012f)
+        val stretchY = (abs(vy) / 160000f).coerceAtMost(0.012f)
+        panelFxTargetScaleX = 1.015f + stretchX - stretchY * 0.5f
+        panelFxTargetScaleY = 1.015f + stretchY - stretchX * 0.5f
+        panelFxTargetShiftX = (vx / 2200f).coerceIn(-1f, 1f)
+        panelFxTargetShiftY = (vy / 2200f).coerceIn(-1f, 1f)
+    }
+
+    /** 松手：目标回静止，帧循环切弹簧物理回弹（轻微过冲）。 */
+    private fun endPanelDragFx() {
+        panelDragActive = false
+        panelFxTargetRotation = 0f
+        panelFxTargetScaleX = 1f
+        panelFxTargetScaleY = 1f
+        panelFxTargetShiftX = 0f
+        panelFxTargetShiftY = 0f
+        // 弹簧初速度清零，由当前位置与目标的位移自然产生回弹
+        panelFxVelRotation = 0f
+        panelFxVelScaleX = 0f
+        panelFxVelScaleY = 0f
+        panelFxVelElevation = 0f
+        if (!panelDragFxRunning && panelView != null) {
+            panelDragFxRunning = true
+            panelDragFxLastNanos = 0L
+            Choreographer.getInstance().postFrameCallback(panelDragFxCallback)
+        }
+    }
+
+    /** 立即复位拖动动效（收起/授权撤销/展开前调用，防残留倾斜）。 */
+    private fun resetPanelDragFx() {
+        panelDragFxRunning = false
+        panelDragActive = false
+        Choreographer.getInstance().removeFrameCallback(panelDragFxCallback)
+        panelFxRotation = 0f
+        panelFxScaleX = 1f
+        panelFxScaleY = 1f
+        panelFxShiftX = 0f
+        panelFxShiftY = 0f
+        panelFxElevation = dp(16).toFloat()
+        panelBorder?.dragShiftX = 0f
+        panelBorder?.dragShiftY = 0f
+        panelView?.let { panel ->
+            panel.rotation = 0f
+            panel.elevation = dp(16).toFloat()
+            // scaleX/scaleY 不在此强制：展开/收起动画自行接管
+        }
+    }
+
+    private fun onPanelDragFxFrame(frameTimeNanos: Long) {
+        if (!panelDragFxRunning) return
+        val panel = panelView
+        if (panel == null) {
+            panelDragFxRunning = false
+            return
+        }
+        val dt = if (panelDragFxLastNanos == 0L) {
+            1f / HighRefresh.targetFps(this).coerceAtLeast(30f)
+        } else {
+            ((frameTimeNanos - panelDragFxLastNanos) / 1_000_000_000f)
+                .coerceIn(0.001f, 0.05f)
+        }
+        panelDragFxLastNanos = frameTimeNanos
+        val restElevation = dp(16).toFloat()
+        val liftElevation = dp(30).toFloat()
+
+        if (panelDragActive) {
+            // 拖动中：指数平滑跟随速度目标（k 与帧率无关），形态连续无跳变
+            fun smooth(cur: Float, target: Float, k: Float): Float {
+                val f = 1f - kotlin.math.exp(-k * dt)
+                return cur + (target - cur) * f
+            }
+            panelFxRotation = smooth(panelFxRotation, panelFxTargetRotation, 12f)
+            panelFxScaleX = smooth(panelFxScaleX, panelFxTargetScaleX, 12f)
+            panelFxScaleY = smooth(panelFxScaleY, panelFxTargetScaleY, 12f)
+            panelFxShiftX = smooth(panelFxShiftX, panelFxTargetShiftX, 10f)
+            panelFxShiftY = smooth(panelFxShiftY, panelFxTargetShiftY, 10f)
+            panelFxElevation = smooth(panelFxElevation, liftElevation, 10f)
+        } else {
+            // 松手弹簧：a = k(target-x) - c*v，k=210、阻尼比约 0.55，
+            // 轻微过冲的液态回弹；高光偏移指数衰减回 0。
+            val stiffness = 210f
+            val damping = 16f
+            // 四个量各自半隐式欧拉积分（不用 Pair，帧内零分配）
+            panelFxVelRotation +=
+                (stiffness * (0f - panelFxRotation) - damping * panelFxVelRotation) * dt
+            panelFxRotation += panelFxVelRotation * dt
+            panelFxVelScaleX +=
+                (stiffness * (1f - panelFxScaleX) - damping * panelFxVelScaleX) * dt
+            panelFxScaleX += panelFxVelScaleX * dt
+            panelFxVelScaleY +=
+                (stiffness * (1f - panelFxScaleY) - damping * panelFxVelScaleY) * dt
+            panelFxScaleY += panelFxVelScaleY * dt
+            panelFxVelElevation +=
+                (stiffness * (restElevation - panelFxElevation) -
+                    damping * panelFxVelElevation) * dt
+            panelFxElevation += panelFxVelElevation * dt
+            val f = 1f - kotlin.math.exp(-10f * dt)
+            panelFxShiftX += (0f - panelFxShiftX) * f
+            panelFxShiftY += (0f - panelFxShiftY) * f
+        }
+
+        panel.rotation = panelFxRotation
+        panel.scaleX = panelFxScaleX
+        panel.scaleY = panelFxScaleY
+        panel.elevation = panelFxElevation
+        val border = panelBorder
+        if (border != null &&
+            (abs(border.dragShiftX - panelFxShiftX) > 0.01f ||
+                abs(border.dragShiftY - panelFxShiftY) > 0.01f)
+        ) {
+            border.dragShiftX = panelFxShiftX
+            border.dragShiftY = panelFxShiftY
+            panel.invalidate()
+        }
+
+        val settled = !panelDragActive &&
+            abs(panelFxRotation) < 0.02f && abs(panelFxVelRotation) < 0.5f &&
+            abs(panelFxScaleX - 1f) < 0.0008f && abs(panelFxScaleY - 1f) < 0.0008f &&
+            abs(panelFxElevation - restElevation) < 0.5f &&
+            abs(panelFxShiftX) < 0.01f && abs(panelFxShiftY) < 0.01f
+        if (settled) {
+            // 精确复位静止形态，停帧循环、清帧率投票（静止零重绘）
+            panelFxRotation = 0f
+            panelFxScaleX = 1f
+            panelFxScaleY = 1f
+            panelFxShiftX = 0f
+            panelFxShiftY = 0f
+            panelFxElevation = restElevation
+            panel.rotation = 0f
+            panel.scaleX = 1f
+            panel.scaleY = 1f
+            panel.elevation = restElevation
+            panelBorder?.dragShiftX = 0f
+            panelBorder?.dragShiftY = 0f
+            panel.invalidate()
+            panelDragFxRunning = false
+            if (capsuleBar?.isTouchingOrAnimating != true) {
+                HighRefresh.clearSurfaceFrameRate(panel)
+            }
+            return
+        }
+        Choreographer.getInstance().postFrameCallback(panelDragFxCallback)
     }
 
     private fun ringDrawable(): GradientDrawable = GradientDrawable().apply {
@@ -1520,6 +1735,10 @@ private class GlassPanelDrawable(
 
     var sheen: Float = -1f
 
+    /** V4.5 拖动高光偏移 -1..1：顶部高光/折射随拖动方向移动。 */
+    var dragShiftX: Float = 0f
+    var dragShiftY: Float = 0f
+
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val highlightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val causticPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
@@ -1540,6 +1759,8 @@ private class GlassPanelDrawable(
     private val innerRect = RectF()
     private val clipPath = Path()
     private val sheenMatrix = Matrix()
+    private val highlightMatrix = Matrix()
+    private var highlightGradient: LinearGradient? = null
     private var sheenGradient: LinearGradient? = null
     private var sheenBandW = 0f
 
@@ -1559,7 +1780,7 @@ private class GlassPanelDrawable(
                 Color.parseColor("#661A2A44")
             ), null, Shader.TileMode.CLAMP
         )
-        highlightPaint.shader = LinearGradient(
+        highlightGradient = LinearGradient(
             b.left.toFloat(), b.top.toFloat(), b.left.toFloat(), b.top + b.height() * 0.38f,
             intArrayOf(
                 Color.argb(118, 255, 255, 255),
@@ -1567,6 +1788,7 @@ private class GlassPanelDrawable(
                 Color.argb(0, 255, 255, 255)
             ), floatArrayOf(0f, 0.35f, 1f), Shader.TileMode.CLAMP
         )
+        highlightPaint.shader = highlightGradient
         causticPaint.shader = LinearGradient(
             b.left.toFloat(), b.bottom - b.height() * 0.22f,
             b.left.toFloat(), b.bottom.toFloat(),
@@ -1598,7 +1820,16 @@ private class GlassPanelDrawable(
         val b = bounds
         // 半透明玻璃填充（更通透，透出面板后方内容但不模糊整屏）
         canvas.drawRoundRect(rect, cornerRadiusPx, cornerRadiusPx, fillPaint)
-        // 顶部玻璃高光
+        // 顶部玻璃高光（拖动时随方向偏移，Matrix 平移缓存渐变零分配）
+        if (dragShiftX != 0f || dragShiftY != 0f) {
+            highlightMatrix.setTranslate(
+                dragShiftX * b.width() * 0.10f,
+                dragShiftY * b.height() * 0.06f
+            )
+            highlightGradient?.setLocalMatrix(highlightMatrix)
+        } else {
+            highlightGradient?.setLocalMatrix(null)
+        }
         canvas.drawRoundRect(rect, cornerRadiusPx, cornerRadiusPx, highlightPaint)
         // 底部焦散：下边缘一道柔和的青白反光，模拟光线穿过玻璃底部汇聚。
         canvas.drawRoundRect(rect, cornerRadiusPx, cornerRadiusPx, causticPaint)
@@ -1915,6 +2146,20 @@ class GlassCapsuleBar @JvmOverloads constructor(
     private var growFactor = 1f
 
     private var touching = false
+
+    /**
+     * V4.5 触摸意图：DOWN 后先待判定（只按压反馈、滑块不长出），
+     * 移动超 10dp 才判定滑动进入真跟手；未超阈值松手 = 点按。
+     */
+    private var sliding = false
+    private var pressIndex = -1       // 待判定按压段
+    private var pressGlow = 0f        // 按压高光强度 0..1（平滑）
+    private var pressSegScale = 1f    // 被按段收缩（文字/图标强调）
+    private var tapActive = false     // 点按扩散动画进行中
+    private var tapIndex = -1
+    private var tapProgress = 0f      // 0..1，约 340ms
+    private var tapX = 0f
+    private var tapY = 0f
     private var downX = 0f
     private var downY = 0f
     private var downTimeMs = 0L
@@ -1947,7 +2192,7 @@ class GlassCapsuleBar @JvmOverloads constructor(
 
     /** 是否正在触摸滑动或播放滑块动画（面板展开动画结束清票判断用）。 */
     val isTouchingOrAnimating: Boolean
-        get() = touching || frameLoopRunning
+        get() = touching || frameLoopRunning || tapActive
 
     private fun startFrameLoop() {
         if (frameLoopRunning) return
@@ -1990,6 +2235,9 @@ class GlassCapsuleBar @JvmOverloads constructor(
         strokeWidth = dpF(1.6f)
         color = Color.argb(90, 186, 230, 253)
     }
+    // V4.5 点按/按压反馈绘制（缓存 Paint/渐变，onDraw 零分配）
+    private val pressPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val tapPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
 
     // 零分配绘制缓存：RectF/Path/Matrix 全部复用
     private val capsuleRect = RectF()
@@ -1998,6 +2246,9 @@ class GlassCapsuleBar @JvmOverloads constructor(
     private val lensRect = RectF()
     private val causticRect = RectF()
     private val clipPath = Path()
+    private val pressRect = RectF()
+    private val tapClipPath = Path()
+    private val pressMatrix = Matrix()
     private val lensMatrix = Matrix()
     private val lensRimMatrix = Matrix()
     private val specularMatrix = Matrix()
@@ -2025,11 +2276,21 @@ class GlassCapsuleBar @JvmOverloads constructor(
         intArrayOf(Color.argb(150, 255, 255, 255), Color.argb(0, 255, 255, 255)),
         null, Shader.TileMode.CLAMP
     )
+    // 按压段玻璃高光：单位径向渐变，draw 时 Matrix 缩放到段内
+    private val pressGradient = RadialGradient(
+        0f, 0f, 1f,
+        intArrayOf(
+            Color.argb(120, 255, 255, 255),
+            Color.argb(46, 186, 230, 253),
+            Color.argb(0, 125, 211, 252)
+        ), null, Shader.TileMode.CLAMP
+    )
 
     init {
         setWillNotDraw(false)
         isClickable = true
         isFocusable = false
+        pressPaint.shader = pressGradient
         lensPaint.shader = lensGradient
         lensRimPaint.shader = lensRimGradient
         specularPaint.shader = specularGradient
@@ -2177,6 +2438,31 @@ class GlassCapsuleBar @JvmOverloads constructor(
         )
     }
 
+    /** 只脏某一段区域（按压/点按反馈用）。 */
+    private fun invalidateSegment(index: Int) {
+        val v = segmentViews.getOrNull(index)
+        if (v != null && width > 0) invalidate(v.left, 0, v.right, height) else invalidate()
+    }
+
+    /** 被按/被点段的文字图标缩放（变换不影响布局），变化小则不重复设置。 */
+    private fun applySegmentScale(index: Int, scale: Float) {
+        val v = segmentViews.getOrNull(index) ?: return
+        if (abs(v.scaleX - scale) > 0.0005f) {
+            v.scaleX = scale
+            v.scaleY = scale
+        }
+    }
+
+    private fun resetSegmentScales() {
+        for (v in segmentViews) {
+            if (v.scaleX != 1f || v.scaleY != 1f) {
+                v.scaleX = 1f
+                v.scaleY = 1f
+            }
+        }
+        pressSegScale = 1f
+    }
+
     // ---------------- 绘制（零分配） ----------------
 
     override fun onDraw(canvas: Canvas) {
@@ -2221,6 +2507,43 @@ class GlassCapsuleBar @JvmOverloads constructor(
 
         // 顶部玻璃高光（缓存渐变）
         canvas.drawRect(capsuleRect, highlightPaint)
+
+        // V4.5 待判定按压反馈：被触段玻璃高光微亮（滑块不长出、不移动）
+        if (pressGlow > 0.01f && pressIndex in segs.indices) {
+            val v = segs[pressIndex]
+            val inset = dpF(3f)
+            pressRect.set(v.left + dpF(2f), inset, v.right - dpF(2f), height - inset)
+            val segRadius = (height - inset * 2) / 2f
+            pressMatrix.setScale(pressRect.width() * 0.62f, pressRect.height() * 0.95f)
+            pressMatrix.postTranslate(pressRect.centerX(), pressRect.centerY())
+            pressGradient.setLocalMatrix(pressMatrix)
+            pressPaint.alpha = (pressGlow * 255f).toInt()
+            canvas.drawRoundRect(pressRect, segRadius, segRadius, pressPaint)
+        }
+
+        // V4.5 点按扩散：高光自触点在被点段内扩散亮起后消散，
+        // 只作用于被点按钮，滑块不横穿胶囊。
+        if (tapActive && tapIndex in segs.indices) {
+            val v = segs[tapIndex]
+            val inset = dpF(3f)
+            pressRect.set(v.left + dpF(2f), inset, v.right - dpF(2f), height - inset)
+            val segRadius = (height - inset * 2) / 2f
+            val p = tapProgress.coerceIn(0f, 1f)
+            // 段内整体亮起（sin 包络）+ 触点扩散圆
+            tapPaint.shader = null
+            tapPaint.color = Color.WHITE
+            tapPaint.alpha = (kotlin.math.sin(p * Math.PI).toFloat() * 52f).toInt()
+            canvas.drawRoundRect(pressRect, segRadius, segRadius, tapPaint)
+            tapClipPath.reset()
+            tapClipPath.addRoundRect(pressRect, segRadius, segRadius, Path.Direction.CW)
+            canvas.save()
+            canvas.clipPath(tapClipPath)
+            val radius = (0.18f + 0.82f * p) * pressRect.width() * 0.78f
+            val fade = (1f - p) * (1f - p)
+            tapPaint.alpha = (fade * 105f).toInt()
+            canvas.drawCircle(tapX, tapY, radius, tapPaint)
+            canvas.restore()
+        }
 
         // 玻璃高光滑块（lens）：白玻璃填充 + 折射描边 + 偏移镜面高光 + 底部焦散
         if (lensAlpha > 0.01f && lensWidth > 0f) {
@@ -2350,7 +2673,26 @@ class GlassCapsuleBar @JvmOverloads constructor(
             return current + (target - current) * f
         }
 
+        if (touching && !sliding) {
+            // V4.5 待判定：只做按压反馈（被触段高光微亮+收缩），
+            // 滑块不长出、不移动；上一轮残留滑块快速淡出。
+            pressGlow = smooth(pressGlow, 1f, 20f)
+            pressSegScale = smooth(pressSegScale, 0.94f, 20f)
+            applySegmentScale(pressIndex, pressSegScale)
+            if (lensAlpha > 0.01f) {
+                lensAlpha = smooth(lensAlpha, 0f, 24f)
+                invalidateLens()
+            }
+            invalidateSegment(pressIndex)
+            Choreographer.getInstance().postFrameCallback(frameCallback)
+            return
+        }
+
         if (touching) {
+            // 滑动中：按压反馈退场，段缩放回 1，滑块真跟手（V4.4）
+            pressGlow = smooth(pressGlow, 0f, 20f)
+            pressSegScale = smooth(pressSegScale, 1f, 20f)
+            applySegmentScale(pressIndex, pressSegScale)
             lensAlpha = smooth(lensAlpha, 1f, 22f)
             pressScale = smooth(pressScale, 0.97f, 18f)
             growFactor = smooth(growFactor, 1f, 16f)
@@ -2359,12 +2701,53 @@ class GlassCapsuleBar @JvmOverloads constructor(
             highlightShift = smooth(highlightShift, shiftForVelocity(fingerVelocityX), 14f)
             lensWidth = interpolatedLensWidth(lensCenterX) * growFactor
             invalidateLens()
+            if (pressGlow > 0.01f) invalidateSegment(pressIndex)
             Choreographer.getInstance().postFrameCallback(frameCallback)
             return
         }
 
         pressScale = smooth(pressScale, 1f, 16f)
         growFactor = smooth(growFactor, 1f, 16f)
+        // 松手后按压高光衰减（点按/长按/取消共用）
+        if (pressGlow > 0.01f) {
+            pressGlow = smooth(pressGlow, 0f, 18f)
+            if (pressGlow <= 0.01f) pressGlow = 0f
+            invalidateSegment(pressIndex)
+        }
+
+        if (tapActive) {
+            // 点按扩散约 340ms；段缩放 0.94 -> 1.035 过冲 -> 1.0 回弹
+            tapProgress += dtSec / 0.34f
+            val p = tapProgress.coerceIn(0f, 1f)
+            pressSegScale = if (p < 0.4f) {
+                val t = p / 0.4f
+                0.94f + (1.035f - 0.94f) * (1f - (1f - t) * (1f - t))
+            } else {
+                val t = (p - 0.4f) / 0.6f
+                1.035f + (1f - 1.035f) * t * t
+            }
+            applySegmentScale(tapIndex, pressSegScale)
+            invalidateSegment(tapIndex)
+            // 上一轮滑块残留同步淡出，点按不带出滑块
+            if (lensAlpha > 0.01f) {
+                lensAlpha = smooth(lensAlpha, 0f, 24f)
+                if (lensAlpha <= 0.01f) lensAlpha = 0f
+                invalidateLens()
+            }
+            if (tapProgress >= 1f) {
+                tapActive = false
+                tapProgress = 0f
+                resetSegmentScales()
+                invalidateSegment(tapIndex)
+                if (!springActive && !fadeActive && pressGlow <= 0.01f) {
+                    stopFrameLoop()
+                    endAnimationHints()
+                    return
+                }
+            }
+            Choreographer.getInstance().postFrameCallback(frameCallback)
+            return
+        }
 
         if (springActive) {
             // 弹簧物理：a = k*(target-x) - c*v，半隐式欧拉积分。
@@ -2406,8 +2789,12 @@ class GlassCapsuleBar @JvmOverloads constructor(
                 pressScale = 1f
                 fadeActive = false
                 invalidateLens()
-                stopFrameLoop()
-                endAnimationHints()
+                if (pressGlow <= 0.01f && !tapActive) {
+                    stopFrameLoop()
+                    endAnimationHints()
+                    return
+                }
+                Choreographer.getInstance().postFrameCallback(frameCallback)
                 return
             }
             invalidateLens()
@@ -2415,7 +2802,12 @@ class GlassCapsuleBar @JvmOverloads constructor(
             return
         }
 
-        // 无触摸无弹簧无淡出：停循环（静止零重绘）
+        // 无触摸无弹簧无淡出无点按：按压高光衰减完才停循环（静止零重绘）
+        if (pressGlow > 0.01f) {
+            Choreographer.getInstance().postFrameCallback(frameCallback)
+            return
+        }
+        resetSegmentScales()
         stopFrameLoop()
         endAnimationHints()
     }
@@ -2455,26 +2847,31 @@ class GlassCapsuleBar @JvmOverloads constructor(
             MotionEvent.ACTION_DOWN -> {
                 parent?.requestDisallowInterceptTouchEvent(true)
                 touching = true
+                // V4.5 意图待判定：不默认滑动。只记按下段并做按压反馈，
+                // 滑块不长出、不移动；移动超 10dp 才判定滑动。
+                sliding = false
                 springActive = false
                 fadeActive = false
+                tapActive = false
+                tapProgress = 0f
+                resetSegmentScales()
                 downX = event.x
                 downY = event.y
                 downTimeMs = SystemClock.elapsedRealtime()
                 maxMoveDist = 0f
                 downIndex = segmentIndexAt(event.x)
                 hoverIndex = downIndex
+                pressIndex = downIndex
                 fingerVelocityX = 0f
                 velocityTracker?.recycle()
                 velocityTracker = VelocityTracker.obtain().also { it.addMovement(event) }
-                // 滑块在手指处长出：中心直接落在手指，不滑向段中心
-                lensCenterX = clampLensCenter(event.x)
+                // 滑块保持隐藏（上一轮残留由帧循环快速淡出），长出因子预置
                 growFactor = 0.72f
-                lensWidth = interpolatedLensWidth(lensCenterX) * growFactor
                 lensStretch = 1f
                 highlightShift = 0f
                 beginAnimationHints()
                 startFrameLoop()
-                invalidateLens()
+                invalidateSegment(pressIndex)
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
@@ -2484,6 +2881,19 @@ class GlassCapsuleBar @JvmOverloads constructor(
                 fingerVelocityX = velocityTracker?.xVelocity ?: 0f
                 val dist = kotlin.math.hypot(event.x - downX, event.y - downY)
                 if (dist > maxMoveDist) maxMoveDist = dist
+                if (!sliding) {
+                    // 待判定：未超 10dp 只保持按压反馈，不滑动、不长滑块
+                    if (dist <= dpF(10f)) return true
+                    // 判定为滑动：滑块在手指处平滑长出，进入 V4.4 真跟手
+                    sliding = true
+                    lensCenterX = clampLensCenter(event.x)
+                    growFactor = 0.72f
+                    lensWidth = interpolatedLensWidth(lensCenterX) * growFactor
+                    hoverIndex = segmentIndexAt(event.x)
+                    performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    invalidateLens()
+                    return true
+                }
                 // 真跟手：中心每一帧直接等于手指 x，段位不参与定位
                 lensCenterX = clampLensCenter(event.x)
                 lensWidth = interpolatedLensWidth(lensCenterX) * growFactor
@@ -2508,15 +2918,35 @@ class GlassCapsuleBar @JvmOverloads constructor(
                 val inside = event.x >= -dpF(6f) && event.x <= width + dpF(6f) &&
                     event.y >= -dpF(10f) && event.y <= height + dpF(10f)
                 val durationMs = SystemClock.elapsedRealtime() - downTimeMs
-                val isClick = maxMoveDist < dpF(8f) && durationMs < 400L
+                if (!sliding) {
+                    // 点按判定：未超滑动阈值。长按静止（>500ms）不误触发，
+                    // 按压反馈衰减即可；正常点按松手即时触发被点按钮，
+                    // 并播放该段专属扩散/回弹动画（滑块不横穿胶囊）。
+                    val index = downIndex
+                    if (inside && index >= 0 && durationMs <= 500L &&
+                        segmentIndexAt(event.x) == index
+                    ) {
+                        tapIndex = index
+                        tapX = event.x
+                        tapY = event.y
+                        tapProgress = 0f
+                        tapActive = true
+                        beginAnimationHints()
+                        startFrameLoop()
+                        invalidateSegment(index)
+                        segmentViews.getOrNull(index)?.performClick()
+                    } else {
+                        // 长按/滑出小范围松手：不触发，按压高光由帧循环衰减
+                        startFrameLoop()
+                    }
+                    performClick()
+                    return true
+                }
+                sliding = false
                 if (!inside) {
                     // 滑出胶囊松手：不触发，弹簧回最近段中心后淡出
                     val nearest = segmentIndexAt(lensCenterX)
                     releaseWithSpring(nearest, velocityX, triggerIndex = -1)
-                } else if (isClick) {
-                    // 点击：触发按下段，滑块弹簧吸附该段中心
-                    val index = if (downIndex >= 0) downIndex else segmentIndexAt(event.x)
-                    releaseWithSpring(index, velocityX, triggerIndex = index)
                 } else {
                     // 滑动：松手瞬间立即触发手指/滑块当前所在区域的按钮，
                     // 不等弹簧吸附、不需停留确认；弹簧带初速度回弹到同一段，
@@ -2528,12 +2958,19 @@ class GlassCapsuleBar @JvmOverloads constructor(
                 return true
             }
             MotionEvent.ACTION_CANCEL -> {
+                val wasSliding = sliding
                 touching = false
+                sliding = false
                 velocityTracker?.recycle()
                 velocityTracker = null
                 fingerVelocityX = 0f
-                // 取消不触发，弹簧回最近段后淡出
-                releaseWithSpring(segmentIndexAt(lensCenterX), 0f, triggerIndex = -1)
+                if (wasSliding) {
+                    // 滑动取消不触发，弹簧回最近段后淡出
+                    releaseWithSpring(segmentIndexAt(lensCenterX), 0f, triggerIndex = -1)
+                } else {
+                    // 待判定取消：不触发，按压反馈衰减
+                    startFrameLoop()
+                }
                 return true
             }
         }
@@ -2551,6 +2988,10 @@ class GlassCapsuleBar @JvmOverloads constructor(
         velocityTracker = null
         springActive = false
         fadeActive = false
+        sliding = false
+        tapActive = false
+        pressGlow = 0f
+        resetSegmentScales()
         animationHint.close()
         HighRefresh.clearSurfaceFrameRate(this)
         lensAlpha = 0f
