@@ -28,7 +28,7 @@ import com.example.englishoverlay.memory.MemoryLibraryActivity
 import com.example.englishoverlay.ocr.ScreenCaptureService
 import com.example.englishoverlay.overlay.OverlayService
 import com.example.englishoverlay.overlay.OverlayTileService
-import java.util.function.IntConsumer
+import java.util.function.Consumer
 import com.example.englishoverlay.settings.AiSettingsActivity
 import com.example.englishoverlay.speech.SpeechHub
 import kotlinx.coroutines.launch
@@ -137,7 +137,7 @@ class MainActivity : AppCompatActivity() {
                 OverlayTileService.TILE_LABEL,
                 Icon.createWithResource(this, R.drawable.ic_tile_overlay),
                 mainExecutor,
-                IntConsumer { result ->
+                Consumer<Int> { result ->
                     runOnUiThread {
                         toast(
                             when (result) {
