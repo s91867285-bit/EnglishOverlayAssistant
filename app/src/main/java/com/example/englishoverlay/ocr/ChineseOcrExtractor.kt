@@ -13,20 +13,36 @@ import kotlin.math.hypot
  */
 object ChineseOcrExtractor {
 
-    /** 本应用自身文字（含背诵模式面板文案），永不作为背诵中文。 */
+    /** 本应用自身文字（含背诵/记忆模式面板文案），永不作为页面中文。 */
     private val ownUiTexts = listOf(
         "英语助手", "开始记忆", "结束记忆", "朗读并记忆", "背诵辅助", "结束背诵",
-        "等待识别", "暂无翻译", "正在分析", "正在翻译", "处理失败", "AI 未启用",
-        "重新识别", "实时识别中", "未找到匹配", "等待确认", "已自动朗读",
-        "识别中文", "匹配英文", "置信度"
+        "等待识别", "暂无翻译", "正在分析", "正在翻译", "处理失败", "AI未启用",
+        "重新识别", "实时识别中", "未找到匹配", "未找到对应英文", "未匹配",
+        "等待确认", "已自动朗读", "识别中文", "匹配英文", "置信度",
+        "等待翻译", "保存中", "中文未就绪", "已保存到记忆", "确认朗读"
     )
 
-    /** 班级小管家等页面按钮/菜单短语（整行等于或以其开头且很短才排除）。 */
-    private val uiPhrases = listOf(
-        "点击录音", "提交遇到问题", "答题", "跟读题", "背诵", "朗读", "录音",
-        "下一题", "上一题", "提交", "完成", "返回", "设置", "屏幕共享中",
-        "开始答题", "重新录音", "播放", "暂停", "继续", "跳过"
+    /**
+     * 班级小管家 UI 强短语（V4.3）：整行包含即排除。真机截图里
+     * 「背诵评测」标签曾被误选为背诵中文、「背诵已隐藏原文」是占位框，
+     * 都不是题目中文。短语足够具体，不会误伤正常句子。
+     */
+    private val strongUiPhrases = listOf(
+        "背诵评测", "跟读评测", "朗读评测", "背诵已隐藏原文", "已隐藏原文",
+        "隐藏原文", "点击录音", "提交遇到问题", "屏幕共享中", "开始答题",
+        "重新录音", "录音中", "请录音", "答题卡", "交卷"
     )
+
+    /** 班级小管家等页面按钮/菜单短语（整行等于才排除，避免误伤含这些词的句子）。 */
+    private val uiPhrases = listOf(
+        "答题", "跟读题", "背诵题", "背诵", "朗读", "录音", "跟读",
+        "下一题", "上一题", "提交", "完成", "返回", "设置",
+        "播放", "暂停", "继续", "跳过", "上一句", "下一句", "重听", "原音"
+    )
+
+    /** 题号进度：第3题 / 共12题 / 第十二题（整行以此为主时排除，混排时先剥离）。 */
+    private val questionIndexRegex =
+        Regex("""第[0-9一二三四五六七八九十百]+题|共[0-9一二三四五六七八九十百]+题""")
 
     private val speedRegex = Regex("""\d+(\.\d+)?\s*(KB|MB|GB|B)/s""", RegexOption.IGNORE_CASE)
 
@@ -51,7 +67,9 @@ object ChineseOcrExtractor {
         data class Line(val block: OcrTextBlock, val text: String, val score: Int)
 
         val lines = blocks.mapNotNull { block ->
+            // 先剥离混排的题号进度（如「第3题你猜怎么着？」），再判 UI。
             val text = block.text.trim().replace(Regex("\\s+"), "")
+                .replace(questionIndexRegex, "")
             if (text.isEmpty()) return@mapNotNull null
             val centerYRatio = block.centerY / h
             if (centerYRatio < topRatio || centerYRatio > 1f - bottomRatio) return@mapNotNull null
@@ -71,6 +89,7 @@ object ChineseOcrExtractor {
             }
             if (ownUiTexts.any { text.contains(it) }) return@mapNotNull null
             if (speedRegex.containsMatchIn(text)) return@mapNotNull null
+            if (strongUiPhrases.any { text.contains(it) }) return@mapNotNull null
             if (uiPhrases.any { text == it }) return@mapNotNull null
 
             val chinese = text.count { it in '一'..'鿿' }
@@ -86,7 +105,18 @@ object ChineseOcrExtractor {
                 heightRatio >= 0.01f -> 8
                 else -> 0
             }
-            if (centerYRatio in 0.12f..0.85f) score += 15
+            // 位置：题目中文多在上中部；顶部标题/标签区（答题/背诵评测一带）
+            // 降权，底部录音按钮区同样降权。
+            score += when {
+                centerYRatio < 0.14f -> -25
+                centerYRatio in 0.14f..0.62f -> 18
+                centerYRatio <= 0.85f -> 6
+                else -> -10
+            }
+            // 水平居中更像题目句；带句末标点（？。！）加分。
+            val centerXRatio = block.centerX / w
+            if (centerXRatio in 0.32f..0.68f) score += 10
+            if (text.lastOrNull() in listOf('？', '。', '！', '?', '.', '!')) score += 18
             score += minOf(chinese, 20)
             if (block.confidence >= 0f) score += (block.confidence * 10).toInt()
             Line(block, text, score)

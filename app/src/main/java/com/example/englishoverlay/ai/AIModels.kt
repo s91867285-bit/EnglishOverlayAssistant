@@ -68,7 +68,7 @@ class ClaudeProvider:AIProvider {
   val j=JSONObject(raw); return AIResponse(j.getJSONArray("content").getJSONObject(0).getString("text"),j.optString("model",config.model))
  }
 }
-data class ProcessedText(val original:String,val corrected:String,val translation:String,val uncertainParts:List<String> = emptyList())
+data class ProcessedText(val original:String,val corrected:String,val translation:String,val uncertainParts:List<String> = emptyList(),val aiUsed:Boolean=false)
 object AIResultParser { fun extractJson(text:String):JSONObject? { val clean=text.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim(); val a=clean.indexOf('{'); val b=clean.lastIndexOf('}'); if(a<0||b<=a)return null; return runCatching{JSONObject(clean.substring(a,b+1))}.getOrNull() } }
 object AIPrompts {
  fun correctionTranslation(lines:List<String>)=AIRequest("你只做 OCR 纠错与翻译，不做讲解。输入是已本地筛选的英语候选文本。只允许：修正明显 OCR 字符错误、合并被拆开的句子、去重、翻译成自然简洁的中文。禁止补造未识别到的英语，禁止改变原意，禁止输出讲解或拓展内容。不确定的部分保留原文并列入 uncertainParts。只输出 JSON。格式 {\"corrected\":\"英文\",\"translation\":\"中文\",\"uncertainParts\":[]}",lines.joinToString("\n"),true)

@@ -48,9 +48,14 @@
             android:layout_width="0dp"
             android:layout_height="48dp"
             android:layout_weight="1"
-            android:text="重新处理待处理条目" 
+            android:text="补全待处理" 
             android:background="@drawable/bg_glass_button"
-            android:textColor="#E8F4FF" />
+            android:minWidth="0dp"
+            android:paddingStart="4dp"
+            android:paddingEnd="4dp"
+            android:singleLine="true"
+            android:textColor="#E8F4FF"
+            android:textSize="14sp" />
 
         <Button
             android:id="@+id/btnClearAll"
@@ -60,7 +65,12 @@
             android:layout_weight="1"
             android:text="全部清空" 
             android:background="@drawable/bg_glass_button"
-            android:textColor="#E8F4FF" />
+            android:minWidth="0dp"
+            android:paddingStart="4dp"
+            android:paddingEnd="4dp"
+            android:singleLine="true"
+            android:textColor="#E8F4FF"
+            android:textSize="14sp" />
     </LinearLayout>
 
     <FrameLayout

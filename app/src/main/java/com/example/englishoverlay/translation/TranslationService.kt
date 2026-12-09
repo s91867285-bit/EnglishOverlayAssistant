@@ -10,7 +10,7 @@ object TranslationService {
    val json=result?.let{AIResultParser.extractJson(it.text)}
    if(json!=null) {
     val uncertain=mutableListOf<String>(); val ua=json.optJSONArray("uncertainParts"); if(ua!=null)for(i in 0 until ua.length())uncertain+=ua.optString(i)
-    return ProcessedText(original,json.optString("corrected",original),json.optString("translation"),uncertain)
+    return ProcessedText(original,json.optString("corrected",original),json.optString("translation"),uncertain,aiUsed=true)
    }
   }
   return ProcessedText(original,original,roughTranslate(original))

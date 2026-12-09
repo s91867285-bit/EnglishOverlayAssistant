@@ -8,6 +8,8 @@ object AppState {
  val segments=MutableStateFlow<List<String>>(emptyList())
  val correctedText=MutableStateFlow("")
  val translationText=MutableStateFlow("")
+ /** V4.3 同屏班级小管家页面中文（记忆配对首选，背诵页同源提取）。 */
+ val pageChineseText=MutableStateFlow("")
  val aiStatus=MutableStateFlow(AiStatus.IDLE)
  val isScanning=MutableStateFlow(false)
  /** V4.2 录屏授权被系统/用户停止（录屏抢占等）：悬浮球保留，点击走重新授权，不留僵尸面板。 */

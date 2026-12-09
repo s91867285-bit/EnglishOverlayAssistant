@@ -614,7 +614,9 @@ class ScreenCaptureService : Service() {
                     )
                 } else {
                     hadTarget = result.segments.isNotEmpty()
-                    handleOcrResult(result, cleanFrame)
+                    handleOcrResult(
+                        result, cleanFrame, blocks, scaled.width, scaled.height, panelRect
+                    )
                 }
                 // 模式在 OCR 期间被切换则本帧判定作废，下一帧按新模式重判。
                 if (AppState.recitationMode.value == recitation) {
@@ -731,7 +733,7 @@ class ScreenCaptureService : Service() {
         }
         AppState.recitationDebug.value = RecitationDebug(
             recognizedChinese = result.cleanedChinese.ifBlank { bestCandidate },
-            matchedChinese = pair?.chinese ?: "",
+            matchedChinese = result.matchedChineseText.ifBlank { pair?.chinese ?: "" },
             selectedEnglish = if (result.level == MatchLevel.NONE) "" else pair?.english ?: "",
             confidence = result.confidence,
             level = result.level,
@@ -740,7 +742,8 @@ class ScreenCaptureService : Service() {
             spoken = spoken,
             elapsedMs = SystemClock.elapsedRealtime() - startedAt,
             pendingConfirm = pending,
-            matchedItemId = pair?.id ?: -1L
+            matchedItemId = pair?.id ?: -1L,
+            matchedSource = result.matchedSource
         )
         return true
     }
@@ -749,14 +752,24 @@ class ScreenCaptureService : Service() {
      * 流水线结果写 AppState，并异步触发 AI 纠错/翻译（不阻塞帧循环）。
      * 原始 OCR 与候选分开保存；AI 只接收已筛选候选 segments。
      */
-    private fun handleOcrResult(result: OcrPipelineResult, cleanFrame: Boolean) {
+    private fun handleOcrResult(
+        result: OcrPipelineResult, cleanFrame: Boolean,
+        blocks: List<OcrTextBlock>, imageWidth: Int, imageHeight: Int,
+        panelRect: FloatArray?
+    ) {
         AppState.rawOcrText.value = result.rawText
         val segments = result.segments
+        // V4.3 同帧提取页面中文（排除 UI 词/面板/状态栏），记忆配对首选；
+        // 与英文同帧更新，避免切句后中文还停在上一句造成错配。
+        val pageChinese = ChineseOcrExtractor.extract(
+            blocks, imageWidth, imageHeight, AppState.ballNorm, panelRect
+        ).firstOrNull()?.text.orEmpty()
 
         if (segments.isEmpty()) {
             // 可见帧无英文但上次干净帧有：英文在面板下，保留面板显示，
             // 不计入清屏连空，等限频干净帧复查切句，避免显示闪烁清掉。
             if (!cleanFrame && lastHiddenHadTarget) return
+            if (pageChinese.isNotEmpty()) AppState.pageChineseText.value = pageChinese
             emptyStreak++
             if (emptyStreak >= (if (OverlayService.isPanelVisible) EMPTY_CLEAR_THRESHOLD_PANEL else EMPTY_CLEAR_THRESHOLD) && lastSegments.isNotEmpty()) {
                 lastSegments = emptyList()
@@ -764,15 +777,21 @@ class ScreenCaptureService : Service() {
                 AppState.segments.value = emptyList()
                 AppState.correctedText.value = ""
                 AppState.translationText.value = ""
+                AppState.pageChineseText.value = ""
                 AppState.aiStatus.value = AiStatus.IDLE
             }
             return
         }
         emptyStreak = 0
 
-        if (normalizeSegments(segments) == normalizeSegments(lastSegments)) return // 内容没变（忽略标点/大小写抖动），不重复翻译、不闪烁
+        if (normalizeSegments(segments) == normalizeSegments(lastSegments)) {
+            // 英文没变但页面中文可能刚识别到，补上供配对（不重复翻译）。
+            if (pageChinese.isNotEmpty()) AppState.pageChineseText.value = pageChinese
+            return
+        }
         lastSegments = segments
         AppState.segments.value = segments
+        AppState.pageChineseText.value = pageChinese
         // 新内容到来，先清掉旧的纠错/翻译，避免面板显示错位。
         AppState.correctedText.value = ""
         AppState.translationText.value = ""
@@ -802,7 +821,8 @@ class ScreenCaptureService : Service() {
                 AppState.ocrDebugResult.value?.afterAiText = result.corrected
                 AppState.aiStatus.value = when {
                     !aiEnabled -> AiStatus.DISABLED
-                    result.translation.isNotBlank() || result.corrected.isNotBlank() -> AiStatus.DONE
+                    // 只有真 AI 结果算完成；本地粗译兜底不算（防空/粗中文入库）。
+                    result.aiUsed && result.translation.isNotBlank() -> AiStatus.DONE
                     else -> AiStatus.FAILED
                 }
             } catch (e: CancellationException) {

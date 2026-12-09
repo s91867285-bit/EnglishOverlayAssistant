@@ -39,6 +39,7 @@ object MemoryRepository {
         original: String,
         corrected: String,
         translation: String,
+        chineseAlias: String = "",
         aiProcessed: Boolean,
         status: String
     ): Long = db.withTransaction {
@@ -48,6 +49,7 @@ object MemoryRepository {
                 originalText = original,
                 correctedText = corrected,
                 translation = translation,
+                chineseAlias = chineseAlias,
                 createdAt = System.currentTimeMillis(),
                 aiProcessed = aiProcessed,
                 status = status
@@ -90,26 +92,42 @@ object MemoryRepository {
         dao.updateSessionSummary(id, summary)
     }
 
-    /** 只更新 AI 修正/翻译与状态，绝不改动 originalText。 */
-    suspend fun updateItemAi(id: Long, corrected: String, translation: String, status: String) {
-        dao.updateItemAi(id, corrected, translation, status)
+    /** 只更新 AI 修正/翻译/别名与状态，绝不改动 originalText。 */
+    suspend fun updateItemAi(
+        id: Long, corrected: String, translation: String, chineseAlias: String, status: String
+    ) {
+        dao.updateItemAi(id, corrected, translation, chineseAlias, status)
     }
+
+    /** 保存后补 AI 中文别名。 */
+    suspend fun updateItemAlias(id: Long, chineseAlias: String) {
+        dao.updateItemAlias(id, chineseAlias.trim())
+    }
+
+    /** 同会话同英文同中文的已有记录（防重复保存）。 */
+    suspend fun findDuplicate(sessionId: Long, english: String, chinese: String): MemoryItem? =
+        dao.findDuplicate(sessionId, english.trim(), chinese.trim())
 
     suspend fun allItems(): List<MemoryItem> = dao.getAllItems()
 
-    /** V4 背诵检索数据源：有效中英文对应（英文优先修正文本，中文为翻译）。 */
+    /**
+     * V4.3 背诵检索数据源：有效中英文对应。chinese 为首选中文
+     * （页面中文优先），chineseAlias 为 AI 翻译别名，两者都参与匹配；
+     * 任一中文非空即可（旧记录补全后中文在 translation）。
+     */
     suspend fun pairs(): List<MemoryPair> = dao.getAllItems().mapNotNull { item ->
         val english = item.correctedText.ifBlank { item.originalText }.trim()
         val chinese = item.translation.trim()
-        if (english.isEmpty() || chinese.isEmpty()) null
-        else MemoryPair(item.id, english, chinese, item.sessionId, item.createdAt)
+        val alias = item.chineseAlias.trim()
+        if (english.isEmpty() || (chinese.isEmpty() && alias.isEmpty())) null
+        else MemoryPair(item.id, english, chinese, item.sessionId, item.createdAt, alias)
     }
 
     /** 修改一条中英文对应，背诵检索下一次查询即生效。 */
-    suspend fun updateItemPair(id: Long, english: String, chinese: String) {
-        dao.updateItemPair(id, english.trim(), chinese.trim())
+    suspend fun updateItemPair(id: Long, english: String, chinese: String, chineseAlias: String) {
+        dao.updateItemPair(id, english.trim(), chinese.trim(), chineseAlias.trim())
     }
 
-    /** 待处理 = PENDING + FAILED，供重新处理。 */
+    /** 待补全 = PENDING + FAILED + 中文为空，供自动/手动补翻译。 */
     suspend fun pendingItems(): List<MemoryItem> = dao.getPendingItems(MemoryItem.STATUS_PENDING, MemoryItem.STATUS_FAILED)
 }

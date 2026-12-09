@@ -156,4 +156,92 @@ class ChineseMatcherTest {
         assertEquals(1, candidates.size)
         assertEquals("我们需要增进对地球以及宇宙的认识。", candidates.first().text)
     }
+
+    // V4.3 真机截图布局（2026-12-09 背诵页）：必须选题目中文「你猜怎么着？」，
+    // 不能选「背诵评测」标签/「背诵已隐藏原文」占位/题号/录音按钮。
+    @Test
+    fun chineseExtractor_screenshotLayout_picksQuestionChinese() {
+        fun block(text: String, l: Int, top: Int, r: Int, b: Int) =
+            OcrTextBlock(text, l, top, r, b, 0.95f)
+        val blocks = listOf(
+            block("21:11:50", 60, 30, 230, 85),
+            block("屏幕共享中", 560, 25, 820, 90),
+            block("答题", 500, 170, 590, 225),
+            block("第3题", 110, 350, 210, 395),
+            block("共12题", 880, 350, 1010, 395),
+            block("背诵评测", 460, 420, 620, 465),
+            block("背诵已隐藏原文", 380, 790, 700, 855),
+            block("你猜怎么着？", 410, 985, 675, 1045),
+            block("点击录音", 465, 1855, 620, 1905),
+            block("提交遇到问题", 440, 1990, 645, 2035)
+        )
+        val candidates = ChineseOcrExtractor.extract(blocks, 1080, 2400)
+        assertTrue(candidates.isNotEmpty())
+        assertEquals("你猜怎么着？", candidates.first().text)
+        assertTrue(
+            candidates.none {
+                it.text.contains("背诵评测") || it.text.contains("隐藏原文") ||
+                    it.text.contains("录音") || it.text.contains("答题")
+            }
+        )
+    }
+
+    // V4.3 别名匹配：页面中文与 AI 别名任一命中，debug 显示来源
+    @Test
+    fun aliasMatch_pageAndAiChannels() {
+        val aliased = listOf(
+            MemoryPair(20, "Guess what?", "你猜怎么着？", 1, 1, chineseAlias = "猜猜看？"),
+            MemoryPair(21, "Hi, Li Rui.", "你好，李锐。", 1, 2, chineseAlias = "嗨，李睿。")
+        )
+        val byPage = ChineseMatcher.match("你猜怎么着？", aliased)
+        assertEquals(MatchLevel.HIGH, byPage.level)
+        assertEquals("Guess what?", byPage.best?.english)
+        assertEquals("页面中文", byPage.matchedSource)
+
+        val byAlias = ChineseMatcher.match("猜猜看？", aliased)
+        assertEquals(MatchLevel.HIGH, byAlias.level)
+        assertEquals("Guess what?", byAlias.best?.english)
+        assertEquals("AI别名", byAlias.matchedSource)
+        assertEquals("猜猜看？", byAlias.matchedChineseText)
+
+        // 有别名也不误配无关中文
+        val unrelated = ChineseMatcher.match("今天食堂的红烧肉很好吃。", aliased)
+        assertEquals(MatchLevel.NONE, unrelated.level)
+    }
+
+    // V4.3 保存决策：页面优先+AI别名 / 等待 / 拒绝空中文
+    @Test
+    fun savePairing_decisions() {
+        val both = SavePairing.plan("你猜怎么着？", "猜猜看？", aiAvailable = true)
+        assertEquals(SavePairing.Decision.SAVE_NOW, both.decision)
+        assertEquals("你猜怎么着？", both.chinese)
+        assertEquals("猜猜看？", both.chineseAlias)
+
+        val same = SavePairing.plan("你猜怎么着？", "你猜怎么着", aiAvailable = true)
+        assertEquals("", same.chineseAlias)
+
+        val pageOnly = SavePairing.plan("你猜怎么着？", "", aiAvailable = true)
+        assertEquals(SavePairing.Decision.SAVE_NOW, pageOnly.decision)
+        assertTrue(pageOnly.fetchAliasLater)
+
+        val aiOnly = SavePairing.plan("", "猜猜看？", aiAvailable = true)
+        assertEquals(SavePairing.Decision.SAVE_NOW, aiOnly.decision)
+        assertEquals("猜猜看？", aiOnly.chinese)
+
+        // AI 没翻译完就点保存：等待，不存空中文
+        val wait = SavePairing.plan("", "", aiAvailable = true)
+        assertEquals(SavePairing.Decision.WAIT_FOR_AI, wait.decision)
+        assertEquals(
+            SavePairing.Decision.SAVE_NOW,
+            SavePairing.afterWait("猜猜看？").decision
+        )
+        assertEquals(
+            SavePairing.Decision.FAIL_NO_CHINESE,
+            SavePairing.afterWait("").decision
+        )
+
+        // AI 未启用且无页面中文：明确不保存
+        val fail = SavePairing.plan("", "", aiAvailable = false)
+        assertEquals(SavePairing.Decision.FAIL_NO_CHINESE, fail.decision)
+    }
 }

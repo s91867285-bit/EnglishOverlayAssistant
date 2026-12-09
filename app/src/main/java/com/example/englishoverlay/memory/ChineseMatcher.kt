@@ -12,13 +12,19 @@ import kotlin.math.min
  * 多条相似且分差太小无法确定时降为 MEDIUM，绝不误读。
  */
 
-/** 记忆库一条中英文对应（english 为朗读原文，优先 AI 修正文本）。 */
+/**
+ * 记忆库一条中英文对应（english 为朗读原文，优先 AI 修正文本）。
+ * V4.3：chinese 为首选中文（班级小管家页面中文优先），
+ * chineseAlias 为 AI 翻译别名；背诵匹配两通道都查、取置信度最高者，
+ * 解决 AI 自译与小管家翻译措辞不一致对不上的问题。
+ */
 data class MemoryPair(
     val id: Long,
     val english: String,
     val chinese: String,
     val sessionId: Long,
-    val createdAt: Long
+    val createdAt: Long,
+    val chineseAlias: String = ""
 )
 
 enum class MatchLevel { HIGH, MEDIUM, NONE }
@@ -35,7 +41,11 @@ data class ChineseMatchResult(
     val method: String,
     val reason: String,
     /** 清理后的识别中文。 */
-    val cleanedChinese: String
+    val cleanedChinese: String,
+    /** 命中的中文文本（页面中文或 AI 别名原文，调试展示）。 */
+    val matchedChineseText: String = "",
+    /** 命中来源：页面中文 / AI别名 / 中文 / 未匹配。 */
+    val matchedSource: String = ""
 )
 
 /** 背诵辅助调试信息（面板状态行/调试页展示）。 */
@@ -50,7 +60,9 @@ data class RecitationDebug(
     val spoken: Boolean = false,
     val elapsedMs: Long = 0L,
     val pendingConfirm: Boolean = false,
-    val matchedItemId: Long = -1L
+    val matchedItemId: Long = -1L,
+    /** 命中来源：页面中文 / AI别名（V4.3 debug）。 */
+    val matchedSource: String = ""
 )
 
 object ChineseMatcher {
@@ -116,7 +128,9 @@ object ChineseMatcher {
                 "未识别到中文", cleaned
             )
         }
-        val usable = pairs.filter { it.chinese.isNotBlank() && it.english.isNotBlank() }
+        val usable = pairs.filter {
+            (it.chinese.isNotBlank() || it.chineseAlias.isNotBlank()) && it.english.isNotBlank()
+        }
         if (usable.isEmpty()) {
             return ChineseMatchResult(
                 MatchLevel.NONE, null, 0f, 0f, "未匹配",
@@ -124,18 +138,36 @@ object ChineseMatcher {
             )
         }
 
-        data class Scored(val pair: MemoryPair, val score: Float, val method: String)
+        data class Scored(
+            val pair: MemoryPair, val score: Float, val method: String,
+            val matchedText: String, val source: String
+        )
 
-        val scored = usable.map { pair ->
-            val candNorm = normalize(pair.chinese)
-            when {
-                cleaned == clean(pair.chinese) ->
-                    Scored(pair, 1f, "完全匹配")
-                queryNorm == candNorm ->
-                    Scored(pair, 0.99f, "标准化匹配")
-                else ->
-                    Scored(pair, similarity(queryNorm, candNorm), "模糊匹配")
+        fun scoreOne(pair: MemoryPair, text: String, source: String): Scored {
+            val candNorm = normalize(text)
+            return when {
+                cleaned == clean(text) -> Scored(pair, 1f, "完全匹配", text, source)
+                queryNorm == candNorm -> Scored(pair, 0.99f, "标准化匹配", text, source)
+                else -> Scored(pair, similarity(queryNorm, candNorm), "模糊匹配", text, source)
             }
+        }
+
+        // 每条记录在首选中文与 AI 别名两通道各打分，取高者代表该记录；
+        // 第二名仍是另一条记录，保证歧义判断不被同一条的别名干扰。
+        val scored = usable.map { pair ->
+            val channels = mutableListOf<Scored>()
+            if (pair.chinese.isNotBlank()) {
+                channels += scoreOne(
+                    pair, pair.chinese,
+                    if (pair.chineseAlias.isNotBlank()) "页面中文" else "中文"
+                )
+            }
+            if (pair.chineseAlias.isNotBlank() &&
+                normalize(pair.chineseAlias) != normalize(pair.chinese)
+            ) {
+                channels += scoreOne(pair, pair.chineseAlias, "AI别名")
+            }
+            channels.maxByOrNull { it.score }!!
         }.sortedByDescending { it.score }
 
         val best = scored[0]
@@ -148,22 +180,26 @@ object ChineseMatcher {
             best.score >= highBar && (margin >= AMBIGUITY_MARGIN || secondScore < MEDIUM_THRESHOLD) ->
                 ChineseMatchResult(
                     MatchLevel.HIGH, best.pair, best.score, secondScore, best.method,
-                    "${best.method}，置信度 ${(best.score * 100).toInt()}%，自动朗读", cleaned
+                    "${best.method}（${best.source}），置信度 ${(best.score * 100).toInt()}%，自动朗读",
+                    cleaned, best.matchedText, best.source
                 )
             best.score >= highBar ->
                 ChineseMatchResult(
                     MatchLevel.MEDIUM, best.pair, best.score, secondScore, best.method,
-                    "多条相似记录分差太小（${(margin * 100).toInt()}%），等待确认", cleaned
+                    "多条相似记录分差太小（${(margin * 100).toInt()}%），等待确认",
+                    cleaned, best.matchedText, best.source
                 )
             best.score >= MEDIUM_THRESHOLD ->
                 ChineseMatchResult(
                     MatchLevel.MEDIUM, best.pair, best.score, secondScore, best.method,
-                    "置信度 ${(best.score * 100).toInt()}% 中等，等待确认", cleaned
+                    "置信度 ${(best.score * 100).toInt()}% 中等（${best.source}），等待确认",
+                    cleaned, best.matchedText, best.source
                 )
             else ->
                 ChineseMatchResult(
                     MatchLevel.NONE, best.pair, best.score, secondScore, "未匹配",
-                    "最接近记录置信度仅 ${(best.score * 100).toInt()}%，低于阈值，不朗读", cleaned
+                    "最接近记录置信度仅 ${(best.score * 100).toInt()}%，低于阈值，不朗读",
+                    cleaned, best.matchedText, best.source
                 )
         }
     }

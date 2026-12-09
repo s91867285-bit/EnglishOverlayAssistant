@@ -42,7 +42,10 @@ import com.example.englishoverlay.common.AiStatus
 import com.example.englishoverlay.common.AppState
 import com.example.englishoverlay.memory.ChineseMatcher
 import com.example.englishoverlay.memory.MatchLevel
+import com.example.englishoverlay.ai.AIService
 import com.example.englishoverlay.memory.MemoryRepository
+import com.example.englishoverlay.memory.SavePairing
+import com.example.englishoverlay.translation.TranslationService
 import com.example.englishoverlay.ocr.ScreenCaptureService
 import com.example.englishoverlay.speech.SpeechHub
 import kotlinx.coroutines.CancellationException
@@ -52,6 +55,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
 import kotlin.math.min
 
@@ -61,8 +65,10 @@ import kotlin.math.min
  * 记忆模式状态机（严格按 SPEC）：
  * - 普通：[开始记忆 / 朗读(暂停/继续) / 收起 / 关闭]
  * - 记忆中：[结束记忆 / 朗读并记忆 / 收起 / 关闭]
- * 进入记忆后朗读按钮立即变「朗读并记忆」；只有点它才保存到当前 session，
- * AI 未完成时先存 PENDING；结束记忆关闭 session。开始/结束记忆本身不保存任何内容。
+ * 进入记忆后朗读按钮立即变「朗读并记忆」；只有点它才保存到当前 session。
+ * V4.3：页面中文优先配对、AI 翻译作别名；中文未就绪绝不存空中文——
+ * AI 可用则等待翻译回来自动保存，未启用/超时明确不保存。
+ * 结束记忆关闭 session。开始/结束记忆本身不保存任何内容。
  *
  * 面板展开期间持续实时识别（V4.2 防闪烁）：默认面板可见截屏 + 面板
  * 矩形排除，绝不隐藏面板；只有手动 ↻、或可见截屏找不到目标内容
@@ -113,6 +119,10 @@ class OverlayService : Service() {
     /** 防重复保存：同一文本 2 秒内只存一次（朗读照常）。 */
     private var lastSavedText: String? = null
     private var lastSavedAtMs = 0L
+
+    /** V4.3 正在等待翻译/保存中的英文（按钮显示等待状态，防重复点存）。 */
+    private var savingText: String? = null
+    private var savingWaitingAi = false
 
     /** 首次 segments 发射不闪绿（那是旧状态回放，不是新识别成功）。 */
     private var firstSegmentsEmission = true
@@ -302,9 +312,11 @@ class OverlayService : Service() {
         val params = baseParams(panelWidth(), WindowManager.LayoutParams.WRAP_CONTENT).apply {
             // V4.1 矮胖型：宽约占屏 82%、总高压缩，初始靠左下（避开中央录音区）；
             // 可任意拖动不吸附。默认可见截屏+矩形排除；无目标时限频隐藏截帧兜底。
-            x = dp(8)
-            y = (screenHeight() * 0.58f).toInt()
-                .coerceAtMost((screenHeight() - dp(215)).coerceAtLeast(0))
+            x = dp(4)
+            // V4.3 初始再靠下：尽量不盖班级小管家中央录音键/「点击录音」，
+            // 仍可任意拖动不吸附。
+            y = (screenHeight() * 0.70f).toInt()
+                .coerceAtMost((screenHeight() - dp(200)).coerceAtLeast(0))
             // 不使用 FLAG_BLUR_BEHIND：部分机型会把模糊扩散到整屏并阻挡背景触摸。
             // 窗口只占面板自身区域 + FLAG_NOT_TOUCH_MODAL（见 baseParams），
             // 背景保持清晰且可正常触屏；玻璃感由面板内半透明渐变/高光模拟。
@@ -344,6 +356,9 @@ class OverlayService : Service() {
         }
         scope.launch {
             AppState.translationText.collect { refreshTexts() }
+        }
+        scope.launch {
+            AppState.pageChineseText.collect { refreshTexts() }
         }
         scope.launch {
             AppState.aiStatus.collect { status ->
@@ -420,8 +435,14 @@ class OverlayService : Service() {
             segments.isNotEmpty() -> segments.joinToString("\n")
             else -> "等待识别英文…"
         }
+        // 页面中文优先展示（记忆配对就用它），无页面中文才显示 AI 翻译。
+        val pageChinese = AppState.pageChineseText.value
         val translation = AppState.translationText.value
-        tvTranslation?.text = if (translation.isNotBlank()) translation else "暂无翻译"
+        tvTranslation?.text = when {
+            pageChinese.isNotBlank() -> pageChinese
+            translation.isNotBlank() -> translation
+            else -> "暂无翻译"
+        }
     }
 
     /** 当前可朗读/可保存的英文：优先 AI 纠错文本，否则分段拼接。 */
@@ -470,37 +491,162 @@ class OverlayService : Service() {
         }
     }
 
-    /** 记忆模式下唯一的保存入口：朗读 + 保存到当前 session。 */
+    /**
+     * 记忆模式下唯一的保存入口：朗读立即读，保存按 V4.3 配对规则：
+     * 页面中文优先、AI 翻译作别名；中文未就绪绝不存空中文——
+     * AI 可用则等待翻译回来自动保存，未启用/超时明确不保存。
+     */
     private fun speakAndRemember() {
         val text = currentEnglishText()
         if (text.isEmpty()) {
             toast("暂无可记忆内容，先对准英文等待识别")
             return
         }
-        // 先朗读（不被写库阻塞），再异步保存。
+        // 先朗读（不等保存/翻译），再处理保存。
         SpeechHub.manager.speak(text)
 
+        if (savingText == text) {
+            toast("这句正在保存中，请稍候")
+            return
+        }
         val now = SystemClock.elapsedRealtime()
         if (text == lastSavedText && now - lastSavedAtMs < SAVE_DEDUPE_MS) return
-        lastSavedText = text
-        lastSavedAtMs = now
 
+        // 快照点击瞬间的配对材料，之后页面切句不影响本次保存。
         val original = AppState.segments.value.joinToString(" ").ifBlank { text }
         val corrected = AppState.correctedText.value
-        val translation = AppState.translationText.value
-        val aiDone = AppState.aiStatus.value == AiStatus.DONE
-        enqueueMemoryOp {
-            val sessionId = ensureSession()
-            MemoryRepository.addItem(
-                sessionId = sessionId,
-                original = original,
-                corrected = corrected,
-                translation = translation,
-                aiProcessed = aiDone,
-                // AI 未完成先存 PENDING，之后可由记忆库补处理。
-                status = if (aiDone) STATUS_DONE else STATUS_PENDING
-            )
-            toast("已保存到记忆")
+        val pageChinese = AppState.pageChineseText.value
+        val aiTranslation = if (AppState.aiStatus.value == AiStatus.DONE) {
+            AppState.translationText.value
+        } else {
+            ""
+        }
+        val aiAvailable = runCatching {
+            val config = AIService.config()
+            config.enabled && config.apiKey.isNotBlank()
+        }.getOrDefault(false)
+        val plan = SavePairing.plan(pageChinese, aiTranslation, aiAvailable)
+
+        when (plan.decision) {
+            SavePairing.Decision.FAIL_NO_CHINESE -> {
+                // 不产生空中文垃圾记录；不登记防重复，用户补好条件可再点。
+                toast("中文未就绪，未保存：请启用 AI 翻译，或等页面中文出现后再点")
+            }
+            SavePairing.Decision.WAIT_FOR_AI -> {
+                savingText = text
+                savingWaitingAi = true
+                refreshPlayButton()
+                toast("等待翻译完成自动保存…")
+                enqueueMemoryOp {
+                    try {
+                        // 直接为快照英文翻译，页面切句也不会错配。
+                        val processed = withTimeoutOrNull(SAVE_WAIT_AI_MS) {
+                            TranslationService.process(listOf(original))
+                        }
+                        val aiText = if (processed?.aiUsed == true) {
+                            processed.translation
+                        } else {
+                            ""
+                        }
+                        val finalPlan = SavePairing.afterWait(aiText)
+                        if (finalPlan.decision == SavePairing.Decision.SAVE_NOW) {
+                            saveRecord(
+                                text, original,
+                                processed?.corrected?.ifBlank { corrected } ?: corrected,
+                                finalPlan, aiProcessed = true
+                            )
+                        } else {
+                            toast("中文未就绪，未保存：翻译超时或失败，请重试")
+                        }
+                    } finally {
+                        clearSavingState(text)
+                    }
+                }
+            }
+            SavePairing.Decision.SAVE_NOW -> {
+                savingText = text
+                savingWaitingAi = false
+                refreshPlayButton()
+                enqueueMemoryOp {
+                    try {
+                        saveRecord(
+                            text, original, corrected, plan,
+                            aiProcessed = aiTranslation.isNotBlank()
+                        )
+                    } finally {
+                        clearSavingState(text)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun clearSavingState(text: String) {
+        if (savingText == text) {
+            savingText = null
+            savingWaitingAi = false
+            refreshPlayButton()
+        }
+    }
+
+    /**
+     * 落库一条中英文对应（中文必非空，调用方已按 SavePairing 决策）。
+     * 同会话同英文同中文不重复存；页面中文先存、AI 别名后到时异步补。
+     */
+    private suspend fun saveRecord(
+        text: String,
+        original: String,
+        corrected: String,
+        plan: SavePairing.Plan,
+        aiProcessed: Boolean
+    ) {
+        val sessionId = ensureSession()
+        val duplicate = MemoryRepository.findDuplicate(sessionId, text, plan.chinese)
+        if (duplicate != null) {
+            if (plan.chineseAlias.isNotBlank() && duplicate.chineseAlias.isBlank()) {
+                MemoryRepository.updateItemAlias(duplicate.id, plan.chineseAlias)
+            }
+            lastSavedText = text
+            lastSavedAtMs = SystemClock.elapsedRealtime()
+            toast("这句已在记忆库，未重复保存")
+            return
+        }
+        val itemId = MemoryRepository.addItem(
+            sessionId = sessionId,
+            original = original,
+            corrected = corrected,
+            translation = plan.chinese,
+            chineseAlias = plan.chineseAlias,
+            aiProcessed = aiProcessed,
+            status = STATUS_DONE
+        )
+        lastSavedText = text
+        lastSavedAtMs = SystemClock.elapsedRealtime()
+        toast(
+            if (plan.chineseAlias.isNotBlank()) {
+                "已保存到记忆（页面中文+AI别名）"
+            } else {
+                "已保存到记忆"
+            }
+        )
+        if (plan.fetchAliasLater) {
+            // 页面中文已存好；AI 别名异步补，不阻塞后续保存/结束记忆，
+            // 失败不影响已存配对。
+            scope.launch {
+                runCatching {
+                    val processed = withTimeoutOrNull(SAVE_WAIT_AI_MS) {
+                        TranslationService.process(listOf(original))
+                    }
+                    val alias = if (processed?.aiUsed == true) {
+                        processed.translation.trim()
+                    } else {
+                        ""
+                    }
+                    if (alias.isNotEmpty() && !SavePairing.sameChinese(plan.chinese, alias)) {
+                        MemoryRepository.updateItemAlias(itemId, alias)
+                    }
+                }
+            }
         }
     }
 
@@ -637,8 +783,12 @@ class OverlayService : Service() {
                 setPlayIcon(btn, pause = false)
             }
             AppState.memoryMode.value -> {
-                // 记忆中恒为「朗读并记忆」，点击即朗读+保存（状态机要求）。
-                btn.text = "朗读并记忆"
+                // 记忆中恒为「朗读并记忆」；等待翻译/保存中显示等待状态。
+                btn.text = when {
+                    savingText != null && savingWaitingAi -> "等待翻译…"
+                    savingText != null -> "保存中…"
+                    else -> "朗读并记忆"
+                }
                 btn.background = glassButtonDrawable(Color.parseColor("#059669"))
                 setPlayIcon(btn, pause = false)
             }
@@ -1253,11 +1403,12 @@ class OverlayService : Service() {
     companion object {
         private const val TAG = "OverlayService"
         private const val SAVE_DEDUPE_MS = 2000L
+        /** V4.3 等待 AI 翻译自动保存的上限。 */
+        private const val SAVE_WAIT_AI_MS = 25_000L
         private const val REALTIME_INTERVAL_MS = 1800L
         private const val REALTIME_IDLE_MS = 1600L
 
         // MemoryItem.status 取值（见 SPEC memory 包），用字面量避免对实体类的耦合。
-        private const val STATUS_PENDING = "PENDING"
         private const val STATUS_DONE = "DONE"
 
         /** 面板是否展开（展开期间实时识别，默认可见截屏不隐藏）。 */

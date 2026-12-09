@@ -1,5 +1,6 @@
 package com.example.englishoverlay.memory
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
@@ -26,7 +27,10 @@ data class MemoryItem(
     val sessionId: Long,
     val originalText: String,
     val correctedText: String = "",
+    /** 首选中文：班级小管家页面中文优先，无页面中文时为 AI 翻译（V4.3）。 */
     val translation: String = "",
+    /** AI 翻译别名：与页面中文措辞不同时一并保存，背诵匹配双通道（V4.3）。 */
+    @ColumnInfo(defaultValue = "") val chineseAlias: String = "",
     val createdAt: Long,
     val aiProcessed: Boolean = false,
     val status: String = STATUS_PENDING

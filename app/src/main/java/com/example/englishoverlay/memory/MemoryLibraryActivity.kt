@@ -19,6 +19,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.example.englishoverlay.R
+import com.example.englishoverlay.ai.AIService
 import com.example.englishoverlay.translation.TranslationService
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -39,6 +40,9 @@ class MemoryLibraryActivity : AppCompatActivity() {
     private var expansionInitialized = false
     private var busy = false
     private var searchQuery = ""
+    /** AI 是否可用（补全 pending 前提），onCreate/onResume 刷新。 */
+    private var aiAvailable = false
+    private var autoCheckInFlight = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -94,6 +98,9 @@ class MemoryLibraryActivity : AppCompatActivity() {
                 rebuild()
             }
         }
+        refreshAiAvailable()
+        // V4.3 进记忆库自动补全旧 pending（中文未存上的记录），AI 未启用只提示。
+        autoReprocessPending()
     }
 
     private fun rebuild() {
@@ -103,6 +110,7 @@ class MemoryLibraryActivity : AppCompatActivity() {
             val all = itemsBySession[session.id].orEmpty()
             val items = if (query.isEmpty()) all else all.filter {
                 it.translation.lowercase().contains(query) ||
+                    it.chineseAlias.lowercase().contains(query) ||
                     it.originalText.lowercase().contains(query) ||
                     it.correctedText.lowercase().contains(query)
             }
@@ -120,10 +128,46 @@ class MemoryLibraryActivity : AppCompatActivity() {
         }
         val totalItems = itemsBySession.values.sumOf { it.size }
         val pending = itemsBySession.values.flatten()
-            .count { it.status != MemoryItem.STATUS_DONE }
+            .count { it.status != MemoryItem.STATUS_DONE || it.translation.isBlank() }
         tvLibraryStatus.text =
             "共 ${sessions.size} 个会话、$totalItems 条记录" +
-                if (pending > 0) "，其中 $pending 条待处理/失败" else ""
+                if (pending > 0) {
+                    "，其中 $pending 条待补全" +
+                        if (aiAvailable) "（将自动补翻译）"
+                        else "。AI 未启用：启用 AI 后自动补全，或点「修改」手动补中文"
+                } else {
+                    ""
+                }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshAiAvailable()
+        rebuild()
+        // 从 AI 设置页启用回来，自动补全待处理记录。
+        autoReprocessPending()
+    }
+
+    private fun refreshAiAvailable() {
+        aiAvailable = runCatching {
+            val config = AIService.config()
+            config.enabled && config.apiKey.isNotBlank()
+        }.getOrDefault(false)
+    }
+
+    /** 有待补全且 AI 可用才自动跑；AI 未启用时靠顶部提示引导，不静默失败。 */
+    private fun autoReprocessPending() {
+        if (busy || !aiAvailable || autoCheckInFlight) return
+        autoCheckInFlight = true
+        lifecycleScope.launch {
+            try {
+                val pending = runCatching { MemoryRepository.pendingItems() }
+                    .getOrDefault(emptyList())
+                if (pending.isNotEmpty() && !busy) reprocessAllPending(auto = true)
+            } finally {
+                autoCheckInFlight = false
+            }
+        }
     }
 
     // ---- 操作 ----
@@ -157,11 +201,16 @@ class MemoryLibraryActivity : AppCompatActivity() {
             setText(item.correctedText.ifBlank { item.originalText })
         }
         val etChinese = EditText(this).apply {
-            hint = "中文翻译"
+            hint = "中文（页面中文优先）"
             setText(item.translation)
+        }
+        val etAlias = EditText(this).apply {
+            hint = "AI 别名（可空）"
+            setText(item.chineseAlias)
         }
         container.addView(etEnglish)
         container.addView(etChinese)
+        container.addView(etAlias)
         AlertDialog.Builder(this)
             .setTitle("修改中英文对应")
             .setView(container)
@@ -169,12 +218,15 @@ class MemoryLibraryActivity : AppCompatActivity() {
             .setPositiveButton("保存") { _, _ ->
                 val english = etEnglish.text.toString().trim()
                 val chinese = etChinese.text.toString().trim()
+                val alias = etAlias.text.toString().trim()
                 if (english.isEmpty() || chinese.isEmpty()) {
                     toast("英文和中文都不能为空")
                     return@setPositiveButton
                 }
                 lifecycleScope.launch {
-                    runCatching { MemoryRepository.updateItemPair(item.id, english, chinese) }
+                    runCatching {
+                        MemoryRepository.updateItemPair(item.id, english, chinese, alias)
+                    }
                         .onSuccess { toast("已保存，背诵检索立即生效") }
                         .onFailure { toast("保存失败：${it.message}") }
                 }
@@ -225,17 +277,21 @@ class MemoryLibraryActivity : AppCompatActivity() {
 
     private fun reprocessItem(item: MemoryItem) {
         if (busy) return
+        if (!aiAvailable) {
+            toast("AI 未启用：启用 AI 后自动补全，或点「修改」手动补中文")
+            return
+        }
         busy = true
-        tvLibraryStatus.text = "重新处理中…"
+        tvLibraryStatus.text = "补翻译中…"
         lifecycleScope.launch {
             val ok = processOne(item)
             busy = false
-            toast(if (ok) "处理完成" else "处理失败，已标记为失败，可稍后再试")
+            toast(if (ok) "补全完成" else "补全失败，可稍后再试或手动修改补中文")
             rebuild()
         }
     }
 
-    private fun reprocessAllPending() {
+    private fun reprocessAllPending(auto: Boolean = false) {
         if (busy) return
         busy = true
         btnReprocessPending.isEnabled = false
@@ -244,41 +300,48 @@ class MemoryLibraryActivity : AppCompatActivity() {
                 .getOrElse {
                     busy = false
                     btnReprocessPending.isEnabled = true
-                    toast("读取待处理条目失败：${it.message}")
+                    toast("读取待补全条目失败：${it.message}")
                     return@launch
                 }
             if (pending.isEmpty()) {
                 busy = false
                 btnReprocessPending.isEnabled = true
-                toast("没有待处理条目")
+                if (!auto) toast("没有待补全条目")
                 return@launch
             }
+            if (auto) toast("正在自动补全 ${pending.size} 条待处理记录…")
             var done = 0
             pending.forEachIndexed { index, item ->
-                tvLibraryStatus.text = "重新处理中 ${index + 1}/${pending.size}…"
+                tvLibraryStatus.text = "补翻译中 ${index + 1}/${pending.size}…"
                 if (processOne(item)) done++
             }
             busy = false
             btnReprocessPending.isEnabled = true
-            toast("重新处理完成：成功 $done/${pending.size} 条")
+            toast("补全完成：成功 $done/${pending.size} 条")
             rebuild()
         }
     }
 
-    /** 成功返回 true。失败时把条目标记 FAILED，原文始终保留。 */
+    /**
+     * 成功返回 true。V4.3：只有真 AI 译文才算补全（本地粗译不入库）；
+     * 已有页面中文时 AI 译文只作别名，不覆盖页面中文。失败保留原文/中文。
+     */
     private suspend fun processOne(item: MemoryItem): Boolean {
         val processed = runCatching {
             TranslationService.process(listOf(item.originalText))
         }.getOrNull()
-        return if (processed != null &&
-            (processed.corrected.isNotBlank() || processed.translation.isNotBlank())
-        ) {
+        val aiText = if (processed?.aiUsed == true) processed.translation.trim() else ""
+        return if (aiText.isNotEmpty()) {
+            val corrected = processed!!.corrected.ifBlank { item.correctedText }
+            val chinese = item.translation.ifBlank { aiText }
+            val alias = when {
+                item.translation.isBlank() -> item.chineseAlias
+                SavePairing.sameChinese(item.translation, aiText) -> item.chineseAlias
+                else -> aiText
+            }
             runCatching {
                 MemoryRepository.updateItemAi(
-                    item.id,
-                    processed.corrected,
-                    processed.translation,
-                    MemoryItem.STATUS_DONE
+                    item.id, corrected, chinese, alias, MemoryItem.STATUS_DONE
                 )
             }.isSuccess
         } else {
@@ -287,6 +350,7 @@ class MemoryLibraryActivity : AppCompatActivity() {
                     item.id,
                     item.correctedText,
                     item.translation,
+                    item.chineseAlias,
                     MemoryItem.STATUS_FAILED
                 )
             }
@@ -401,8 +465,12 @@ class MemoryLibraryActivity : AppCompatActivity() {
                 tvOriginal.text = "英文：${item.originalText}"
                 tvCorrected.text =
                     if (item.correctedText.isBlank()) "修正：—" else "修正：${item.correctedText}"
-                tvTranslation.text =
-                    if (item.translation.isBlank()) "中文：—" else "中文：${item.translation}"
+                tvTranslation.text = buildString {
+                    append(if (item.translation.isBlank()) "中文：—" else "中文：${item.translation}")
+                    if (item.chineseAlias.isNotBlank()) {
+                        append("\nAI别名：").append(item.chineseAlias)
+                    }
+                }
                 btnReprocess.visibility =
                     if (item.status == MemoryItem.STATUS_DONE) View.GONE else View.VISIBLE
                 btnReprocess.setOnClickListener { reprocessItem(item) }

@@ -51,9 +51,10 @@ interface MemoryDao {
     @Query("SELECT * FROM memory_items ORDER BY createdAt DESC, id DESC")
     suspend fun getAllItems(): List<MemoryItem>
 
+    /** 待补全：状态待处理/失败，或中文为空（V4.3 旧记录中文未存上也要补）。 */
     @Query(
         "SELECT * FROM memory_items WHERE status = :pending OR status = :failed " +
-            "ORDER BY createdAt ASC, id ASC"
+            "OR TRIM(translation) = '' ORDER BY createdAt ASC, id ASC"
     )
     suspend fun getPendingItems(pending: String, failed: String): List<MemoryItem>
 
@@ -62,17 +63,32 @@ interface MemoryDao {
 
     @Query(
         "UPDATE memory_items SET correctedText = :corrected, translation = :translation, " +
+            "chineseAlias = :chineseAlias, " +
             "status = :status, aiProcessed = CASE WHEN :status = 'DONE' THEN 1 ELSE 0 END " +
             "WHERE id = :id"
     )
-    suspend fun updateItemAi(id: Long, corrected: String, translation: String, status: String)
+    suspend fun updateItemAi(
+        id: Long, corrected: String, translation: String, chineseAlias: String, status: String
+    )
+
+    /** V4.3 保存后异步补 AI 别名（页面中文已存、AI 翻译后到时）。 */
+    @Query("UPDATE memory_items SET chineseAlias = :chineseAlias WHERE id = :id")
+    suspend fun updateItemAlias(id: Long, chineseAlias: String)
+
+    /** V4.3 防重复保存：同会话同英文同中文只存一条。 */
+    @Query(
+        "SELECT * FROM memory_items WHERE sessionId = :sessionId AND " +
+            "(originalText = :english OR correctedText = :english) AND translation = :chinese " +
+            "LIMIT 1"
+    )
+    suspend fun findDuplicate(sessionId: Long, english: String, chinese: String): MemoryItem?
 
     /** V4 记忆库编辑：修改中英文对应，立即影响中文检索。 */
     @Query(
         "UPDATE memory_items SET originalText = :english, correctedText = :english, " +
-            "translation = :chinese, status = 'DONE' WHERE id = :id"
+            "translation = :chinese, chineseAlias = :chineseAlias, status = 'DONE' WHERE id = :id"
     )
-    suspend fun updateItemPair(id: Long, english: String, chinese: String)
+    suspend fun updateItemPair(id: Long, english: String, chinese: String, chineseAlias: String)
 
     @Query("DELETE FROM memory_items WHERE id = :id")
     suspend fun deleteItemRow(id: Long)

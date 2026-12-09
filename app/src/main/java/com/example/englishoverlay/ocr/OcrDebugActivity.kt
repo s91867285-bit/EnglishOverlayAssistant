@@ -56,6 +56,8 @@ val rec = AppState.recitationDebug.value
 sb.appendLine("【背诵辅助 V4】模式：${if (AppState.recitationMode.value) "开" else "关"}")
 sb.appendLine("识别中文：${rec.recognizedChinese.ifBlank { "（无）" }}")
 sb.appendLine("匹配记录中文：${rec.matchedChinese.ifBlank { "（无）" }}（条目ID ${rec.matchedItemId}）")
+sb.appendLine("命中来源：${rec.matchedSource.ifBlank { "（无）" }}（页面中文/AI别名）")
+sb.appendLine("当前页面中文：${AppState.pageChineseText.value.ifBlank { "（无）" }}")
 sb.appendLine("所选英文：${rec.selectedEnglish.ifBlank { "（无）" }}")
 sb.appendLine("匹配置信度：${(rec.confidence * 100).toInt()}% 级别：${rec.level} 方式：${rec.method}")
 sb.appendLine("是否触发朗读：${if (rec.spoken) "是" else "否"} 待确认：${rec.pendingConfirm}")
