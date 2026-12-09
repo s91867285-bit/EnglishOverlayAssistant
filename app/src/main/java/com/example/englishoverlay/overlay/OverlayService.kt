@@ -111,11 +111,11 @@ class OverlayService : Service() {
     private var tvTranslation: TextView? = null
     private var tvAiStatus: TextView? = null
     private var btnPlay: Button? = null
-    private var btnReRecognize: ImageButton? = null
+    private var btnReRecognize: Button? = null
     private var btnMemory: Button? = null
     private var btnRecitation: Button? = null
-    private var btnCollapse: ImageButton? = null
-    private var btnClose: ImageButton? = null
+    private var btnCollapse: Button? = null
+    private var btnClose: Button? = null
     private var capsuleBar: GlassCapsuleBar? = null
     // 深夜词典新增控件
     private var vTopBar: View? = null
@@ -351,10 +351,10 @@ class OverlayService : Service() {
             setTextColor(token(R.color.text_1))
             background = GradientDrawable(
                 GradientDrawable.Orientation.TL_BR,
-                intArrayOf(0xFF3A4A6E.toInt(), token(R.color.panel_solid), 0xFF11182A.toInt())
+                intArrayOf(0xB38FA5C4.toInt(), 0x8C3D4F6E.toInt(), 0x99141E30.toInt())
             ).apply {
                 shape = GradientDrawable.OVAL
-                setStroke(dp(1).coerceAtLeast(1), token(R.color.outline_strong))
+                setStroke(dp(1).coerceAtLeast(1), 0x73FFFFFF)
             }
             elevation = dp(10).toFloat()
         }
@@ -447,11 +447,13 @@ class OverlayService : Service() {
         capsuleBar?.onDisabledSegment = { index ->
             toast(if (index == 1) "与背诵辅助互斥" else "与记忆模式互斥")
         }
-        listOf(btnPlay, btnMemory, btnRecitation).forEach { btn ->
-            btn?.let { it.background = null; it.stateListAnimator = null; it.elevation = 0f }
-        }
-        setSegmentIcon(btnMemory, R.drawable.ic_bookmark, R.color.text_1)
-        setSegmentIcon(btnRecitation, R.drawable.ic_mic, R.color.text_1)
+        listOf(btnPlay, btnMemory, btnRecitation, btnReRecognize, btnCollapse, btnClose)
+            .forEach { btn ->
+                btn?.let {
+                    it.background = null; it.stateListAnimator = null; it.elevation = 0f
+                    it.setCompoundDrawables(null, null, null, null)
+                }
+            }
         refreshPlayButton()
         refreshMemoryButton()
         refreshRecitationButton()
@@ -565,7 +567,7 @@ class OverlayService : Service() {
                 dot = if (st == AiStatus.FAILED) R.drawable.dot_danger else R.drawable.dot_mint
                 text = aiStatusText(st)
             }
-            else -> { dot = R.drawable.dot_gray; text = "本地词典" }
+            else -> { dot = R.drawable.dot_gray; text = "AI未启用" }
         }
         vStatusDot?.setBackgroundResource(dot)
         tvAiStatus?.text = text
@@ -978,17 +980,14 @@ class OverlayService : Service() {
     private fun refreshRecitationButton() {
         val on = AppState.recitationMode.value
         val blocked = AppState.memoryMode.value && !on
-        btnRecitation?.text = if (on) "结束背诵" else "背诵"
-        btnRecitation?.setTextColor(token(when {
-            on -> R.color.ice; blocked -> R.color.text_3; else -> R.color.text_1
-        }))
-        btnRecitation?.alpha = if (blocked) 0.45f else 1f
-        setSegmentIcon(btnRecitation, R.drawable.ic_mic, when {
-            on -> R.color.ice; blocked -> R.color.text_3; else -> R.color.text_1
+        btnRecitation?.text = if (on) "结束背诵" else "背诵辅助"
+        btnRecitation?.setTextColor(when {
+            blocked -> 0xFF8A93A6.toInt(); on -> 0xFFFFE082.toInt(); else -> 0xFFFFD34D.toInt()
         })
+        btnRecitation?.alpha = if (blocked) 0.45f else 1f
         capsuleBar?.setSegmentStyle(2,
-            fill = if (on) token(R.color.ice_soft) else null,
-            stroke = if (on) token(R.color.ice) else null)
+            fill = if (on) 0x33FFD34D else null,
+            stroke = if (on) 0x99FFD34D.toInt() else null)
         capsuleBar?.setSegmentDisabled(2, blocked)
     }
 
@@ -1063,17 +1062,14 @@ class OverlayService : Service() {
     private fun refreshMemoryButton() {
         val on = AppState.memoryMode.value
         val blocked = AppState.recitationMode.value && !on
-        btnMemory?.text = if (on) "结束记忆" else "记忆"
-        btnMemory?.setTextColor(token(when {
-            on -> R.color.accent; blocked -> R.color.text_3; else -> R.color.text_1
-        }))
-        btnMemory?.alpha = if (blocked) 0.45f else 1f
-        setSegmentIcon(btnMemory, R.drawable.ic_bookmark, when {
-            on -> R.color.accent; blocked -> R.color.text_3; else -> R.color.text_1
+        btnMemory?.text = if (on) "结束记忆" else "开始记忆"
+        btnMemory?.setTextColor(when {
+            blocked -> 0xFF8A93A6.toInt(); on -> 0xFFA7F3F0.toInt(); else -> 0xFF6FE3E0.toInt()
         })
+        btnMemory?.alpha = if (blocked) 0.45f else 1f
         capsuleBar?.setSegmentStyle(1,
-            fill = if (on) token(R.color.accent_soft) else null,
-            stroke = if (on) token(R.color.accent) else null)
+            fill = if (on) 0x336FE3E0 else null,
+            stroke = if (on) 0x996FE3E0.toInt() else null)
         capsuleBar?.setSegmentDisabled(1, blocked)
     }
 
@@ -1082,26 +1078,26 @@ class OverlayService : Service() {
         val speech = runCatching { SpeechHub.manager }.getOrNull()
         val speaking = speech?.isSpeaking?.value == true
         val paused = speech?.isPaused?.value == true
-        // 朗读段恒 accent 实心 + on_accent 字/图标；状态只变文案与图标。
-        capsuleBar?.setSegmentStyle(0, fill = token(R.color.accent), stroke = null)
-        btn.setTextColor(token(R.color.on_accent))
+        // 旧版玻璃胶囊：朗读白字无段底，状态只变文案。
+        capsuleBar?.setSegmentStyle(0, fill = null, stroke = null)
+        btn.setTextColor(0xFFFFFFFF.toInt())
         when {
             AppState.recitationMode.value -> {
                 val pending = AppState.recitationDebug.value.pendingConfirm
-                btn.text = if (pending) "确认朗读" else "朗读"
+                btn.text = if (pending) "确认朗读" else "▶ 朗读"
                 setPlayIcon(btn, kind = if (speaking) 2 else 0)
             }
             AppState.memoryMode.value -> {
                 btn.text = when {
                     savingText != null && savingWaitingAi -> "等待翻译…"
                     savingText != null -> "保存中…"
-                    else -> "朗读并记忆"
+                    else -> "▶ 朗读并记忆"
                 }
                 setPlayIcon(btn, kind = if (speaking) 2 else 0)
             }
-            speaking -> { btn.text = "暂停"; setPlayIcon(btn, kind = 2) }
-            paused -> { btn.text = "继续"; setPlayIcon(btn, kind = 1) }
-            else -> { btn.text = "朗读"; setPlayIcon(btn, kind = 0) }
+            speaking -> { btn.text = "❚❚ 暂停"; setPlayIcon(btn, kind = 2) }
+            paused -> { btn.text = "▶ 继续"; setPlayIcon(btn, kind = 1) }
+            else -> { btn.text = "▶ 朗读"; setPlayIcon(btn, kind = 0) }
         }
         // 播放中：均衡器动画（kind=2）+ 原文下 accent 进度细线；
         // 无 TTS 进度分数可得，细线作状态指示（不伪造百分比）。
@@ -1126,16 +1122,10 @@ class OverlayService : Service() {
 
     /** kind: 0=ic_volume 1=ic_play 2=均衡器（播放中）。图标 20dp 置于标签上方。 */
     private fun setPlayIcon(btn: Button, kind: Int) {
-        if (kind == playIconKind && btn.compoundDrawables[1] != null) return
+        // 旧版样式：播放符号在文案内（▶/❚❚），无上方图标。
+        if (kind == playIconKind) return
         playIconKind = kind
-        val icon: Drawable = when (kind) {
-            1 -> tintedIcon(R.drawable.ic_play, R.color.on_accent)
-            2 -> equalizerDrawable
-            else -> tintedIcon(R.drawable.ic_volume, R.color.on_accent)
-        }
-        icon.setBounds(0, 0, dp(20), dp(20))
-        btn.setCompoundDrawables(null, icon, null, null)
-        btn.compoundDrawablePadding = dp(2)
+        btn.setCompoundDrawables(null, null, null, null)
     }
 
     private fun tintedIcon(resId: Int, colorRes: Int): Drawable {
@@ -1871,9 +1861,9 @@ class OverlayService : Service() {
             .onFailure { Log.w(TAG, "updateViewLayout failed", it) }
     }
 
-    /** 深夜词典：面板宽 min(92% 屏宽, 360dp)。 */
+    /** 旧版矮胖面板：宽约 82% 屏宽（上限 400dp）。 */
     private fun panelWidth(): Int =
-        min((screenWidth() * 0.92f).toInt(), dp(360)).coerceAtLeast(dp(280))
+        min((screenWidth() * 0.82f).toInt(), dp(400)).coerceAtLeast(dp(300))
 
     private fun screenWidth(): Int = resources.displayMetrics.widthPixels
 
@@ -2231,14 +2221,14 @@ class GlassCapsuleBar @JvmOverloads constructor(
         style = Paint.Style.STROKE; strokeWidth = dpF(3f); color = Color.WHITE
     }
     private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE; strokeWidth = dpF(1f); color = colOutline
+        style = Paint.Style.STROKE; strokeWidth = dpF(1f); color = 0x66FFFFFF
     }
     private val segFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val segStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE; strokeWidth = dpF(1f)
     }
     private val dividerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE; strokeWidth = dpF(1f); color = colOutline
+        style = Paint.Style.STROKE; strokeWidth = dpF(1f); color = 0x40FFFFFF
     }
     // 滑块：纯色半透明填充 + 实线描边（无渐变高光）
     private val lensPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -2273,7 +2263,7 @@ class GlassCapsuleBar @JvmOverloads constructor(
         // 操作栏玻璃底：上亮下暗墨蓝渐变（全不透明，不透字）
         barGradient = LinearGradient(
             0f, 0f, 0f, h.toFloat(),
-            intArrayOf(0xFF27334F.toInt(), colSurface2, 0xFF131A2C.toInt()),
+            intArrayOf(0x8C5A6E8C.toInt(), 0x732E3D57, 0x80141E30.toInt()),
             floatArrayOf(0f, 0.5f, 1f), Shader.TileMode.CLAMP
         )
         // 透镜玻璃填充：单位高度渐变，绘制时 Matrix 缩放/平移到透镜矩形
@@ -2287,7 +2277,7 @@ class GlassCapsuleBar @JvmOverloads constructor(
             floatArrayOf(0f, 0.45f, 1f), Shader.TileMode.CLAMP
         )
         clipPath.reset()
-        clipPath.addRoundRect(capsuleRect, dpF(16f), dpF(16f), Path.Direction.CW)
+        clipPath.addRoundRect(capsuleRect, h / 2f, h / 2f, Path.Direction.CW)
     }
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
@@ -2408,7 +2398,7 @@ class GlassCapsuleBar @JvmOverloads constructor(
         val frameStartNanos = if (animationHint.isActive) System.nanoTime() else 0L
         super.onDraw(canvas)
         if (width == 0 || height == 0) return
-        val corner = dpF(16f)
+        val corner = height / 2f
         // 玻璃操作栏底（墨蓝渐变）+ 顶部高光线 + outline 描边
         fillPaint.shader = barGradient
         canvas.drawRoundRect(capsuleRect, corner, corner, fillPaint)
@@ -3004,7 +2994,7 @@ class GlassPanelLayout @JvmOverloads constructor(
         if (w == 0 || h == 0) return
         rect.set(0f, 0f, w.toFloat(), h.toFloat())
         clipPath.reset()
-        clipPath.addRoundRect(rect, dpF(22f), dpF(22f), Path.Direction.CW)
+        clipPath.addRoundRect(rect, dpF(24f), dpF(24f), Path.Direction.CW)
         topGradient = LinearGradient(
             0f, 0f, 0f, h * 0.55f,
             intArrayOf(
@@ -3052,7 +3042,7 @@ class GlassPanelLayout @JvmOverloads constructor(
         if (rimGlow > 0.01f) {
             rect.set(dpF(0.75f), dpF(0.75f), width - dpF(0.75f), height - dpF(0.75f))
             rimPaint.alpha = (rimGlow * 170f).toInt()
-            canvas.drawRoundRect(rect, dpF(22f), dpF(22f), rimPaint)
+            canvas.drawRoundRect(rect, dpF(24f), dpF(24f), rimPaint)
         }
     }
 

@@ -1,55 +1,65 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 深夜词典展开面板：宽 min(92%屏宽,360dp)（OverlayService.panelWidth），
-     bg_panel ≥96% 不透明 22dp 圆角 + 1dp outline，下层文字绝不透出；
-     V5.2 恢复 V4.6 玻璃动效质感（高光/扫光/边缘光由 GlassPanelLayout 绘制，底仍 ≥96% 不透明不透字）。标题栏 44dp（可拖）+ 状态胶囊 + 三个 40dp 图标按钮；
-     原文/译文同一卡内、内容区内滚（最大 40% 屏高，MaxHeightScrollView）；
-     底部 56dp 三等分操作栏（GlassCapsuleBar 保留真跟手滑动物理，视觉纯色）。
-     段位固定：0朗读 1记忆 2背诵（OverlayService 下标）。 -->
+<!-- V5.3 旧版玻璃悬浮面板（用户截图样式）：半透明玻璃底（bg_panel，下层可透出）、
+     标题行「英语助手」白粗体 + 右状态胶囊徽章；原文/译文各独立胶囊框
+     （英文白字 / 中文薄荷绿）；底部连体椭圆胶囊六按钮一排
+     （▶朗读白 / 开始记忆青 / 背诵辅助黄 / ↻刷新 / 收起白 / 关闭粉红），
+     GlassCapsuleBar 真跟手透镜手感全保留。段位：0朗读 1记忆 2背诵 3刷新 4收起 5关闭。
+     宽约 82% 屏宽矮胖型（OverlayService.panelWidth），标题栏可拖、不吸附。 -->
 <com.example.englishoverlay.overlay.GlassPanelLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/panelRoot"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:background="@drawable/bg_panel"
     android:clipToOutline="true"
-    android:orientation="vertical">
+    android:orientation="vertical"
+    android:paddingStart="12dp"
+    android:paddingTop="10dp"
+    android:paddingEnd="12dp"
+    android:paddingBottom="12dp">
 
     <View
         android:id="@+id/vTopBar"
         android:layout_width="match_parent"
         android:layout_height="2dp"
+        android:layout_marginBottom="6dp"
         android:background="@color/accent"
         android:visibility="gone" />
 
     <LinearLayout
         android:id="@+id/panelHeader"
         android:layout_width="match_parent"
-        android:layout_height="44dp"
+        android:layout_height="wrap_content"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingStart="16dp"
-        android:paddingEnd="4dp">
+        android:paddingStart="4dp"
+        android:paddingEnd="2dp"
+        android:paddingBottom="8dp">
 
         <TextView
             android:id="@+id/tvTitle"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:fontFamily="sans-serif-medium"
             android:text="英语助手"
-            android:textColor="@color/text_2"
-            android:textSize="14sp" />
+            android:textColor="#FFFFFF"
+            android:textSize="17sp"
+            android:textStyle="bold" />
+
+        <View
+            android:layout_width="0dp"
+            android:layout_height="1dp"
+            android:layout_weight="1" />
 
         <LinearLayout
             android:id="@+id/statusChip"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginStart="8dp"
-            android:background="@drawable/bg_chip"
+            android:background="@drawable/bg_glass_chip"
             android:gravity="center_vertical"
             android:orientation="horizontal"
-            android:paddingStart="8dp"
-            android:paddingTop="3dp"
-            android:paddingEnd="8dp"
-            android:paddingBottom="3dp">
+            android:paddingStart="10dp"
+            android:paddingTop="4dp"
+            android:paddingEnd="10dp"
+            android:paddingBottom="4dp">
 
             <View
                 android:id="@+id/vStatusDot"
@@ -64,55 +74,18 @@
                 android:layout_marginStart="5dp"
                 android:ellipsize="end"
                 android:maxLines="1"
-                android:text="本地词典"
-                android:textColor="@color/text_2"
-                android:textSize="11sp" />
+                android:text="AI未启用"
+                android:textColor="#E8EEF7"
+                android:textSize="12sp" />
         </LinearLayout>
-
-        <View
-            android:layout_width="0dp"
-            android:layout_height="1dp"
-            android:layout_weight="1" />
-
-        <ImageButton
-            android:id="@+id/btnReRecognize"
-            android:layout_width="40dp"
-            android:layout_height="40dp"
-            android:background="@android:color/transparent"
-            android:contentDescription="重新识别"
-            android:padding="10dp"
-            android:src="@drawable/ic_refresh"
-            android:tint="@color/text_2" />
-
-        <ImageButton
-            android:id="@+id/btnCollapse"
-            android:layout_width="40dp"
-            android:layout_height="40dp"
-            android:background="@android:color/transparent"
-            android:contentDescription="收起"
-            android:padding="10dp"
-            android:src="@drawable/ic_chevron_down"
-            android:tint="@color/text_2" />
-
-        <ImageButton
-            android:id="@+id/btnClose"
-            android:layout_width="40dp"
-            android:layout_height="40dp"
-            android:background="@android:color/transparent"
-            android:contentDescription="关闭"
-            android:padding="10dp"
-            android:src="@drawable/ic_close"
-            android:tint="@color/text_2" />
     </LinearLayout>
 
     <LinearLayout
         android:id="@+id/errorBar"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginStart="12dp"
-        android:layout_marginEnd="12dp"
-        android:layout_marginBottom="4dp"
-        android:background="@drawable/bg_accent_soft"
+        android:layout_marginBottom="6dp"
+        android:background="@drawable/bg_glass_box"
         android:gravity="center_vertical"
         android:minHeight="28dp"
         android:orientation="horizontal"
@@ -127,7 +100,7 @@
             android:layout_weight="1"
             android:ellipsize="end"
             android:maxLines="1"
-            android:textColor="@color/accent"
+            android:textColor="#FFD34D"
             android:textSize="12sp" />
 
         <Button
@@ -142,7 +115,7 @@
             android:paddingEnd="8dp"
             android:stateListAnimator="@null"
             android:text="重试"
-            android:textColor="@color/accent"
+            android:textColor="#FFD34D"
             android:textSize="12sp" />
     </LinearLayout>
 
@@ -156,19 +129,18 @@
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:orientation="vertical"
-            android:paddingStart="16dp"
-            android:paddingTop="4dp"
-            android:paddingEnd="16dp"
-            android:paddingBottom="12dp">
+            android:orientation="vertical">
 
             <LinearLayout
                 android:id="@+id/skeletonBox"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:background="@drawable/bg_glass_box"
                 android:orientation="vertical"
-                android:paddingTop="4dp"
-                android:paddingBottom="4dp"
+                android:paddingStart="14dp"
+                android:paddingTop="12dp"
+                android:paddingEnd="14dp"
+                android:paddingBottom="12dp"
                 android:visibility="gone">
 
                 <View
@@ -191,93 +163,106 @@
                     android:background="@drawable/bg_surface2" />
             </LinearLayout>
 
-            <TextView
-                android:id="@+id/tvEnglish"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:ellipsize="end"
-                android:fontFamily="serif"
-                android:lineSpacingMultiplier="1.45"
-                android:maxLines="3"
-                android:text="把英文放到屏幕上，我来读给你"
-                android:textColor="@color/text_1"
-                android:textSize="18sp" />
-
-            <View
-                android:id="@+id/vPlayProgress"
-                android:layout_width="match_parent"
-                android:layout_height="2dp"
-                android:layout_marginTop="6dp"
-                android:background="@color/accent"
-                android:visibility="gone" />
-
             <LinearLayout
-                android:layout_width="wrap_content"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:orientation="horizontal">
+                android:background="@drawable/bg_glass_box"
+                android:orientation="vertical"
+                android:paddingStart="14dp"
+                android:paddingTop="10dp"
+                android:paddingEnd="14dp"
+                android:paddingBottom="10dp">
 
                 <TextView
-                    android:id="@+id/tvExpand"
-                    android:layout_width="wrap_content"
+                    android:id="@+id/tvEnglish"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:clickable="true"
-                    android:focusable="true"
-                    android:paddingTop="4dp"
-                    android:paddingEnd="12dp"
-                    android:paddingBottom="4dp"
-                    android:text="展开"
-                    android:textColor="@color/accent"
-                    android:textSize="12sp"
+                    android:ellipsize="end"
+                    android:lineSpacingMultiplier="1.3"
+                    android:maxLines="3"
+                    android:text="把英文放到屏幕上，我来读给你"
+                    android:textColor="#FFFFFF"
+                    android:textSize="19sp" />
+
+                <View
+                    android:id="@+id/vPlayProgress"
+                    android:layout_width="match_parent"
+                    android:layout_height="2dp"
+                    android:layout_marginTop="6dp"
+                    android:background="#6FE3E0"
                     android:visibility="gone" />
 
-                <TextView
-                    android:id="@+id/tvRawToggle"
+                <LinearLayout
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:clickable="true"
-                    android:focusable="true"
-                    android:paddingTop="4dp"
-                    android:paddingBottom="4dp"
-                    android:text="AI修正·查看OCR原文"
-                    android:textColor="@color/text_3"
-                    android:textSize="12sp"
-                    android:visibility="gone" />
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/tvExpand"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:paddingTop="4dp"
+                        android:paddingEnd="12dp"
+                        android:paddingBottom="4dp"
+                        android:text="展开"
+                        android:textColor="#6FE3E0"
+                        android:textSize="12sp"
+                        android:visibility="gone" />
+
+                    <TextView
+                        android:id="@+id/tvRawToggle"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:paddingTop="4dp"
+                        android:paddingBottom="4dp"
+                        android:text="AI修正·查看OCR原文"
+                        android:textColor="#C7D2E4"
+                        android:textSize="12sp"
+                        android:visibility="gone" />
+                </LinearLayout>
             </LinearLayout>
 
-            <View
-                android:layout_width="match_parent"
-                android:layout_height="1dp"
-                android:layout_marginTop="10dp"
-                android:layout_marginBottom="10dp"
-                android:background="@color/outline" />
-
-            <TextView
-                android:id="@+id/tvTranslation"
+            <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:lineSpacingMultiplier="1.5"
-                android:text="识别到后自动翻译"
-                android:textColor="@color/ice"
-                android:textSize="16sp" />
+                android:layout_marginTop="8dp"
+                android:background="@drawable/bg_glass_box"
+                android:orientation="vertical"
+                android:paddingStart="14dp"
+                android:paddingTop="10dp"
+                android:paddingEnd="14dp"
+                android:paddingBottom="10dp">
 
-            <TextView
-                android:id="@+id/tvRecitationMeta"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:textColor="@color/text_3"
-                android:textSize="11sp"
-                android:visibility="gone" />
+                <TextView
+                    android:id="@+id/tvTranslation"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:lineSpacingMultiplier="1.4"
+                    android:text="识别到后自动翻译"
+                    android:textColor="#8FF0C8"
+                    android:textSize="16sp" />
+
+                <TextView
+                    android:id="@+id/tvRecitationMeta"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:textColor="#C7D2E4"
+                    android:textSize="11sp"
+                    android:visibility="gone" />
+            </LinearLayout>
         </LinearLayout>
     </com.example.englishoverlay.overlay.MaxHeightScrollView>
 
     <com.example.englishoverlay.overlay.GlassCapsuleBar
         android:id="@+id/capsuleBar"
         android:layout_width="match_parent"
-        android:layout_height="56dp"
-        android:layout_marginStart="12dp"
-        android:layout_marginEnd="12dp"
-        android:layout_marginBottom="12dp">
+        android:layout_height="52dp"
+        android:layout_marginTop="10dp">
 
         <LinearLayout
             android:layout_width="match_parent"
@@ -288,58 +273,104 @@
                 android:id="@+id/btnPlay"
                 android:layout_width="0dp"
                 android:layout_height="match_parent"
-                android:layout_weight="1"
+                android:layout_weight="1.15"
                 android:background="@android:color/transparent"
                 android:ellipsize="none"
                 android:includeFontPadding="false"
                 android:minWidth="0dp"
                 android:paddingStart="2dp"
-                android:paddingTop="6dp"
                 android:paddingEnd="2dp"
-                android:paddingBottom="4dp"
                 android:singleLine="true"
                 android:stateListAnimator="@null"
-                android:text="朗读"
-                android:textColor="@color/on_accent"
-                android:textSize="12sp" />
+                android:text="▶ 朗读"
+                android:textColor="#FFFFFF"
+                android:textSize="14sp"
+                android:textStyle="bold" />
 
             <Button
                 android:id="@+id/btnMemory"
                 android:layout_width="0dp"
                 android:layout_height="match_parent"
-                android:layout_weight="1"
+                android:layout_weight="1.35"
                 android:background="@android:color/transparent"
                 android:ellipsize="none"
                 android:includeFontPadding="false"
                 android:minWidth="0dp"
                 android:paddingStart="2dp"
-                android:paddingTop="6dp"
                 android:paddingEnd="2dp"
-                android:paddingBottom="4dp"
                 android:singleLine="true"
                 android:stateListAnimator="@null"
-                android:text="记忆"
-                android:textColor="@color/text_1"
-                android:textSize="12sp" />
+                android:text="开始记忆"
+                android:textColor="#6FE3E0"
+                android:textSize="14sp" />
 
             <Button
                 android:id="@+id/btnRecitation"
                 android:layout_width="0dp"
                 android:layout_height="match_parent"
-                android:layout_weight="1"
+                android:layout_weight="1.35"
                 android:background="@android:color/transparent"
                 android:ellipsize="none"
                 android:includeFontPadding="false"
                 android:minWidth="0dp"
                 android:paddingStart="2dp"
-                android:paddingTop="6dp"
                 android:paddingEnd="2dp"
-                android:paddingBottom="4dp"
                 android:singleLine="true"
                 android:stateListAnimator="@null"
-                android:text="背诵"
-                android:textColor="@color/text_1"
-                android:textSize="12sp" />
+                android:text="背诵辅助"
+                android:textColor="#FFD34D"
+                android:textSize="14sp" />
+
+            <Button
+                android:id="@+id/btnReRecognize"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="0.55"
+                android:background="@android:color/transparent"
+                android:ellipsize="none"
+                android:includeFontPadding="false"
+                android:minWidth="0dp"
+                android:paddingStart="2dp"
+                android:paddingEnd="2dp"
+                android:singleLine="true"
+                android:stateListAnimator="@null"
+                android:text="↻"
+                android:textColor="#FFFFFF"
+                android:textSize="17sp" />
+
+            <Button
+                android:id="@+id/btnCollapse"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="0.8"
+                android:background="@android:color/transparent"
+                android:ellipsize="none"
+                android:includeFontPadding="false"
+                android:minWidth="0dp"
+                android:paddingStart="2dp"
+                android:paddingEnd="2dp"
+                android:singleLine="true"
+                android:stateListAnimator="@null"
+                android:text="收起"
+                android:textColor="#FFFFFF"
+                android:textSize="14sp" />
+
+            <Button
+                android:id="@+id/btnClose"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="0.8"
+                android:background="@android:color/transparent"
+                android:ellipsize="none"
+                android:includeFontPadding="false"
+                android:minWidth="0dp"
+                android:paddingStart="2dp"
+                android:paddingEnd="2dp"
+                android:singleLine="true"
+                android:stateListAnimator="@null"
+                android:text="关闭"
+                android:textColor="#FF9EBB"
+                android:textSize="14sp" />
         </LinearLayout>
     </com.example.englishoverlay.overlay.GlassCapsuleBar>
 </com.example.englishoverlay.overlay.GlassPanelLayout>
