@@ -25,7 +25,7 @@
             android:layout_height="wrap_content"
             android:layout_weight="1"
             android:text="英语助手"
-            android:textColor="#E8F4FF"
+            android:textColor="#FFFFFF"
             android:textSize="16sp"
             android:textStyle="bold" />
 
@@ -39,7 +39,7 @@
             android:paddingEnd="10dp"
             android:paddingBottom="4dp"
             android:text="等待识别"
-            android:textColor="#7DD3FC"
+            android:textColor="#BAE6FD"
             android:textSize="12sp" />
     </LinearLayout>
 
@@ -73,7 +73,7 @@
         android:padding="12dp"
         android:scrollbars="vertical"
         android:text="暂无翻译"
-        android:textColor="#A5F3C5"
+        android:textColor="#BBF7D0"
         android:textSize="15sp" />
 
     <!-- 第一行：朗读（主按钮） -->

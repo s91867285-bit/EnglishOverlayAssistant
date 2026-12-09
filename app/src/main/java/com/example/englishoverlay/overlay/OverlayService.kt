@@ -28,6 +28,7 @@ import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
@@ -248,16 +249,13 @@ class OverlayService : Service() {
         val params = baseParams(panelWidth(), WindowManager.LayoutParams.WRAP_CONTENT).apply {
             x = ((screenWidth() - panelWidth()) / 2).coerceAtLeast(0)
             y = dp(110)
-            // API 31+ 真毛玻璃：模糊面板后方内容；低版本靠半透明渐变模拟。
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                flags = flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
-                blurBehindRadius = dp(36)
-            }
+            // 不使用 FLAG_BLUR_BEHIND：部分机型会把模糊扩散到整屏并阻挡背景触摸。
+            // 窗口只占面板自身区域 + FLAG_NOT_TOUCH_MODAL（见 baseParams），
+            // 背景保持清晰且可正常触屏；玻璃感由面板内半透明渐变/高光模拟。
+            dimAmount = 0f
         }
-        // 拖标题栏移动面板。
-        attachDrag(view.findViewById(R.id.panelHeader), params, onClick = null, onMoved = {
-            panelView?.let { safeUpdateLayout(it, params) }
-        })
+        // 整个面板非按钮区域可拖动（标题栏/英文/翻译/空白区），按钮点击不受影响。
+        attachPanelDrag(view, params)
         view.visibility = View.GONE
         panelView = view
         panelParams = params
@@ -782,6 +780,58 @@ class OverlayService : Service() {
     }
 
 
+    /**
+     * 整面板拖动：递归给所有非 Button 子视图挂同一拖动监听。
+     * 超过阈值才移动窗口（任意位置停留、不吸附、边界钳制）；
+     * 未超阈值的点按不做任何事，按钮未挂监听，点击照常触发。
+     */
+    private fun attachPanelDrag(root: View, params: WindowManager.LayoutParams) {
+        var downRawX = 0f
+        var downRawY = 0f
+        var startX = 0
+        var startY = 0
+        var dragging = false
+        val listener = View.OnTouchListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downRawX = event.rawX
+                    downRawY = event.rawY
+                    startX = params.x
+                    startY = params.y
+                    dragging = false
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = event.rawX - downRawX
+                    val dy = event.rawY - downRawY
+                    if (!dragging && abs(dx) + abs(dy) > dp(10)) dragging = true
+                    if (dragging) {
+                        val panelH = panelView?.height?.takeIf { it > 0 } ?: dp(320)
+                        params.x = (startX + dx).toInt()
+                            .coerceIn(0, (screenWidth() - params.width).coerceAtLeast(0))
+                        params.y = (startY + dy).toInt()
+                            .coerceIn(0, (screenHeight() - panelH).coerceAtLeast(0))
+                        panelView?.let { safeUpdateLayout(it, params) }
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    dragging = false
+                    true
+                }
+                else -> false
+            }
+        }
+        fun bind(view: View) {
+            if (view is Button) return
+            view.setOnTouchListener(listener)
+            if (view is ViewGroup) {
+                for (i in 0 until view.childCount) bind(view.getChildAt(i))
+            }
+        }
+        bind(root)
+    }
+
     /** 按钮液态按压：收缩 + 高光扫过，松开弹簧回弹（不消费事件，点击照常触发）。 */
     private fun attachElastic(button: Button) {
         button.setOnTouchListener { view, event ->
@@ -866,7 +916,7 @@ class OverlayService : Service() {
 /**
  * Liquid Glass 面板：半透明渐变填充 + 顶部高光 + 边缘折射双描边
  * （外圈上/左亮、底部暗，内圈暗边），展开时一道高光扫过（[sheen] 0..1，-1 为无）。
- * 静止时不动画、不重绘；真背景模糊由窗口 FLAG_BLUR_BEHIND（API 31+）提供。
+ * 静止时不动画、不重绘；不用窗口背景模糊（会扩散整屏并挡触摸），玻璃感全靠面板内绘制。
  */
 private class GlassPanelDrawable(
     private val cornerRadiusPx: Float,
@@ -894,20 +944,32 @@ private class GlassPanelDrawable(
             b.left + strokePx, b.top + strokePx,
             b.right - strokePx, b.bottom - strokePx
         )
-        // 半透明玻璃填充（透出窗口背后的真实模糊）
+        // 半透明玻璃填充（更通透，透出面板后方内容但不模糊整屏）
         fillPaint.shader = LinearGradient(
             b.left.toFloat(), b.top.toFloat(), b.right.toFloat(), b.bottom.toFloat(),
             intArrayOf(
-                Color.parseColor("#B82A3B57"),
-                Color.parseColor("#991E2C44"),
-                Color.parseColor("#8C142238")
+                Color.parseColor("#8C3D5878"),
+                Color.parseColor("#732A3F5C"),
+                Color.parseColor("#661A2A44")
             ), null, Shader.TileMode.CLAMP
         )
         canvas.drawRoundRect(rect, cornerRadiusPx, cornerRadiusPx, fillPaint)
         // 顶部玻璃高光
         highlightPaint.shader = LinearGradient(
-            b.left.toFloat(), b.top.toFloat(), b.left.toFloat(), b.top + b.height() * 0.45f,
-            intArrayOf(Color.argb(72, 255, 255, 255), Color.argb(0, 255, 255, 255)),
+            b.left.toFloat(), b.top.toFloat(), b.left.toFloat(), b.top + b.height() * 0.38f,
+            intArrayOf(
+                Color.argb(118, 255, 255, 255),
+                Color.argb(38, 255, 255, 255),
+                Color.argb(0, 255, 255, 255)
+            ), floatArrayOf(0f, 0.35f, 1f),
+            null, Shader.TileMode.CLAMP
+        )
+        canvas.drawRoundRect(rect, cornerRadiusPx, cornerRadiusPx, highlightPaint)
+        // 底部焦散：下边缘一道柔和的青白反光，模拟光线穿过玻璃底部汇聚。
+        highlightPaint.shader = LinearGradient(
+            b.left.toFloat(), b.bottom - b.height() * 0.22f,
+            b.left.toFloat(), b.bottom.toFloat(),
+            intArrayOf(Color.argb(0, 165, 243, 252), Color.argb(52, 165, 243, 252)),
             null, Shader.TileMode.CLAMP
         )
         canvas.drawRoundRect(rect, cornerRadiusPx, cornerRadiusPx, highlightPaint)
@@ -937,9 +999,9 @@ private class GlassPanelDrawable(
         rimPaint.shader = LinearGradient(
             b.left.toFloat(), b.top.toFloat(), b.right.toFloat(), b.bottom.toFloat(),
             intArrayOf(
-                Color.argb(215, 255, 255, 255),
-                Color.argb(110, 186, 230, 253),
-                Color.argb(45, 15, 23, 42)
+                Color.argb(255, 255, 255, 255),
+                Color.argb(165, 186, 230, 253),
+                Color.argb(70, 15, 23, 42)
             ), null, Shader.TileMode.CLAMP
         )
         canvas.drawRoundRect(rect, cornerRadiusPx, cornerRadiusPx, rimPaint)
@@ -1012,9 +1074,9 @@ private class LiquidGlassBallDrawable : Drawable() {
                 )
             } else {
                 intArrayOf(
-                    Color.parseColor("#CC67E8F9"),
-                    Color.parseColor("#A60EA5E9"),
-                    Color.parseColor("#B35B21B6")
+                    Color.parseColor("#B38EEBFF"),
+                    Color.parseColor("#8C38BDF8"),
+                    Color.parseColor("#995B21B6")
                 )
             },
             floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP
@@ -1043,7 +1105,7 @@ private class LiquidGlassBallDrawable : Drawable() {
         // 镜面高光（随拖动移动的椭圆亮斑）
         specularPaint.shader = RadialGradient(
             hx, hy, r * 0.42f,
-            intArrayOf(Color.argb(215, 255, 255, 255), Color.argb(0, 255, 255, 255)),
+            intArrayOf(Color.argb(245, 255, 255, 255), Color.argb(0, 255, 255, 255)),
             null, Shader.TileMode.CLAMP
         )
         canvas.save()
@@ -1117,7 +1179,7 @@ private class LiquidGlassButtonDrawable(
         canvas.drawRoundRect(rect, cornerRadiusPx, cornerRadiusPx, fillPaint)
         highlightPaint.shader = LinearGradient(
             b.left.toFloat(), b.top.toFloat(), b.left.toFloat(), b.top + b.height() * 0.55f,
-            intArrayOf(Color.argb(66, 255, 255, 255), Color.argb(0, 255, 255, 255)),
+            intArrayOf(Color.argb(104, 255, 255, 255), Color.argb(0, 255, 255, 255)),
             null, Shader.TileMode.CLAMP
         )
         canvas.drawRoundRect(rect, cornerRadiusPx, cornerRadiusPx, highlightPaint)
