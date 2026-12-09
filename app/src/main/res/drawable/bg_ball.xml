@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- V5.2 玻璃悬浮球底：径向渐变全不透明，高光层由 GlassBallLayout 绘制。 -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="oval">
-    <solid android:color="@color/panel_solid"/>
-    <stroke android:width="1dp" android:color="@color/outline"/>
+    <gradient android:type="radial" android:gradientRadius="72dp" android:centerX="0.35" android:centerY="0.3" android:startColor="#3A4A6E" android:centerColor="#1E2942" android:endColor="#11182A"/>
+    <stroke android:width="1dp" android:color="@color/outline_strong"/>
 </shape>

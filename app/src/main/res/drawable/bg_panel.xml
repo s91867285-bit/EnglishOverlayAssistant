@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- V5.2 玻璃面板底：墨蓝渐变但每档 ≥96% 不透明，下层文字不透出；
+     高光/扫光/边缘光由 GlassPanelLayout 在内容之上绘制。 -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
     <corners android:radius="22dp"/>
-    <solid android:color="@color/panel"/>
-    <stroke android:width="1dp" android:color="@color/outline"/>
+    <gradient android:angle="270" android:startColor="#F51D2742" android:centerColor="#F5151C30" android:endColor="#F50F1626" android:type="linear"/>
+    <stroke android:width="1dp" android:color="@color/outline_strong"/>
 </shape>

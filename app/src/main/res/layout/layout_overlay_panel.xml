@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- 深夜词典展开面板：宽 min(92%屏宽,360dp)（OverlayService.panelWidth），
      bg_panel ≥96% 不透明 22dp 圆角 + 1dp outline，下层文字绝不透出；
-     零渐变零高光零玻璃。标题栏 44dp（可拖）+ 状态胶囊 + 三个 40dp 图标按钮；
+     V5.2 恢复 V4.6 玻璃动效质感（高光/扫光/边缘光由 GlassPanelLayout 绘制，底仍 ≥96% 不透明不透字）。标题栏 44dp（可拖）+ 状态胶囊 + 三个 40dp 图标按钮；
      原文/译文同一卡内、内容区内滚（最大 40% 屏高，MaxHeightScrollView）；
      底部 56dp 三等分操作栏（GlassCapsuleBar 保留真跟手滑动物理，视觉纯色）。
      段位固定：0朗读 1记忆 2背诵（OverlayService 下标）。 -->
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<com.example.englishoverlay.overlay.GlassPanelLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/panelRoot"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
@@ -342,4 +342,4 @@
                 android:textSize="12sp" />
         </LinearLayout>
     </com.example.englishoverlay.overlay.GlassCapsuleBar>
-</LinearLayout>
+</com.example.englishoverlay.overlay.GlassPanelLayout>

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- 深夜词典悬浮球：48dp 不透明圆（bg_ball = panel_solid + 1dp outline），
-     中央 24dp 线性图标 ic_a_text；零渐变零高光。
+     中央 24dp 线性图标 ic_a_text；V5.2 恢复玻璃质感（GlassBallLayout 高光/扫光与状态环共存，球体不透明）。
      vRingOuter = 外环状态（识别中 accent 细环旋转 / 记忆 accent 实环 / 背诵 ice 实环，
      由 OverlayService 设置描边 drawable，空闲隐藏）；
      vRingInner = 记忆中右上 accent 小点；vBallHighlight = AI 启用右下 mint 点
@@ -18,7 +18,7 @@
         android:layout_gravity="center"
         android:visibility="gone" />
 
-    <FrameLayout
+    <com.example.englishoverlay.overlay.GlassBallLayout
         android:id="@+id/vBallCore"
         android:layout_width="48dp"
         android:layout_height="48dp"
@@ -34,7 +34,7 @@
             android:contentDescription="英语悬浮助手"
             android:src="@drawable/ic_a_text"
             android:tint="@color/text_1" />
-    </FrameLayout>
+    </com.example.englishoverlay.overlay.GlassBallLayout>
 
     <View
         android:id="@+id/vRingInner"
