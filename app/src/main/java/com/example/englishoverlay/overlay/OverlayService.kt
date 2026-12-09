@@ -28,7 +28,9 @@ import android.util.AttributeSet
 import android.text.method.ScrollingMovementMethod
 import android.util.Log
 import android.view.Gravity
+import android.view.Choreographer
 import android.view.HapticFeedbackConstants
+import android.view.VelocityTracker
 import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.View
@@ -1847,29 +1849,31 @@ private class PlayPauseDrawable(private val sizePx: Int, private val pause: Bool
 }
 
 /**
- * 连体椭圆玻璃胶囊按钮排（V4.3，用户要求：每个按钮连接成一个椭圆形，
- * 按钮之间滑动严格遵循玻璃动效）。
+ * 连体椭圆玻璃胶囊按钮排（V4.3 连体椭圆，V4.4 真跟手滑动重做）。
  *
  * 结构：单一全圆角椭圆玻璃底（半透明渐变 + 折射双描边 + 顶部高光 +
  * 底部焦散），内部六个透明按钮无间隙、无独立圆角，仅细分隔线；
- * 激活段（记忆中/背诵中/朗读状态色）以常驻彩色玻璃晕染区分。
+ * 激活段（记忆中/背诵中/朗读状态色）以常驻彩色玻璃晕染区分，
+ * 与白色滑动 lens 层级分离（晕染在下、lens 在上、文字最上）。
  *
- * 玻璃滑动动效：一块白色玻璃高光滑块（lens）在胶囊内滑动——
- * 按下时从手指处弹性长出并滑到所在按钮，滑动跨按钮时弹簧过冲
- * （Overshoot）跟随，快速滑动时滑块沿运动方向拉伸、高光偏移，
- * 同段内被手指磁吸微偏；松手回弹定格后淡出。静止时零动画零重绘，
- * 只在触摸/滑动/回弹期间 invalidate。
+ * 真跟手滑动（V4.4，修复 V4.3 按段位跳变造成的「瞬移」）：
+ * MOVE 时滑块中心每一帧直接等于手指 x（钳制在胶囊内），段位判定
+ * 只用于松手吸附目标与触发，绝不参与 MOVE 定位；滑块宽度随中心
+ * 位置在相邻按钮宽度之间连续插值；VelocityTracker 速度驱动液态
+ * 拉伸（快滑拉长、慢滑恢复）与高光方向偏移，全部连续平滑。
+ * 按下时滑块在手指处长出并轻微收缩（pressScale 0.97）作触摸反馈；
+ * 松手瞬间立即触发手指所在区域按钮（不等吸附、不需停留），
+ * 同时以手指速度为初速度用弹簧物理（刚度/阻尼积分，带轻微过冲）
+ * 回弹吸附到同一按钮中心，触发与动画并行。
  *
- * 交互语义：按下滑动、松手触发手指停留的按钮（performClick，原
- * OnClickListener 不变）；滑出胶囊松手不触发；单点照常触发。
- * 触摸被胶囊拦截，面板拖动监听不挂胶囊子树，滑动不误拖面板。
+ * 交互语义：移动小且时长短=点击触发按下段；滑动后松手触发吸附到
+ * 的按钮（松手即触发，不等弹簧落定，保证响应）；滑出胶囊松手不
+ * 触发；胶囊拦截触摸、面板拖动监听不挂胶囊子树，不误拖面板。
  *
- * 144 帧优化：onDraw 零分配（Paint/Path/RectF/渐变缓存复用，
- * 尺寸变化才重建，滑块渐变靠 Matrix 变换）；invalidate 只脏滑块
- * 新旧位置并集；ValueAnimator 与 vsync 对齐且动画器实例复用；
- * 滑动期间对窗口 Surface 投高帧率票并开启 ADPF 提示会话
- * （目标帧时长按 min(144, 设备最高刷新率)），结束清票关会话。
- * 玻璃效果（折射/高光/焦散/拉伸/弹簧参数）不降级。
+ * 性能：Choreographer vsync 帧循环只在触摸/弹簧/淡出期间运行，
+ * 静止零动画零重绘；onDraw 零分配（Paint/Path/RectF/渐变缓存，
+ * Matrix 变换 + Paint.alpha）；invalidate 只脏滑块新旧并集；
+ * 滑动期间保留 HighRefresh 高帧率投票 + ADPF 提示，结束清票关会话。
  */
 class GlassCapsuleBar @JvmOverloads constructor(
     context: Context,
@@ -1897,91 +1901,65 @@ class GlassCapsuleBar @JvmOverloads constructor(
     // 段视图缓存（onLayout 时刷新，触摸/绘制不建集合）
     private var segmentViews: Array<View> = emptyArray()
 
-    // 高光滑块状态
+    // ---- 高光滑块状态（V4.4 真跟手状态机） ----
     private var lensCenterX = 0f
     private var lensWidth = 0f
     private var lensAlpha = 0f
     private var lensStretch = 1f
     private var highlightShift = 0f
-    private var targetIndex = -1
+
+    /** 按下收缩反馈：触摸中趋向 0.97，松开回弹 1.0（帧循环平滑）。 */
+    private var pressScale = 1f
+
+    /** 按下长出因子：0.72 -> 1.0，滑块在手指处弹性长出。 */
+    private var growFactor = 1f
+
     private var touching = false
-    private var lastTouchX = 0f
-    private var lastTouchTimeMs = 0L
+    private var downX = 0f
+    private var downY = 0f
+    private var downTimeMs = 0L
+    private var maxMoveDist = 0f
+    private var downIndex = -1
+    private var hoverIndex = -1
+    private var velocityTracker: VelocityTracker? = null
+    private var fingerVelocityX = 0f
+
+    // 弹簧吸附状态（松手后）：中心/宽度以物理积分趋向目标段
+    private var springActive = false
+    private var springTargetX = 0f
+    private var springTargetWidth = 0f
+    private var springVelocity = 0f // px/s，初速度 = 手指松手速度（钳制）
+
+    // 淡出状态（弹簧落定后保持一小段时间再淡出）
+    private var fadeActive = false
+    private var fadeHoldUntilMs = 0L
 
     /** 上一帧滑块脏区左右界（脏区并集 invalidate 用）。 */
     private var lastLensDirtyLeft = -1f
     private var lastLensDirtyRight = -1f
 
+    // Choreographer 帧循环：只在触摸/弹簧/淡出期间运行，静止零重绘。
+    private var frameLoopRunning = false
+    private var lastFrameTimeNanos = 0L
+    private val frameCallback = Choreographer.FrameCallback { frameTimeNanos ->
+        onAnimationFrame(frameTimeNanos)
+    }
+
     /** 是否正在触摸滑动或播放滑块动画（面板展开动画结束清票判断用）。 */
     val isTouchingOrAnimating: Boolean
-        get() = touching || lensAnimator.isRunning || fadeAnimator.isRunning
+        get() = touching || frameLoopRunning
 
-    // 插值器缓存复用，不在每次动画启动时新建
-    private val overshoot16 = OvershootInterpolator(1.6f)
-    private val overshoot19 = OvershootInterpolator(1.9f)
-    private val overshoot22 = OvershootInterpolator(2.2f)
-    private val decelerate = DecelerateInterpolator()
-
-    // 动画器实例复用（起止值存字段，listener 只建一次）：
-    // ValueAnimator 本身与 Choreographer vsync 对齐，144Hz 下逐帧回调。
-    private var lensFromCenter = 0f
-    private var lensToCenter = 0f
-    private var lensFromWidth = 0f
-    private var lensToWidth = 0f
-    private var lensFromAlpha = 0f
-    private var lensFromShift = 0f
-    private var lensSettleMode = false
-    private val lensAnimator: ValueAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-        addUpdateListener { anim ->
-            val f = anim.animatedValue as Float
-            lensCenterX = lensFromCenter + (lensToCenter - lensFromCenter) * f
-            lensWidth = lensFromWidth + (lensToWidth - lensFromWidth) * f
-            lensAlpha = (lensFromAlpha + (1f - lensFromAlpha) * f.coerceIn(0f, 1f))
-                .coerceIn(0f, 1f)
-            if (lensSettleMode) {
-                lensStretch = 1f
-                highlightShift = lensFromShift * (1f - f.coerceIn(0f, 1f))
-            }
-            invalidateLens()
-        }
+    private fun startFrameLoop() {
+        if (frameLoopRunning) return
+        frameLoopRunning = true
+        lastFrameTimeNanos = 0L
+        Choreographer.getInstance().postFrameCallback(frameCallback)
     }
 
-    private var fadeFromAlpha = 0f
-    private val fadeAnimator: ValueAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-        duration = 220
-        addUpdateListener { anim ->
-            val f = anim.animatedValue as Float
-            lensAlpha = fadeFromAlpha * (1f - f)
-            if (lensAlpha <= 0.01f) {
-                lensAlpha = 0f
-                lensStretch = 1f
-                highlightShift = 0f
-            }
-            invalidateLens()
-        }
-        addListener(object : android.animation.AnimatorListenerAdapter() {
-            override fun onAnimationEnd(animation: android.animation.Animator) {
-                // 淡出真正结束（非被新触摸取消）：关 ADPF、清帧率投票，
-                // 静止不常驻高刷/升频。取消时 lensAlpha>0 或 touching，不关。
-                if (lensAlpha <= 0.01f && !touching) {
-                    animationHint.close()
-                    HighRefresh.clearSurfaceFrameRate(this@GlassCapsuleBar)
-                }
-            }
-        })
-    }
-
-    private var decayFromStretch = 1f
-    private var decayFromShift = 0f
-    private val decayAnimator: ValueAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-        duration = 200
-        interpolator = decelerate
-        addUpdateListener { anim ->
-            val f = anim.animatedValue as Float
-            lensStretch = decayFromStretch + (1f - decayFromStretch) * f
-            highlightShift = decayFromShift * (1f - f)
-            invalidateLens()
-        }
+    private fun stopFrameLoop() {
+        if (!frameLoopRunning) return
+        frameLoopRunning = false
+        Choreographer.getInstance().removeFrameCallback(frameCallback)
     }
 
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
@@ -2247,15 +2225,18 @@ class GlassCapsuleBar @JvmOverloads constructor(
         // 玻璃高光滑块（lens）：白玻璃填充 + 折射描边 + 偏移镜面高光 + 底部焦散
         if (lensAlpha > 0.01f && lensWidth > 0f) {
             val a = lensAlpha.coerceIn(0f, 1f)
-            val w = lensWidth * lensStretch
+            val w = lensWidth * lensStretch * pressScale
             val inset = dpF(3f)
+            // 按下收缩：滑块高度随 pressScale 轻微收窄并保持垂直居中
+            val lensH = (height - inset * 2) * pressScale
+            val lensTop = (height - lensH) / 2f
             lensRect.set(
                 (lensCenterX - w / 2f).coerceAtLeast(dpF(2f)),
-                inset,
+                lensTop,
                 (lensCenterX + w / 2f).coerceAtMost(width - dpF(2f)),
-                height - inset
+                lensTop + lensH
             )
-            val lensRadius = (height - inset * 2) / 2f
+            val lensRadius = lensH / 2f
             val alpha255 = (a * 255f).toInt()
             // 基准渐变 Matrix 变换到滑块位置，Paint.alpha 控整体透明度
             lensMatrix.setScale(lensRect.width(), lensRect.height())
@@ -2297,7 +2278,7 @@ class GlassCapsuleBar @JvmOverloads constructor(
         if (frameStartNanos != 0L) animationHint.reportFrame(frameStartNanos)
     }
 
-    // ---------------- 动效 ----------------
+    // ---------------- 动效状态机（V4.4 真跟手） ----------------
 
     /** 滑动动画开始：投高帧率票 + 开 ADPF 会话（幂等）。 */
     private fun beginAnimationHints() {
@@ -2305,52 +2286,161 @@ class GlassCapsuleBar @JvmOverloads constructor(
         animationHint.start()
     }
 
-    /** 弹簧滑动：中心与宽度以 Overshoot 过冲到目标段，透明度快速升满。 */
-    private fun animateLensTo(index: Int, fromX: Float?, durationMs: Long, overshoot: OvershootInterpolator) {
+    /** 动画全部结束：关 ADPF、清帧率投票，静止不常驻高刷/升频。 */
+    private fun endAnimationHints() {
+        animationHint.close()
+        HighRefresh.clearSurfaceFrameRate(this)
+    }
+
+    /** 滑块中心钳制范围：允许贴到胶囊两端附近，超出部分被胶囊裁切呈液态感。 */
+    private fun clampLensCenter(x: Float): Float =
+        x.coerceIn(dpF(20f), (width - dpF(20f)).coerceAtLeast(dpF(20f)))
+
+    /**
+     * 滑块宽度随中心位置连续插值：在相邻段中心之间按位置比例
+     * 在两段宽度间线性过渡，端段外取端段宽度。无跳变。
+     */
+    private fun interpolatedLensWidth(centerX: Float): Float {
+        val segs = segmentViews
+        if (segs.isEmpty()) return dpF(48f)
+        if (segs.size == 1) return segmentLensWidth(0)
+        val firstCenter = segmentCenter(0)
+        val lastCenter = segmentCenter(segs.lastIndex)
+        if (centerX <= firstCenter) return segmentLensWidth(0)
+        if (centerX >= lastCenter) return segmentLensWidth(segs.lastIndex)
+        for (i in 0 until segs.lastIndex) {
+            val c0 = segmentCenter(i)
+            val c1 = segmentCenter(i + 1)
+            if (centerX in c0..c1) {
+                val t = if (c1 > c0) (centerX - c0) / (c1 - c0) else 0f
+                val w0 = segmentLensWidth(i)
+                val w1 = segmentLensWidth(i + 1)
+                return w0 + (w1 - w0) * t
+            }
+        }
+        return segmentLensWidth(segmentIndexAt(centerX).coerceAtLeast(0))
+    }
+
+    /** 速度 -> 目标拉伸：快滑拉长（最高 +32%），慢滑回 1.0。 */
+    private fun stretchForVelocity(velocityX: Float): Float =
+        1f + (abs(velocityX) / 6500f).coerceAtMost(0.32f)
+
+    /** 速度 -> 高光偏移目标：随方向偏移，钳制 ±16dp。 */
+    private fun shiftForVelocity(velocityX: Float): Float =
+        (velocityX * 0.010f).coerceIn(-dpF(16f), dpF(16f))
+
+    /**
+     * vsync 帧循环：触摸中平滑 alpha/收缩/长出/拉伸衰减（位置由
+     * MOVE 直接决定，帧循环不改中心，无磁吸无跳变）；松手后弹簧
+     * 物理积分吸附；落定后保持再淡出；全部结束停循环清投票。
+     */
+    private fun onAnimationFrame(frameTimeNanos: Long) {
+        if (!frameLoopRunning) return
+        val dtSec = if (lastFrameTimeNanos == 0L) {
+            1f / targetFps.coerceAtLeast(30f)
+        } else {
+            ((frameTimeNanos - lastFrameTimeNanos) / 1_000_000_000f)
+                .coerceIn(0.001f, 0.05f)
+        }
+        lastFrameTimeNanos = frameTimeNanos
+
+        // 指数平滑系数（与帧率无关）：k 越大跟随越快
+        fun smooth(current: Float, target: Float, k: Float): Float {
+            val f = 1f - kotlin.math.exp(-k * dtSec)
+            return current + (target - current) * f
+        }
+
+        if (touching) {
+            lensAlpha = smooth(lensAlpha, 1f, 22f)
+            pressScale = smooth(pressScale, 0.97f, 18f)
+            growFactor = smooth(growFactor, 1f, 16f)
+            // 拉伸/高光向当前手指速度目标平滑；手指停住时速度归零自然恢复
+            lensStretch = smooth(lensStretch, stretchForVelocity(fingerVelocityX), 14f)
+            highlightShift = smooth(highlightShift, shiftForVelocity(fingerVelocityX), 14f)
+            lensWidth = interpolatedLensWidth(lensCenterX) * growFactor
+            invalidateLens()
+            Choreographer.getInstance().postFrameCallback(frameCallback)
+            return
+        }
+
+        pressScale = smooth(pressScale, 1f, 16f)
+        growFactor = smooth(growFactor, 1f, 16f)
+
+        if (springActive) {
+            // 弹簧物理：a = k*(target-x) - c*v，半隐式欧拉积分。
+            // k=484（omega=22rad/s），阻尼比 0.72 -> c=31.7，轻微过冲的液态回弹。
+            val stiffness = 484f
+            val damping = 31.7f
+            val accel = stiffness * (springTargetX - lensCenterX) - damping * springVelocity
+            springVelocity += accel * dtSec
+            lensCenterX += springVelocity * dtSec
+            lensWidth = smooth(lensWidth, springTargetWidth, 18f)
+            lensAlpha = smooth(lensAlpha, 1f, 22f)
+            lensStretch = smooth(lensStretch, stretchForVelocity(springVelocity), 14f)
+            highlightShift = smooth(highlightShift, shiftForVelocity(springVelocity), 14f)
+            val settled = abs(springTargetX - lensCenterX) < dpF(0.5f) &&
+                abs(springVelocity) < dpF(30f)
+            if (settled) {
+                springActive = false
+                lensCenterX = springTargetX
+                lensWidth = springTargetWidth
+                springVelocity = 0f
+                fadeActive = true
+                fadeHoldUntilMs = SystemClock.elapsedRealtime() + 140L
+            }
+            invalidateLens()
+            Choreographer.getInstance().postFrameCallback(frameCallback)
+            return
+        }
+
+        if (fadeActive) {
+            if (SystemClock.elapsedRealtime() >= fadeHoldUntilMs) {
+                lensAlpha = smooth(lensAlpha, 0f, 16f)
+                lensStretch = smooth(lensStretch, 1f, 14f)
+                highlightShift = smooth(highlightShift, 0f, 14f)
+            }
+            if (lensAlpha <= 0.01f) {
+                lensAlpha = 0f
+                lensStretch = 1f
+                highlightShift = 0f
+                pressScale = 1f
+                fadeActive = false
+                invalidateLens()
+                stopFrameLoop()
+                endAnimationHints()
+                return
+            }
+            invalidateLens()
+            Choreographer.getInstance().postFrameCallback(frameCallback)
+            return
+        }
+
+        // 无触摸无弹簧无淡出：停循环（静止零重绘）
+        stopFrameLoop()
+        endAnimationHints()
+    }
+
+    /**
+     * 松手吸附：以手指速度为初速度（钳制 ±2600px/s 防惯性失控）
+     * 弹簧吸附到目标段中心，落定后淡出。triggerIndex>=0 时松手
+     * 立即触发该按钮（不等落定）；-1 表示滑出/取消不触发。
+     */
+    private fun releaseWithSpring(targetIndex: Int, initialVelocity: Float, triggerIndex: Int) {
+        if (targetIndex >= 0) {
+            springTargetX = segmentCenter(targetIndex)
+            springTargetWidth = segmentLensWidth(targetIndex)
+        } else {
+            springTargetX = lensCenterX
+            springTargetWidth = lensWidth
+        }
+        springVelocity = initialVelocity.coerceIn(-2600f, 2600f)
+        springActive = true
+        fadeActive = false
         beginAnimationHints()
-        lensAnimator.cancel()
-        fadeAnimator.cancel()
-        lensSettleMode = false
-        lensFromCenter = if (lensAlpha < 0.05f && fromX != null) fromX else lensCenterX
-        lensFromWidth = if (lensAlpha < 0.05f) segmentLensWidth(index) * 0.55f else lensWidth
-        lensFromAlpha = lensAlpha
-        lensToCenter = segmentCenter(index)
-        lensToWidth = segmentLensWidth(index)
-        lensAnimator.duration = durationMs
-        lensAnimator.interpolator = overshoot
-        lensAnimator.start()
-    }
-
-    /** 松手定格：回弹到段中心（拉伸/高光偏移归零）后淡出。 */
-    private fun settleAndFade(index: Int) {
-        lensAnimator.cancel()
-        decayAnimator.cancel()
-        lensSettleMode = true
-        lensFromCenter = lensCenterX
-        lensFromWidth = lensWidth * lensStretch
-        lensFromAlpha = lensAlpha
-        lensFromShift = highlightShift
-        lensToCenter = segmentCenter(index)
-        lensToWidth = segmentLensWidth(index)
-        lensAnimator.duration = 260
-        lensAnimator.interpolator = overshoot22
-        lensAnimator.start()
-        fadeLens(delayMs = 240)
-    }
-
-    private fun fadeLens(delayMs: Long = 0) {
-        fadeAnimator.cancel()
-        fadeFromAlpha = lensAlpha
-        fadeAnimator.startDelay = delayMs
-        fadeAnimator.start()
-    }
-
-    /** 滑动拉伸/高光偏移衰减回静止形态（只在触摸期间运行，动画器复用）。 */
-    private fun decayStretch() {
-        decayAnimator.cancel()
-        decayFromStretch = lensStretch
-        decayFromShift = highlightShift
-        decayAnimator.start()
+        startFrameLoop()
+        if (triggerIndex >= 0) {
+            segmentViews.getOrNull(triggerIndex)?.performClick()
+        }
     }
 
     // ---------------- 触摸 ----------------
@@ -2365,64 +2455,85 @@ class GlassCapsuleBar @JvmOverloads constructor(
             MotionEvent.ACTION_DOWN -> {
                 parent?.requestDisallowInterceptTouchEvent(true)
                 touching = true
-                lastTouchX = event.x
-                lastTouchTimeMs = SystemClock.elapsedRealtime()
-                targetIndex = segmentIndexAt(event.x)
-                if (targetIndex >= 0) {
-                    animateLensTo(targetIndex, fromX = event.x, durationMs = 280, overshoot = overshoot16)
-                }
+                springActive = false
+                fadeActive = false
+                downX = event.x
+                downY = event.y
+                downTimeMs = SystemClock.elapsedRealtime()
+                maxMoveDist = 0f
+                downIndex = segmentIndexAt(event.x)
+                hoverIndex = downIndex
+                fingerVelocityX = 0f
+                velocityTracker?.recycle()
+                velocityTracker = VelocityTracker.obtain().also { it.addMovement(event) }
+                // 滑块在手指处长出：中心直接落在手指，不滑向段中心
+                lensCenterX = clampLensCenter(event.x)
+                growFactor = 0.72f
+                lensWidth = interpolatedLensWidth(lensCenterX) * growFactor
+                lensStretch = 1f
+                highlightShift = 0f
+                beginAnimationHints()
+                startFrameLoop()
+                invalidateLens()
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
                 if (!touching) return true
-                val now = SystemClock.elapsedRealtime()
-                val dt = (now - lastTouchTimeMs).coerceAtLeast(1L)
-                val velocityX = (event.x - lastTouchX) / dt * 1000f // px/s
-                lastTouchX = event.x
-                lastTouchTimeMs = now
+                velocityTracker?.addMovement(event)
+                velocityTracker?.computeCurrentVelocity(1000)
+                fingerVelocityX = velocityTracker?.xVelocity ?: 0f
+                val dist = kotlin.math.hypot(event.x - downX, event.y - downY)
+                if (dist > maxMoveDist) maxMoveDist = dist
+                // 真跟手：中心每一帧直接等于手指 x，段位不参与定位
+                lensCenterX = clampLensCenter(event.x)
+                lensWidth = interpolatedLensWidth(lensCenterX) * growFactor
+                // 跨段仅轻触感提示，不改变滑块位置（无瞬移）
                 val index = segmentIndexAt(event.x)
-                if (index >= 0 && index != targetIndex) {
-                    // 跨按钮：弹簧过冲滑到新段，轻触感确认换段
-                    targetIndex = index
+                if (index >= 0 && index != hoverIndex) {
+                    hoverIndex = index
                     performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                    animateLensTo(index, fromX = null, durationMs = 230, overshoot = overshoot19)
-                } else if (index >= 0) {
-                    // 同段磁吸微偏：滑块被手指轻轻拉向一侧
-                    lensAnimator.cancel()
-                    val center = segmentCenter(index)
-                    lensCenterX = center + (event.x - center) * 0.16f
-                    lensWidth = segmentLensWidth(index)
-                    lensAlpha = 1f
-                    invalidateLens()
                 }
-                // 快速滑动：沿运动方向拉伸 + 高光偏移，随后衰减
-                val stretch = 1f + (abs(velocityX) / 5200f).coerceAtMost(0.30f)
-                if (stretch > lensStretch) lensStretch = stretch
-                highlightShift = (velocityX * 0.012f).coerceIn(-dpF(16f), dpF(16f))
-                decayStretch()
                 invalidateLens()
                 return true
             }
             MotionEvent.ACTION_UP -> {
+                if (!touching) return true
                 touching = false
+                velocityTracker?.addMovement(event)
+                velocityTracker?.computeCurrentVelocity(1000)
+                val velocityX = velocityTracker?.xVelocity ?: 0f
+                velocityTracker?.recycle()
+                velocityTracker = null
+                fingerVelocityX = 0f
                 val inside = event.x >= -dpF(6f) && event.x <= width + dpF(6f) &&
                     event.y >= -dpF(10f) && event.y <= height + dpF(10f)
-                val index = if (inside) segmentIndexAt(event.x) else -1
-                if (index >= 0) {
-                    // 松手触发手指停留的按钮；滑块回弹定格后淡出
-                    targetIndex = index
-                    segmentViews.getOrNull(index)?.performClick()
-                    settleAndFade(index)
+                val durationMs = SystemClock.elapsedRealtime() - downTimeMs
+                val isClick = maxMoveDist < dpF(8f) && durationMs < 400L
+                if (!inside) {
+                    // 滑出胶囊松手：不触发，弹簧回最近段中心后淡出
+                    val nearest = segmentIndexAt(lensCenterX)
+                    releaseWithSpring(nearest, velocityX, triggerIndex = -1)
+                } else if (isClick) {
+                    // 点击：触发按下段，滑块弹簧吸附该段中心
+                    val index = if (downIndex >= 0) downIndex else segmentIndexAt(event.x)
+                    releaseWithSpring(index, velocityX, triggerIndex = index)
                 } else {
-                    // 滑出胶囊松手：不触发，滑块直接淡出
-                    fadeLens()
+                    // 滑动：松手瞬间立即触发手指/滑块当前所在区域的按钮，
+                    // 不等弹簧吸附、不需停留确认；弹簧带初速度回弹到同一段，
+                    // 触发与动画并行，动画不阻塞反应。
+                    val index = segmentIndexAt(event.x)
+                    releaseWithSpring(index, velocityX, triggerIndex = index)
                 }
                 performClick()
                 return true
             }
             MotionEvent.ACTION_CANCEL -> {
                 touching = false
-                fadeLens()
+                velocityTracker?.recycle()
+                velocityTracker = null
+                fingerVelocityX = 0f
+                // 取消不触发，弹簧回最近段后淡出
+                releaseWithSpring(segmentIndexAt(lensCenterX), 0f, triggerIndex = -1)
                 return true
             }
         }
@@ -2435,9 +2546,11 @@ class GlassCapsuleBar @JvmOverloads constructor(
     }
 
     override fun onDetachedFromWindow() {
-        lensAnimator.cancel()
-        fadeAnimator.cancel()
-        decayAnimator.cancel()
+        stopFrameLoop()
+        velocityTracker?.recycle()
+        velocityTracker = null
+        springActive = false
+        fadeActive = false
         animationHint.close()
         HighRefresh.clearSurfaceFrameRate(this)
         lensAlpha = 0f
