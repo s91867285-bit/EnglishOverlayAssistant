@@ -24,6 +24,7 @@ import androidx.lifecycle.lifecycleScope
 import com.example.englishoverlay.R
 import com.example.englishoverlay.ai.AIService
 import com.example.englishoverlay.common.AppState
+import com.example.englishoverlay.common.HighRefresh
 import com.example.englishoverlay.memory.MemoryLibraryActivity
 import com.example.englishoverlay.ocr.ScreenCaptureService
 import com.example.englishoverlay.overlay.OverlayService
@@ -74,6 +75,11 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // 144 帧优化：主界面窗口投高刷票（min(144, 设备最高刷新率)），
+        // 玻璃按压动效在高刷屏上逐帧跟随；最终刷新率由系统决定。
+        window.attributes = window.attributes.apply {
+            HighRefresh.applyPreferredRefreshRate(this, this@MainActivity)
+        }
         setContentView(R.layout.activity_main)
         applyLiquidGlassPress()
 

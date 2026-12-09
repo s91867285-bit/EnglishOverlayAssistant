@@ -8,10 +8,12 @@ import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.RadialGradient
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.drawable.Drawable
@@ -42,7 +44,9 @@ import android.widget.Toast
 import com.example.englishoverlay.R
 import com.example.englishoverlay.app.CaptureAuthActivity
 import com.example.englishoverlay.common.AiStatus
+import com.example.englishoverlay.common.AnimationHint
 import com.example.englishoverlay.common.AppState
+import com.example.englishoverlay.common.HighRefresh
 import com.example.englishoverlay.memory.ChineseMatcher
 import com.example.englishoverlay.memory.MatchLevel
 import com.example.englishoverlay.ai.AIService
@@ -216,8 +220,14 @@ class OverlayService : Service() {
         highlightAnimator?.cancel()
         successRestore?.let { mainHandler.removeCallbacks(it) }
         runCatching { SpeechHub.manager.stop() }
-        ballView?.let { runCatching { windowManager.removeView(it) } }
-        panelView?.let { runCatching { windowManager.removeView(it) } }
+        ballView?.let {
+            HighRefresh.clearSurfaceFrameRate(it)
+            runCatching { windowManager.removeView(it) }
+        }
+        panelView?.let {
+            HighRefresh.clearSurfaceFrameRate(it)
+            runCatching { windowManager.removeView(it) }
+        }
         ballView = null
         panelView = null
         AppState.ballNorm = null
@@ -242,7 +252,12 @@ class OverlayService : Service() {
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
-        ).apply { gravity = Gravity.TOP or Gravity.START }
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            // 144 帧优化：窗口高刷投票（实际申请 min(144, 设备最高刷新率)）。
+            // 只是向系统投票，最终刷新率由系统调度/用户设置决定。
+            HighRefresh.applyPreferredRefreshRate(this, this@OverlayService)
+        }
 
     private fun createBall() {
         val view = LayoutInflater.from(this).inflate(R.layout.layout_overlay_ball, null)
@@ -849,6 +864,7 @@ class OverlayService : Service() {
             stopRealtimeRecognize()
             runCatching { SpeechHub.manager.stop() }
             panelView?.let { panel ->
+                HighRefresh.clearSurfaceFrameRate(panel)
                 panel.animate().cancel()
                 panel.alpha = 1f
                 panel.scaleX = 1f
@@ -886,6 +902,8 @@ class OverlayService : Service() {
         startRealtimeRecognize()
         panel.animate().cancel()
         ball.animate().cancel()
+        // 展开动画期间对面板窗口 Surface 投高帧率票（API 30+/31+）。
+        HighRefresh.requestSurfaceFrameRate(panel, HighRefresh.targetFps(this))
         panel.visibility = View.VISIBLE
         panel.alpha = 0f
         panel.scaleX = 0.85f
@@ -992,6 +1010,8 @@ class OverlayService : Service() {
             .setInterpolator(DecelerateInterpolator())
             .withEndAction {
                 panel.visibility = View.GONE
+                // 收起后恢复默认帧率投票，避免常驻高刷耗电。
+                HighRefresh.clearSurfaceFrameRate(panel)
                 AppState.panelRectNorm = null
                 publishBallNorm()
                 isPanelVisible = false
@@ -1013,6 +1033,7 @@ class OverlayService : Service() {
     /** 扫描音波：双圈交替扩散淡出。 */
     private fun startScanAnimation() {
         if (scanAnimator?.isRunning == true) return
+        ballView?.let { HighRefresh.requestSurfaceFrameRate(it, HighRefresh.targetFps(this)) }
         scanAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = 1400
             repeatCount = ValueAnimator.INFINITE
@@ -1036,6 +1057,7 @@ class OverlayService : Service() {
     private fun stopScanAnimation() {
         scanAnimator?.cancel()
         scanAnimator = null
+        ballView?.let { HighRefresh.clearSurfaceFrameRate(it) }
         ringInner?.alpha = 0f
         ringOuter?.alpha = 0f
     }
@@ -1045,6 +1067,7 @@ class OverlayService : Service() {
         val core = ballCore ?: return
         if (ballView?.visibility != View.VISIBLE) return
         successRestore?.let { mainHandler.removeCallbacks(it) }
+        ballView?.let { HighRefresh.requestSurfaceFrameRate(it, HighRefresh.targetFps(this)) }
         ballGlass?.success = true
         core.invalidate()
         core.animate().cancel()
@@ -1059,6 +1082,9 @@ class OverlayService : Service() {
         val restore = Runnable {
             ballGlass?.success = false
             core.invalidate()
+            if (scanAnimator?.isRunning != true) {
+                ballView?.let { HighRefresh.clearSurfaceFrameRate(it) }
+            }
         }
         successRestore = restore
         mainHandler.postDelayed(restore, 700)
@@ -1076,6 +1102,15 @@ class OverlayService : Service() {
                 panelBorder?.sheen = anim.animatedValue as Float
                 panelView?.invalidate()
             }
+            addListener(object : android.animation.AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: android.animation.Animator) {
+                    // 展开动画结束且胶囊未在滑动：恢复默认帧率投票，
+                    // 静止展开不常驻高刷；滑动时胶囊会重新投票。
+                    if (capsuleBar?.isTouchingOrAnimating != true) {
+                        panelView?.let { HighRefresh.clearSurfaceFrameRate(it) }
+                    }
+                }
+            })
             start()
         }
     }
@@ -1090,6 +1125,7 @@ class OverlayService : Service() {
     private fun onBallPress(pressed: Boolean) {
         val core = ballCore ?: return
         if (pressed) {
+            ballView?.let { HighRefresh.requestSurfaceFrameRate(it, HighRefresh.targetFps(this)) }
             highlightAnimator?.cancel()
             core.animate().cancel()
             core.animate().scaleX(1.14f).scaleY(1.14f).setDuration(160)
@@ -1136,6 +1172,14 @@ class OverlayService : Service() {
                 glass.highlightY = fromY + (0f - fromY) * t
                 core.invalidate()
             }
+            addListener(object : android.animation.AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: android.animation.Animator) {
+                    // 按压/拖动动效结束：球窗口恢复默认帧率投票。
+                    if (scanAnimator?.isRunning != true) {
+                        ballView?.let { HighRefresh.clearSurfaceFrameRate(it) }
+                    }
+                }
+            })
             start()
         }
     }
@@ -1476,6 +1520,7 @@ private class GlassPanelDrawable(
 
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val highlightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val causticPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = strokePx * 1.5f
@@ -1487,13 +1532,23 @@ private class GlassPanelDrawable(
     }
     private val sheenPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
 
-    override fun draw(canvas: Canvas) {
+    // 144 帧零分配：RectF/Path/渐变全部缓存，bounds 变化时才重建；
+    // sheen 扫光渐变用 Matrix 平移复用，draw 内不创建对象。
+    private val rect = RectF()
+    private val innerRect = RectF()
+    private val clipPath = Path()
+    private val sheenMatrix = Matrix()
+    private var sheenGradient: LinearGradient? = null
+    private var sheenBandW = 0f
+
+    override fun onBoundsChange(bounds: Rect) {
+        super.onBoundsChange(bounds)
         val b = bounds
-        val rect = RectF(
-            b.left + strokePx, b.top + strokePx,
-            b.right - strokePx, b.bottom - strokePx
-        )
-        // 半透明玻璃填充（更通透，透出面板后方内容但不模糊整屏）
+        rect.set(b.left + strokePx, b.top + strokePx, b.right - strokePx, b.bottom - strokePx)
+        innerRect.set(rect)
+        innerRect.inset(strokePx * 1.6f, strokePx * 1.6f)
+        clipPath.reset()
+        clipPath.addRoundRect(rect, cornerRadiusPx, cornerRadiusPx, Path.Direction.CW)
         fillPaint.shader = LinearGradient(
             b.left.toFloat(), b.top.toFloat(), b.right.toFloat(), b.bottom.toFloat(),
             intArrayOf(
@@ -1502,8 +1557,6 @@ private class GlassPanelDrawable(
                 Color.parseColor("#661A2A44")
             ), null, Shader.TileMode.CLAMP
         )
-        canvas.drawRoundRect(rect, cornerRadiusPx, cornerRadiusPx, fillPaint)
-        // 顶部玻璃高光
         highlightPaint.shader = LinearGradient(
             b.left.toFloat(), b.top.toFloat(), b.left.toFloat(), b.top + b.height() * 0.38f,
             intArrayOf(
@@ -1512,38 +1565,12 @@ private class GlassPanelDrawable(
                 Color.argb(0, 255, 255, 255)
             ), floatArrayOf(0f, 0.35f, 1f), Shader.TileMode.CLAMP
         )
-        canvas.drawRoundRect(rect, cornerRadiusPx, cornerRadiusPx, highlightPaint)
-        // 底部焦散：下边缘一道柔和的青白反光，模拟光线穿过玻璃底部汇聚。
-        highlightPaint.shader = LinearGradient(
+        causticPaint.shader = LinearGradient(
             b.left.toFloat(), b.bottom - b.height() * 0.22f,
             b.left.toFloat(), b.bottom.toFloat(),
             intArrayOf(Color.argb(0, 165, 243, 252), Color.argb(52, 165, 243, 252)),
             null, Shader.TileMode.CLAMP
         )
-        canvas.drawRoundRect(rect, cornerRadiusPx, cornerRadiusPx, highlightPaint)
-        // 展开时高光扫过
-        if (sheen in 0f..1f) {
-            val clip = Path().apply {
-                addRoundRect(rect, cornerRadiusPx, cornerRadiusPx, Path.Direction.CW)
-            }
-            canvas.save()
-            canvas.clipPath(clip)
-            val bandW = b.width() * 0.45f
-            val cx = b.left - bandW + (b.width() + bandW * 2) * sheen
-            sheenPaint.shader = LinearGradient(
-                cx - bandW, b.top.toFloat(), cx + bandW, b.bottom.toFloat(),
-                intArrayOf(
-                    Color.argb(0, 255, 255, 255),
-                    Color.argb(56, 255, 255, 255),
-                    Color.argb(0, 255, 255, 255)
-                ), null, Shader.TileMode.CLAMP
-            )
-            canvas.drawRect(
-                cx - bandW, b.top.toFloat(), cx + bandW, b.bottom.toFloat(), sheenPaint
-            )
-            canvas.restore()
-        }
-        // 边缘折射：外圈描边上/左高光、底部转暗
         rimPaint.shader = LinearGradient(
             b.left.toFloat(), b.top.toFloat(), b.right.toFloat(), b.bottom.toFloat(),
             intArrayOf(
@@ -1552,11 +1579,44 @@ private class GlassPanelDrawable(
                 Color.argb(70, 15, 23, 42)
             ), null, Shader.TileMode.CLAMP
         )
+        // sheen 基准渐变：以 0 为中心、带宽为单位，draw 时 Matrix 平移。
+        sheenBandW = b.width() * 0.45f
+        sheenGradient = LinearGradient(
+            -sheenBandW, b.top.toFloat(), sheenBandW, b.bottom.toFloat(),
+            intArrayOf(
+                Color.argb(0, 255, 255, 255),
+                Color.argb(56, 255, 255, 255),
+                Color.argb(0, 255, 255, 255)
+            ), null, Shader.TileMode.CLAMP
+        )
+        sheenPaint.shader = sheenGradient
+    }
+
+    override fun draw(canvas: Canvas) {
+        val b = bounds
+        // 半透明玻璃填充（更通透，透出面板后方内容但不模糊整屏）
+        canvas.drawRoundRect(rect, cornerRadiusPx, cornerRadiusPx, fillPaint)
+        // 顶部玻璃高光
+        canvas.drawRoundRect(rect, cornerRadiusPx, cornerRadiusPx, highlightPaint)
+        // 底部焦散：下边缘一道柔和的青白反光，模拟光线穿过玻璃底部汇聚。
+        canvas.drawRoundRect(rect, cornerRadiusPx, cornerRadiusPx, causticPaint)
+        // 展开时高光扫过（Matrix 平移缓存渐变，零分配）
+        if (sheen in 0f..1f) {
+            canvas.save()
+            canvas.clipPath(clipPath)
+            val cx = b.left - sheenBandW + (b.width() + sheenBandW * 2) * sheen
+            sheenMatrix.setTranslate(cx, 0f)
+            sheenGradient?.setLocalMatrix(sheenMatrix)
+            canvas.drawRect(
+                cx - sheenBandW, b.top.toFloat(), cx + sheenBandW, b.bottom.toFloat(), sheenPaint
+            )
+            canvas.restore()
+        }
+        // 边缘折射：外圈描边上/左高光、底部转暗
         canvas.drawRoundRect(rect, cornerRadiusPx, cornerRadiusPx, rimPaint)
         // 内圈暗边，增强玻璃厚度感
-        val inner = RectF(rect).apply { inset(strokePx * 1.6f, strokePx * 1.6f) }
         canvas.drawRoundRect(
-            inner, cornerRadiusPx - strokePx * 1.6f, cornerRadiusPx - strokePx * 1.6f,
+            innerRect, cornerRadiusPx - strokePx * 1.6f, cornerRadiusPx - strokePx * 1.6f,
             innerRimPaint
         )
     }
@@ -1564,6 +1624,7 @@ private class GlassPanelDrawable(
     override fun setAlpha(alpha: Int) {
         fillPaint.alpha = alpha
         highlightPaint.alpha = alpha
+        causticPaint.alpha = alpha
         rimPaint.alpha = alpha
         innerRimPaint.alpha = alpha
         sheenPaint.alpha = alpha
@@ -1572,6 +1633,7 @@ private class GlassPanelDrawable(
     override fun setColorFilter(colorFilter: android.graphics.ColorFilter?) {
         fillPaint.colorFilter = colorFilter
         highlightPaint.colorFilter = colorFilter
+        causticPaint.colorFilter = colorFilter
         rimPaint.colorFilter = colorFilter
         innerRimPaint.colorFilter = colorFilter
         sheenPaint.colorFilter = colorFilter
@@ -1604,37 +1666,47 @@ private class LiquidGlassBallDrawable : Drawable() {
         color = Color.argb(120, 224, 242, 254)
     }
 
-    override fun draw(canvas: Canvas) {
+    // 144 帧零分配：渐变以原点为基准缓存，draw 时 Matrix 平移/缩放复用；
+    // RectF 缓存，bounds 变化时才重建。success 两套填充渐变预建切换。
+    private val arcRect = RectF()
+    private val ovalRect = RectF()
+    private val fillMatrix = Matrix()
+    private val specularMatrix = Matrix()
+    private var fillGradientNormal: RadialGradient? = null
+    private var fillGradientSuccess: RadialGradient? = null
+    private var specularGradient: RadialGradient? = null
+    private var radius = 0f
+
+    override fun onBoundsChange(bounds: Rect) {
+        super.onBoundsChange(bounds)
         val b = bounds
-        val cx = b.exactCenterX()
-        val cy = b.exactCenterY()
-        val r = min(b.width(), b.height()) / 2f
-        val hx = cx - r * 0.38f + highlightX * r * 0.34f
-        val hy = cy - r * 0.42f + highlightY * r * 0.34f
-        // 透镜填充：径向渐变中心偏向高光，边缘加深模拟折射
-        fillPaint.shader = RadialGradient(
-            hx, hy, r * 1.55f,
-            if (success) {
-                intArrayOf(
-                    Color.parseColor("#D96EE7B7"),
-                    Color.parseColor("#B310B981"),
-                    Color.parseColor("#CC065F46")
-                )
-            } else {
-                intArrayOf(
-                    Color.parseColor("#B38EEBFF"),
-                    Color.parseColor("#8C38BDF8"),
-                    Color.parseColor("#995B21B6")
-                )
-            },
+        radius = min(b.width(), b.height()) / 2f
+        val r = radius
+        // 基准径向渐变：中心原点、半径 1，draw 时按高光位置 Matrix 变换。
+        fillGradientNormal = RadialGradient(
+            0f, 0f, 1f,
+            intArrayOf(
+                Color.parseColor("#B38EEBFF"),
+                Color.parseColor("#8C38BDF8"),
+                Color.parseColor("#995B21B6")
+            ),
             floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP
         )
-        canvas.drawCircle(cx, cy, r, fillPaint)
-        // 内圈暗边（玻璃厚度）
-        innerRimPaint.strokeWidth = r * 0.07f
-        canvas.drawCircle(cx, cy, r * 0.93f, innerRimPaint)
-        // 外圈亮边：上/左亮、底部暗
-        rimPaint.strokeWidth = r * 0.055f
+        fillGradientSuccess = RadialGradient(
+            0f, 0f, 1f,
+            intArrayOf(
+                Color.parseColor("#D96EE7B7"),
+                Color.parseColor("#B310B981"),
+                Color.parseColor("#CC065F46")
+            ),
+            floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP
+        )
+        specularGradient = RadialGradient(
+            0f, 0f, 1f,
+            intArrayOf(Color.argb(245, 255, 255, 255), Color.argb(0, 255, 255, 255)),
+            null, Shader.TileMode.CLAMP
+        )
+        specularPaint.shader = specularGradient
         rimPaint.shader = LinearGradient(
             b.left.toFloat(), b.top.toFloat(), b.right.toFloat(), b.bottom.toFloat(),
             intArrayOf(
@@ -1643,25 +1715,40 @@ private class LiquidGlassBallDrawable : Drawable() {
                 Color.argb(60, 30, 27, 75)
             ), null, Shader.TileMode.CLAMP
         )
+        innerRimPaint.strokeWidth = r * 0.07f
+        rimPaint.strokeWidth = r * 0.055f
+        causticPaint.strokeWidth = r * 0.06f
+    }
+
+    override fun draw(canvas: Canvas) {
+        val b = bounds
+        val cx = b.exactCenterX()
+        val cy = b.exactCenterY()
+        val r = radius
+        val hx = cx - r * 0.38f + highlightX * r * 0.34f
+        val hy = cy - r * 0.42f + highlightY * r * 0.34f
+        // 透镜填充：径向渐变中心偏向高光，边缘加深模拟折射
+        val fillGradient = if (success) fillGradientSuccess else fillGradientNormal
+        fillMatrix.setScale(r * 1.55f, r * 1.55f)
+        fillMatrix.postTranslate(hx, hy)
+        fillGradient?.setLocalMatrix(fillMatrix)
+        fillPaint.shader = fillGradient
+        canvas.drawCircle(cx, cy, r, fillPaint)
+        // 内圈暗边（玻璃厚度）
+        canvas.drawCircle(cx, cy, r * 0.93f, innerRimPaint)
+        // 外圈亮边：上/左亮、底部暗
         canvas.drawCircle(cx, cy, r * 0.985f, rimPaint)
         // 底部焦散亮弧
-        causticPaint.strokeWidth = r * 0.06f
-        canvas.drawArc(
-            RectF(cx - r * 0.78f, cy - r * 0.78f, cx + r * 0.78f, cy + r * 0.78f),
-            35f, 70f, false, causticPaint
-        )
+        arcRect.set(cx - r * 0.78f, cy - r * 0.78f, cx + r * 0.78f, cy + r * 0.78f)
+        canvas.drawArc(arcRect, 35f, 70f, false, causticPaint)
         // 镜面高光（随拖动移动的椭圆亮斑）
-        specularPaint.shader = RadialGradient(
-            hx, hy, r * 0.42f,
-            intArrayOf(Color.argb(245, 255, 255, 255), Color.argb(0, 255, 255, 255)),
-            null, Shader.TileMode.CLAMP
-        )
+        specularMatrix.setScale(r * 0.42f, r * 0.42f)
+        specularMatrix.postTranslate(hx, hy)
+        specularGradient?.setLocalMatrix(specularMatrix)
+        ovalRect.set(hx - r * 0.34f, hy - r * 0.2f, hx + r * 0.34f, hy + r * 0.2f)
         canvas.save()
         canvas.rotate(-28f, hx, hy)
-        canvas.drawOval(
-            RectF(hx - r * 0.34f, hy - r * 0.2f, hx + r * 0.34f, hy + r * 0.2f),
-            specularPaint
-        )
+        canvas.drawOval(ovalRect, specularPaint)
         canvas.restore()
     }
 
@@ -1692,6 +1779,7 @@ private class WaveBarsDrawable(private val sizePx: Int) : Drawable() {
         style = Paint.Style.FILL
     }
     private val heights = floatArrayOf(0.35f, 0.65f, 1f, 0.65f, 0.35f)
+    private val barRect = RectF() // 零分配复用
 
     override fun draw(canvas: Canvas) {
         val b = bounds
@@ -1701,10 +1789,8 @@ private class WaveBarsDrawable(private val sizePx: Int) : Drawable() {
         for (h in heights) {
             val barHeight = b.height() * h
             val top = b.top + (b.height() - barHeight) / 2f
-            canvas.drawRoundRect(
-                RectF(x, top, x + barWidth, top + barHeight),
-                barWidth / 2, barWidth / 2, paint
-            )
+            barRect.set(x, top, x + barWidth, top + barHeight)
+            canvas.drawRoundRect(barRect, barWidth / 2, barWidth / 2, paint)
             x += barWidth + gap
         }
     }
@@ -1726,6 +1812,8 @@ private class PlayPauseDrawable(private val sizePx: Int, private val pause: Bool
         color = Color.WHITE
         style = Paint.Style.FILL
     }
+    private val barRect = RectF() // 零分配复用
+    private val playPath = Path()
 
     override fun draw(canvas: Canvas) {
         val b = bounds
@@ -1733,22 +1821,17 @@ private class PlayPauseDrawable(private val sizePx: Int, private val pause: Bool
             val barWidth = b.width() * 0.28f
             val top = b.top + b.height() * 0.15f
             val bottom = b.bottom - b.height() * 0.15f
-            canvas.drawRoundRect(
-                RectF(b.left + b.width() * 0.14f, top, b.left + b.width() * 0.14f + barWidth, bottom),
-                barWidth / 3, barWidth / 3, paint
-            )
-            canvas.drawRoundRect(
-                RectF(b.right - b.width() * 0.14f - barWidth, top, b.right - b.width() * 0.14f, bottom),
-                barWidth / 3, barWidth / 3, paint
-            )
+            barRect.set(b.left + b.width() * 0.14f, top, b.left + b.width() * 0.14f + barWidth, bottom)
+            canvas.drawRoundRect(barRect, barWidth / 3, barWidth / 3, paint)
+            barRect.set(b.right - b.width() * 0.14f - barWidth, top, b.right - b.width() * 0.14f, bottom)
+            canvas.drawRoundRect(barRect, barWidth / 3, barWidth / 3, paint)
         } else {
-            val path = Path().apply {
-                moveTo(b.left + b.width() * 0.22f, b.top + b.height() * 0.14f)
-                lineTo(b.left + b.width() * 0.22f, b.bottom - b.height() * 0.14f)
-                lineTo(b.right - b.width() * 0.16f, b.top + b.height() * 0.5f)
-                close()
-            }
-            canvas.drawPath(path, paint)
+            playPath.reset()
+            playPath.moveTo(b.left + b.width() * 0.22f, b.top + b.height() * 0.14f)
+            playPath.lineTo(b.left + b.width() * 0.22f, b.bottom - b.height() * 0.14f)
+            playPath.lineTo(b.right - b.width() * 0.16f, b.top + b.height() * 0.5f)
+            playPath.close()
+            canvas.drawPath(playPath, paint)
         }
     }
 
@@ -1780,6 +1863,13 @@ private class PlayPauseDrawable(private val sizePx: Int, private val pause: Bool
  * 交互语义：按下滑动、松手触发手指停留的按钮（performClick，原
  * OnClickListener 不变）；滑出胶囊松手不触发；单点照常触发。
  * 触摸被胶囊拦截，面板拖动监听不挂胶囊子树，滑动不误拖面板。
+ *
+ * 144 帧优化：onDraw 零分配（Paint/Path/RectF/渐变缓存复用，
+ * 尺寸变化才重建，滑块渐变靠 Matrix 变换）；invalidate 只脏滑块
+ * 新旧位置并集；ValueAnimator 与 vsync 对齐且动画器实例复用；
+ * 滑动期间对窗口 Surface 投高帧率票并开启 ADPF 提示会话
+ * （目标帧时长按 min(144, 设备最高刷新率)），结束清票关会话。
+ * 玻璃效果（折射/高光/焦散/拉伸/弹簧参数）不降级。
  */
 class GlassCapsuleBar @JvmOverloads constructor(
     context: Context,
@@ -1790,8 +1880,22 @@ class GlassCapsuleBar @JvmOverloads constructor(
     private val density = resources.displayMetrics.density
     private fun dpF(v: Float): Float = v * density
 
-    /** 激活段常驻晕染：段下标 -> 颜色；null 移除。 */
-    private val segmentTints = mutableMapOf<Int, Int>()
+    /** 申请帧率 = min(144, 设备最高刷新率)，构造时算一次缓存。 */
+    private val targetFps = HighRefresh.targetFps(context)
+
+    /** ADPF 提示会话：滑动动画期间开启，每帧上报绘制耗时，结束关闭。 */
+    private val animationHint = AnimationHint(context, targetFps)
+
+    // 激活段常驻晕染（数组存储，onDraw 零分配迭代）
+    private var tintColors = IntArray(8)
+    private var tintPresent = BooleanArray(8)
+    private var tintGradients = arrayOfNulls<LinearGradient>(8)
+    private var tintGradientColor = IntArray(8)
+    private var tintGradientLeft = IntArray(8)
+    private var tintGradientRight = IntArray(8)
+
+    // 段视图缓存（onLayout 时刷新，触摸/绘制不建集合）
+    private var segmentViews: Array<View> = emptyArray()
 
     // 高光滑块状态
     private var lensCenterX = 0f
@@ -1804,9 +1908,81 @@ class GlassCapsuleBar @JvmOverloads constructor(
     private var lastTouchX = 0f
     private var lastTouchTimeMs = 0L
 
-    private var lensAnimator: ValueAnimator? = null
-    private var fadeAnimator: ValueAnimator? = null
-    private var decayAnimator: ValueAnimator? = null
+    /** 上一帧滑块脏区左右界（脏区并集 invalidate 用）。 */
+    private var lastLensDirtyLeft = -1f
+    private var lastLensDirtyRight = -1f
+
+    /** 是否正在触摸滑动或播放滑块动画（面板展开动画结束清票判断用）。 */
+    val isTouchingOrAnimating: Boolean
+        get() = touching || lensAnimator.isRunning || fadeAnimator.isRunning
+
+    // 插值器缓存复用，不在每次动画启动时新建
+    private val overshoot16 = OvershootInterpolator(1.6f)
+    private val overshoot19 = OvershootInterpolator(1.9f)
+    private val overshoot22 = OvershootInterpolator(2.2f)
+    private val decelerate = DecelerateInterpolator()
+
+    // 动画器实例复用（起止值存字段，listener 只建一次）：
+    // ValueAnimator 本身与 Choreographer vsync 对齐，144Hz 下逐帧回调。
+    private var lensFromCenter = 0f
+    private var lensToCenter = 0f
+    private var lensFromWidth = 0f
+    private var lensToWidth = 0f
+    private var lensFromAlpha = 0f
+    private var lensFromShift = 0f
+    private var lensSettleMode = false
+    private val lensAnimator: ValueAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+        addUpdateListener { anim ->
+            val f = anim.animatedValue as Float
+            lensCenterX = lensFromCenter + (lensToCenter - lensFromCenter) * f
+            lensWidth = lensFromWidth + (lensToWidth - lensFromWidth) * f
+            lensAlpha = (lensFromAlpha + (1f - lensFromAlpha) * f.coerceIn(0f, 1f))
+                .coerceIn(0f, 1f)
+            if (lensSettleMode) {
+                lensStretch = 1f
+                highlightShift = lensFromShift * (1f - f.coerceIn(0f, 1f))
+            }
+            invalidateLens()
+        }
+    }
+
+    private var fadeFromAlpha = 0f
+    private val fadeAnimator: ValueAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+        duration = 220
+        addUpdateListener { anim ->
+            val f = anim.animatedValue as Float
+            lensAlpha = fadeFromAlpha * (1f - f)
+            if (lensAlpha <= 0.01f) {
+                lensAlpha = 0f
+                lensStretch = 1f
+                highlightShift = 0f
+            }
+            invalidateLens()
+        }
+        addListener(object : android.animation.AnimatorListenerAdapter() {
+            override fun onAnimationEnd(animation: android.animation.Animator) {
+                // 淡出真正结束（非被新触摸取消）：关 ADPF、清帧率投票，
+                // 静止不常驻高刷/升频。取消时 lensAlpha>0 或 touching，不关。
+                if (lensAlpha <= 0.01f && !touching) {
+                    animationHint.close()
+                    HighRefresh.clearSurfaceFrameRate(this@GlassCapsuleBar)
+                }
+            }
+        })
+    }
+
+    private var decayFromStretch = 1f
+    private var decayFromShift = 0f
+    private val decayAnimator: ValueAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+        duration = 200
+        interpolator = decelerate
+        addUpdateListener { anim ->
+            val f = anim.animatedValue as Float
+            lensStretch = decayFromStretch + (1f - decayFromStretch) * f
+            highlightShift = decayFromShift * (1f - f)
+            invalidateLens()
+        }
+    }
 
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val highlightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
@@ -1837,79 +2013,225 @@ class GlassCapsuleBar @JvmOverloads constructor(
         color = Color.argb(90, 186, 230, 253)
     }
 
+    // 零分配绘制缓存：RectF/Path/Matrix 全部复用
+    private val capsuleRect = RectF()
+    private val innerRect = RectF()
+    private val segRect = RectF()
+    private val lensRect = RectF()
+    private val causticRect = RectF()
+    private val clipPath = Path()
+    private val lensMatrix = Matrix()
+    private val lensRimMatrix = Matrix()
+    private val specularMatrix = Matrix()
+
+    // 滑块基准渐变（单位坐标，draw 时 Matrix 变换 + Paint.alpha 控透明度，
+    // 颜色 alpha 与 V4.3 原值一致，质感不降级）
+    private val lensGradient = LinearGradient(
+        0f, 0f, 1f, 1f,
+        intArrayOf(
+            Color.argb(118, 255, 255, 255),
+            Color.argb(52, 186, 230, 253),
+            Color.argb(26, 125, 211, 252)
+        ), null, Shader.TileMode.CLAMP
+    )
+    private val lensRimGradient = LinearGradient(
+        0f, 0f, 0f, 1f,
+        intArrayOf(
+            Color.argb(215, 255, 255, 255),
+            Color.argb(70, 186, 230, 253),
+            Color.argb(46, 15, 23, 42)
+        ), null, Shader.TileMode.CLAMP
+    )
+    private val specularGradient = RadialGradient(
+        0f, 0f, 1f,
+        intArrayOf(Color.argb(150, 255, 255, 255), Color.argb(0, 255, 255, 255)),
+        null, Shader.TileMode.CLAMP
+    )
+
     init {
         setWillNotDraw(false)
         isClickable = true
         isFocusable = false
+        lensPaint.shader = lensGradient
+        lensRimPaint.shader = lensRimGradient
+        specularPaint.shader = specularGradient
     }
 
-    /** 设置/清除某段常驻激活晕染（记忆中、背诵中、朗读状态色）。 */
-    fun setSegmentTint(index: Int, color: Int?) {
-        if (color == null) segmentTints.remove(index) else segmentTints[index] = color
-        invalidate()
-    }
-
-    private fun segments(): List<View> {
-        val row = getChildAt(0) as? ViewGroup ?: return emptyList()
-        return (0 until row.childCount).map { row.getChildAt(it) }
-    }
-
-    private fun segmentIndexAt(x: Float): Int {
-        val segs = segments()
-        if (segs.isEmpty()) return -1
-        segs.forEachIndexed { i, v -> if (x >= v.left && x < v.right) return i }
-        return if (x < segs.first().left) 0 else segs.lastIndex
-    }
-
-    private fun segmentCenter(index: Int): Float {
-        val v = segments().getOrNull(index) ?: return width / 2f
-        return (v.left + v.right) / 2f
-    }
-
-    private fun segmentLensWidth(index: Int): Float {
-        val v = segments().getOrNull(index) ?: return dpF(48f)
-        return (v.width - dpF(5f)).coerceAtLeast(dpF(24f))
-    }
-
-    // ---------------- 绘制 ----------------
-
-    override fun onDraw(canvas: Canvas) {
-        super.onDraw(canvas)
-        if (width == 0 || height == 0) return
-        val radius = height / 2f
-        val rect = RectF(dpF(0.8f), dpF(0.8f), width - dpF(0.8f), height - dpF(0.8f))
-
-        // 单一椭圆玻璃底：对角半透明渐变
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (w == 0 || h == 0) return
+        // 静态玻璃渐变只在尺寸变化时重建，onDraw 不再创建渐变。
+        capsuleRect.set(dpF(0.8f), dpF(0.8f), w - dpF(0.8f), h - dpF(0.8f))
+        innerRect.set(capsuleRect)
+        innerRect.inset(dpF(1.6f), dpF(1.6f))
+        clipPath.reset()
+        clipPath.addRoundRect(capsuleRect, h / 2f, h / 2f, Path.Direction.CW)
         fillPaint.shader = LinearGradient(
-            0f, 0f, width.toFloat(), height.toFloat(),
+            0f, 0f, w.toFloat(), h.toFloat(),
             intArrayOf(
                 Color.argb(196, 38, 58, 92),
                 Color.argb(172, 18, 30, 54),
                 Color.argb(188, 10, 20, 40)
             ), null, Shader.TileMode.CLAMP
         )
-        canvas.drawRoundRect(rect, radius, radius, fillPaint)
+        highlightPaint.shader = LinearGradient(
+            0f, 0f, 0f, h * 0.58f,
+            intArrayOf(Color.argb(92, 255, 255, 255), Color.argb(0, 255, 255, 255)),
+            null, Shader.TileMode.CLAMP
+        )
+        rimPaint.shader = LinearGradient(
+            0f, 0f, w.toFloat(), h.toFloat(),
+            intArrayOf(
+                Color.argb(220, 255, 255, 255),
+                Color.argb(96, 186, 230, 253),
+                Color.argb(44, 15, 23, 42)
+            ), null, Shader.TileMode.CLAMP
+        )
+        // 段晕染渐变随尺寸失效，下次绘制按新尺寸重建
+        tintGradients.fill(null)
+    }
 
-        val capsuleClip = Path().apply {
-            addRoundRect(rect, radius, radius, Path.Direction.CW)
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        super.onLayout(changed, left, top, right, bottom)
+        val row = getChildAt(0) as? ViewGroup ?: return
+        if (segmentViews.size != row.childCount) {
+            segmentViews = Array(row.childCount) { row.getChildAt(it) }
+        } else {
+            for (i in segmentViews.indices) segmentViews[i] = row.getChildAt(i)
         }
+        // layout 后预建晕染渐变，onDraw 不再创建渐变
+        for (i in segmentViews.indices) {
+            if (i < tintColors.size && tintPresent[i]) buildTintGradient(i)
+        }
+    }
+
+    /** 按当前段位置/颜色预建晕染渐变并缓存（setSegmentTint/onLayout 调用）。 */
+    private fun buildTintGradient(index: Int) {
+        val v = segmentViews.getOrNull(index) ?: return
+        if (height == 0 || index >= tintColors.size || !tintPresent[index]) return
+        val color = tintColors[index]
+        val inset = dpF(3f)
+        tintGradients[index] = LinearGradient(
+            v.left + dpF(2f), inset, v.left + dpF(2f), height - inset,
+            intArrayOf(
+                Color.argb(168, Color.red(color), Color.green(color), Color.blue(color)),
+                Color.argb(104, Color.red(color) / 2, Color.green(color) / 2, Color.blue(color) / 2)
+            ), null, Shader.TileMode.CLAMP
+        )
+        tintGradientColor[index] = color
+        tintGradientLeft[index] = v.left
+        tintGradientRight[index] = v.right
+    }
+
+    /** 设置/清除某段常驻激活晕染（记忆中、背诵中、朗读状态色）。 */
+    fun setSegmentTint(index: Int, color: Int?) {
+        if (index < 0) return
+        ensureTintCapacity(index)
+        if (color == null) {
+            tintPresent[index] = false
+        } else {
+            tintPresent[index] = true
+            tintColors[index] = color
+            buildTintGradient(index)
+        }
+        // 只脏该段区域；尚未 layout 时整块刷新
+        val v = segmentViews.getOrNull(index)
+        if (v != null && width > 0) {
+            invalidate(v.left, 0, v.right, height)
+        } else {
+            invalidate()
+        }
+    }
+
+    private fun ensureTintCapacity(index: Int) {
+        if (index < tintColors.size) return
+        val newSize = maxOf(index + 1, tintColors.size * 2)
+        tintColors = tintColors.copyOf(newSize)
+        tintPresent = tintPresent.copyOf(newSize)
+        tintGradients = tintGradients.copyOf(newSize)
+        tintGradientColor = tintGradientColor.copyOf(newSize)
+        tintGradientLeft = tintGradientLeft.copyOf(newSize)
+        tintGradientRight = tintGradientRight.copyOf(newSize)
+    }
+
+    private fun segmentIndexAt(x: Float): Int {
+        val segs = segmentViews
+        if (segs.isEmpty()) return -1
+        for (i in segs.indices) {
+            val v = segs[i]
+            if (x >= v.left && x < v.right) return i
+        }
+        return if (x < segs[0].left) 0 else segs.lastIndex
+    }
+
+    private fun segmentCenter(index: Int): Float {
+        val v = segmentViews.getOrNull(index) ?: return width / 2f
+        return (v.left + v.right) / 2f
+    }
+
+    private fun segmentLensWidth(index: Int): Float {
+        val v = segmentViews.getOrNull(index) ?: return dpF(48f)
+        return (v.width - dpF(5f)).coerceAtLeast(dpF(24f))
+    }
+
+    /**
+     * 只脏滑块新旧位置并集（纵向整高，横向并集），避免整胶囊重绘；
+     * 滑块消失后脏区回到上一帧位置，保证残影被擦除。
+     */
+    private fun invalidateLens() {
+        if (width == 0 || height == 0) {
+            invalidate()
+            return
+        }
+        val pad = dpF(6f)
+        val half = lensWidth * lensStretch / 2f
+        var left = lensCenterX - half - pad
+        var right = lensCenterX + half + pad
+        if (lastLensDirtyLeft >= 0f) {
+            if (lastLensDirtyLeft < left) left = lastLensDirtyLeft
+            if (lastLensDirtyRight > right) right = lastLensDirtyRight
+        }
+        lastLensDirtyLeft = lensCenterX - half - pad
+        lastLensDirtyRight = lensCenterX + half + pad
+        invalidate(
+            left.toInt().coerceAtLeast(0), 0,
+            right.toInt().coerceAtMost(width) + 1, height
+        )
+    }
+
+    // ---------------- 绘制（零分配） ----------------
+
+    override fun onDraw(canvas: Canvas) {
+        val frameStartNanos = if (animationHint.isActive) System.nanoTime() else 0L
+        super.onDraw(canvas)
+        if (width == 0 || height == 0) return
+        val radius = height / 2f
+
+        // 单一椭圆玻璃底：对角半透明渐变（onSizeChanged 缓存）
+        canvas.drawRoundRect(capsuleRect, radius, radius, fillPaint)
+
         canvas.save()
-        canvas.clipPath(capsuleClip)
+        canvas.clipPath(clipPath)
 
         // 激活段常驻彩色晕染（在滑动高光之下，与白色 lens 区分）
-        val segs = segments()
-        for ((index, color) in segmentTints) {
-            val v = segs.getOrNull(index) ?: continue
+        val segs = segmentViews
+        val tintCount = minOf(segs.size, tintColors.size)
+        for (index in 0 until tintCount) {
+            if (!tintPresent[index]) continue
+            val v = segs[index]
+            val color = tintColors[index]
             val inset = dpF(3f)
-            val segRect = RectF(v.left + dpF(2f), inset, v.right - dpF(2f), height - inset)
+            segRect.set(v.left + dpF(2f), inset, v.right - dpF(2f), height - inset)
             val segRadius = (height - inset * 2) / 2f
-            tintPaint.shader = LinearGradient(
-                segRect.left, segRect.top, segRect.left, segRect.bottom,
-                intArrayOf(
-                    Color.argb(168, Color.red(color), Color.green(color), Color.blue(color)),
-                    Color.argb(104, Color.red(color) / 2, Color.green(color) / 2, Color.blue(color) / 2)
-                ), null, Shader.TileMode.CLAMP
-            )
+            // 晕染渐变已在 setSegmentTint/onLayout 预建缓存，onDraw 零分配；
+            // 缓存与当前颜色/位置不一致时本帧跳过晕染，layout 后自动补建。
+            val gradient = tintGradients[index]
+            if (gradient == null || tintGradientColor[index] != color ||
+                tintGradientLeft[index] != v.left || tintGradientRight[index] != v.right
+            ) {
+                continue
+            }
+            tintPaint.shader = gradient
             canvas.drawRoundRect(segRect, segRadius, segRadius, tintPaint)
         }
 
@@ -1919,165 +2241,116 @@ class GlassCapsuleBar @JvmOverloads constructor(
             canvas.drawLine(x, dpF(11f), x, height - dpF(11f), dividerPaint)
         }
 
-        // 顶部玻璃高光
-        highlightPaint.shader = LinearGradient(
-            0f, 0f, 0f, height * 0.58f,
-            intArrayOf(Color.argb(92, 255, 255, 255), Color.argb(0, 255, 255, 255)),
-            null, Shader.TileMode.CLAMP
-        )
-        canvas.drawRect(rect, highlightPaint)
+        // 顶部玻璃高光（缓存渐变）
+        canvas.drawRect(capsuleRect, highlightPaint)
 
         // 玻璃高光滑块（lens）：白玻璃填充 + 折射描边 + 偏移镜面高光 + 底部焦散
         if (lensAlpha > 0.01f && lensWidth > 0f) {
             val a = lensAlpha.coerceIn(0f, 1f)
             val w = lensWidth * lensStretch
             val inset = dpF(3f)
-            val lensRect = RectF(
+            lensRect.set(
                 (lensCenterX - w / 2f).coerceAtLeast(dpF(2f)),
                 inset,
                 (lensCenterX + w / 2f).coerceAtMost(width - dpF(2f)),
                 height - inset
             )
             val lensRadius = (height - inset * 2) / 2f
-            lensPaint.shader = LinearGradient(
-                lensRect.left, lensRect.top, lensRect.right, lensRect.bottom,
-                intArrayOf(
-                    Color.argb((118 * a).toInt(), 255, 255, 255),
-                    Color.argb((52 * a).toInt(), 186, 230, 253),
-                    Color.argb((26 * a).toInt(), 125, 211, 252)
-                ), null, Shader.TileMode.CLAMP
-            )
+            val alpha255 = (a * 255f).toInt()
+            // 基准渐变 Matrix 变换到滑块位置，Paint.alpha 控整体透明度
+            lensMatrix.setScale(lensRect.width(), lensRect.height())
+            lensMatrix.postTranslate(lensRect.left, lensRect.top)
+            lensGradient.setLocalMatrix(lensMatrix)
+            lensPaint.alpha = alpha255
             canvas.drawRoundRect(lensRect, lensRadius, lensRadius, lensPaint)
             // 镜面高光椭圆：随滑动方向偏移
             val specCx = lensRect.centerX() + highlightShift
+            val specCy = lensRect.top + lensRect.height() * 0.26f
             val specW = lensRect.width() * 0.52f
-            specularPaint.shader = RadialGradient(
-                specCx, lensRect.top + lensRect.height() * 0.26f,
-                specW.coerceAtLeast(1f),
-                intArrayOf(Color.argb((150 * a).toInt(), 255, 255, 255), Color.argb(0, 255, 255, 255)),
-                null, Shader.TileMode.CLAMP
-            )
+            specularMatrix.setScale(specW.coerceAtLeast(1f), specW.coerceAtLeast(1f))
+            specularMatrix.postTranslate(specCx, specCy)
+            specularGradient.setLocalMatrix(specularMatrix)
+            specularPaint.alpha = alpha255
             canvas.save()
-            canvas.scale(1f, 0.42f, specCx, lensRect.top + lensRect.height() * 0.26f)
-            canvas.drawCircle(specCx, lensRect.top + lensRect.height() * 0.26f, specW, specularPaint)
+            canvas.scale(1f, 0.42f, specCx, specCy)
+            canvas.drawCircle(specCx, specCy, specW, specularPaint)
             canvas.restore()
             // 底部焦散弧
             causticPaint.alpha = (120 * a).toInt()
-            val causticRect = RectF(lensRect).apply { inset(dpF(4f), dpF(2.5f)) }
+            causticRect.set(lensRect)
+            causticRect.inset(dpF(4f), dpF(2.5f))
             canvas.drawArc(causticRect, 18f, 144f, false, causticPaint)
             // 折射描边：上亮下暗
-            lensRimPaint.shader = LinearGradient(
-                lensRect.left, lensRect.top, lensRect.left, lensRect.bottom,
-                intArrayOf(
-                    Color.argb((215 * a).toInt(), 255, 255, 255),
-                    Color.argb((70 * a).toInt(), 186, 230, 253),
-                    Color.argb((46 * a).toInt(), 15, 23, 42)
-                ), null, Shader.TileMode.CLAMP
-            )
+            lensRimMatrix.setScale(1f, lensRect.height())
+            lensRimMatrix.postTranslate(lensRect.left, lensRect.top)
+            lensRimGradient.setLocalMatrix(lensRimMatrix)
+            lensRimPaint.alpha = alpha255
             canvas.drawRoundRect(lensRect, lensRadius, lensRadius, lensRimPaint)
         }
         canvas.restore()
 
-        // 胶囊折射双描边：外亮边（左上亮、右下暗）+ 内暗边
-        rimPaint.shader = LinearGradient(
-            0f, 0f, width.toFloat(), height.toFloat(),
-            intArrayOf(
-                Color.argb(220, 255, 255, 255),
-                Color.argb(96, 186, 230, 253),
-                Color.argb(44, 15, 23, 42)
-            ), null, Shader.TileMode.CLAMP
-        )
-        canvas.drawRoundRect(rect, radius, radius, rimPaint)
-        val inner = RectF(rect).apply { inset(dpF(1.6f), dpF(1.6f)) }
-        canvas.drawRoundRect(inner, radius - dpF(1.6f), radius - dpF(1.6f), innerRimPaint)
+        // 胶囊折射双描边：外亮边（左上亮、右下暗）+ 内暗边（缓存渐变）
+        canvas.drawRoundRect(capsuleRect, radius, radius, rimPaint)
+        canvas.drawRoundRect(innerRect, radius - dpF(1.6f), radius - dpF(1.6f), innerRimPaint)
+
+        // ADPF：上报本帧实际绘制耗时，系统据此升频/选核
+        if (frameStartNanos != 0L) animationHint.reportFrame(frameStartNanos)
     }
 
     // ---------------- 动效 ----------------
 
+    /** 滑动动画开始：投高帧率票 + 开 ADPF 会话（幂等）。 */
+    private fun beginAnimationHints() {
+        HighRefresh.requestSurfaceFrameRate(this, targetFps)
+        animationHint.start()
+    }
+
     /** 弹簧滑动：中心与宽度以 Overshoot 过冲到目标段，透明度快速升满。 */
-    private fun animateLensTo(index: Int, fromX: Float?, durationMs: Long, overshoot: Float) {
-        lensAnimator?.cancel()
-        fadeAnimator?.cancel()
-        val startCenter = if (lensAlpha < 0.05f && fromX != null) fromX else lensCenterX
-        val startWidth = if (lensAlpha < 0.05f) segmentLensWidth(index) * 0.55f else lensWidth
-        val startAlpha = lensAlpha
-        val endCenter = segmentCenter(index)
-        val endWidth = segmentLensWidth(index)
-        lensAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = durationMs
-            interpolator = OvershootInterpolator(overshoot)
-            addUpdateListener { anim ->
-                val f = anim.animatedValue as Float
-                lensCenterX = startCenter + (endCenter - startCenter) * f
-                lensWidth = startWidth + (endWidth - startWidth) * f
-                lensAlpha = (startAlpha + (1f - startAlpha) * f.coerceIn(0f, 1f)).coerceIn(0f, 1f)
-                invalidate()
-            }
-            start()
-        }
+    private fun animateLensTo(index: Int, fromX: Float?, durationMs: Long, overshoot: OvershootInterpolator) {
+        beginAnimationHints()
+        lensAnimator.cancel()
+        fadeAnimator.cancel()
+        lensSettleMode = false
+        lensFromCenter = if (lensAlpha < 0.05f && fromX != null) fromX else lensCenterX
+        lensFromWidth = if (lensAlpha < 0.05f) segmentLensWidth(index) * 0.55f else lensWidth
+        lensFromAlpha = lensAlpha
+        lensToCenter = segmentCenter(index)
+        lensToWidth = segmentLensWidth(index)
+        lensAnimator.duration = durationMs
+        lensAnimator.interpolator = overshoot
+        lensAnimator.start()
     }
 
     /** 松手定格：回弹到段中心（拉伸/高光偏移归零）后淡出。 */
     private fun settleAndFade(index: Int) {
-        lensAnimator?.cancel()
-        decayAnimator?.cancel()
-        val startCenter = lensCenterX
-        val startWidth = lensWidth * lensStretch
-        val startShift = highlightShift
-        val endCenter = segmentCenter(index)
-        val endWidth = segmentLensWidth(index)
-        lensAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 260
-            interpolator = OvershootInterpolator(2.2f)
-            addUpdateListener { anim ->
-                val f = anim.animatedValue as Float
-                lensCenterX = startCenter + (endCenter - startCenter) * f
-                lensWidth = startWidth + (endWidth - startWidth) * f
-                lensStretch = 1f
-                highlightShift = startShift * (1f - f.coerceIn(0f, 1f))
-                invalidate()
-            }
-            start()
-        }
+        lensAnimator.cancel()
+        decayAnimator.cancel()
+        lensSettleMode = true
+        lensFromCenter = lensCenterX
+        lensFromWidth = lensWidth * lensStretch
+        lensFromAlpha = lensAlpha
+        lensFromShift = highlightShift
+        lensToCenter = segmentCenter(index)
+        lensToWidth = segmentLensWidth(index)
+        lensAnimator.duration = 260
+        lensAnimator.interpolator = overshoot22
+        lensAnimator.start()
         fadeLens(delayMs = 240)
     }
 
     private fun fadeLens(delayMs: Long = 0) {
-        fadeAnimator?.cancel()
-        val startAlpha = lensAlpha
-        fadeAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 220
-            startDelay = delayMs
-            addUpdateListener { anim ->
-                val f = anim.animatedValue as Float
-                lensAlpha = startAlpha * (1f - f)
-                if (lensAlpha <= 0.01f) {
-                    lensAlpha = 0f
-                    lensStretch = 1f
-                    highlightShift = 0f
-                }
-                invalidate()
-            }
-            start()
-        }
+        fadeAnimator.cancel()
+        fadeFromAlpha = lensAlpha
+        fadeAnimator.startDelay = delayMs
+        fadeAnimator.start()
     }
 
-    /** 滑动拉伸/高光偏移衰减回静止形态（只在触摸期间运行）。 */
+    /** 滑动拉伸/高光偏移衰减回静止形态（只在触摸期间运行，动画器复用）。 */
     private fun decayStretch() {
-        decayAnimator?.cancel()
-        val startStretch = lensStretch
-        val startShift = highlightShift
-        decayAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 200
-            interpolator = DecelerateInterpolator()
-            addUpdateListener { anim ->
-                val f = anim.animatedValue as Float
-                lensStretch = startStretch + (1f - startStretch) * f
-                highlightShift = startShift * (1f - f)
-                invalidate()
-            }
-            start()
-        }
+        decayAnimator.cancel()
+        decayFromStretch = lensStretch
+        decayFromShift = highlightShift
+        decayAnimator.start()
     }
 
     // ---------------- 触摸 ----------------
@@ -2096,7 +2369,7 @@ class GlassCapsuleBar @JvmOverloads constructor(
                 lastTouchTimeMs = SystemClock.elapsedRealtime()
                 targetIndex = segmentIndexAt(event.x)
                 if (targetIndex >= 0) {
-                    animateLensTo(targetIndex, fromX = event.x, durationMs = 280, overshoot = 1.6f)
+                    animateLensTo(targetIndex, fromX = event.x, durationMs = 280, overshoot = overshoot16)
                 }
                 return true
             }
@@ -2112,22 +2385,22 @@ class GlassCapsuleBar @JvmOverloads constructor(
                     // 跨按钮：弹簧过冲滑到新段，轻触感确认换段
                     targetIndex = index
                     performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                    animateLensTo(index, fromX = null, durationMs = 230, overshoot = 1.9f)
+                    animateLensTo(index, fromX = null, durationMs = 230, overshoot = overshoot19)
                 } else if (index >= 0) {
                     // 同段磁吸微偏：滑块被手指轻轻拉向一侧
-                    lensAnimator?.cancel()
+                    lensAnimator.cancel()
                     val center = segmentCenter(index)
                     lensCenterX = center + (event.x - center) * 0.16f
                     lensWidth = segmentLensWidth(index)
                     lensAlpha = 1f
-                    invalidate()
+                    invalidateLens()
                 }
                 // 快速滑动：沿运动方向拉伸 + 高光偏移，随后衰减
                 val stretch = 1f + (abs(velocityX) / 5200f).coerceAtMost(0.30f)
                 if (stretch > lensStretch) lensStretch = stretch
                 highlightShift = (velocityX * 0.012f).coerceIn(-dpF(16f), dpF(16f))
                 decayStretch()
-                invalidate()
+                invalidateLens()
                 return true
             }
             MotionEvent.ACTION_UP -> {
@@ -2138,7 +2411,7 @@ class GlassCapsuleBar @JvmOverloads constructor(
                 if (index >= 0) {
                     // 松手触发手指停留的按钮；滑块回弹定格后淡出
                     targetIndex = index
-                    segments().getOrNull(index)?.performClick()
+                    segmentViews.getOrNull(index)?.performClick()
                     settleAndFade(index)
                 } else {
                     // 滑出胶囊松手：不触发，滑块直接淡出
@@ -2162,9 +2435,11 @@ class GlassCapsuleBar @JvmOverloads constructor(
     }
 
     override fun onDetachedFromWindow() {
-        lensAnimator?.cancel()
-        fadeAnimator?.cancel()
-        decayAnimator?.cancel()
+        lensAnimator.cancel()
+        fadeAnimator.cancel()
+        decayAnimator.cancel()
+        animationHint.close()
+        HighRefresh.clearSurfaceFrameRate(this)
         lensAlpha = 0f
         touching = false
         super.onDetachedFromWindow()
