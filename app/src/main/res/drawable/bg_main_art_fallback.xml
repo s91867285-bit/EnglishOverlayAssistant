@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- V6.5 插图加载失败回退：纯色深蓝渐变 -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <gradient
+        android:angle="270"
+        android:centerColor="#131A2C"
+        android:endColor="#0B1020"
+        android:startColor="#1A2238"
+        android:type="linear" />
+</shape>

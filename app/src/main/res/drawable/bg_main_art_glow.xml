@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- V6.5 运行状态光晕：极淡琥珀描边，代码控制 alpha -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <corners android:radius="24dp" />
+    <solid android:color="#14F5B94C" />
+    <stroke
+        android:width="1dp"
+        android:color="#59F5B94C" />
+</shape>

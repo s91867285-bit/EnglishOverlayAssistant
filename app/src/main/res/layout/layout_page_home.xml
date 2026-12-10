@@ -220,11 +220,11 @@
                     android:focusable="true"
                     android:fontFamily="sans-serif-medium"
                     android:gravity="center"
-                    android:minWidth="48dp"
+                    android:minWidth="44dp"
                     android:minHeight="48dp"
-                    android:paddingStart="8dp"
+                    android:paddingStart="2dp"
                     android:paddingTop="8dp"
-                    android:paddingEnd="8dp"
+                    android:paddingEnd="2dp"
                     android:paddingBottom="8dp"
                     android:text="去授权"
                     android:maxLines="1"
@@ -304,11 +304,11 @@
                     android:focusable="true"
                     android:fontFamily="sans-serif-medium"
                     android:gravity="center"
-                    android:minWidth="48dp"
+                    android:minWidth="44dp"
                     android:minHeight="48dp"
-                    android:paddingStart="8dp"
+                    android:paddingStart="2dp"
                     android:paddingTop="8dp"
-                    android:paddingEnd="8dp"
+                    android:paddingEnd="2dp"
                     android:paddingBottom="8dp"
                     android:text="去授权"
                     android:maxLines="1"
@@ -553,70 +553,88 @@
                 android:layout_height="8dp"
                 android:background="@drawable/dot_gray" />
 
-            <LinearLayout
+            <androidx.appcompat.widget.AppCompatTextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="10dp"
+                android:maxLines="1"
+                android:singleLine="true"
+                android:text="AI"
+                android:textColor="@color/text_2"
+                android:textSize="13sp" />
+
+            <androidx.appcompat.widget.AppCompatTextView
+                android:id="@+id/tvAiValue"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="10dp"
                 android:layout_weight="1"
-                android:orientation="vertical">
-
-                <androidx.appcompat.widget.AppCompatTextView
-                    android:layout_width="0dp"
-                        android:layout_weight="1.15"
-                    android:layout_height="wrap_content"
-                    android:text="AI"
-                        android:maxLines="1"
-                        android:singleLine="true"
-                        app:autoSizeMaxTextSize="13sp"
-                        app:autoSizeMinTextSize="9sp"
-                        app:autoSizeStepGranularity="1sp"
-                        app:autoSizeTextType="uniform"
-                    android:textColor="@color/text_2"
-                    android:textSize="13sp" />
-
-                <androidx.appcompat.widget.AppCompatTextView
-                    android:id="@+id/tvAiValue"
-                    android:layout_width="0dp"
-                        android:layout_weight="1"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="2dp"
-                    android:fontFamily="sans-serif-medium"
-                    android:text="未启用 · 本地词典粗译"
-                    android:textColor="@color/text_1"
-                    android:textSize="15sp" />
-            </LinearLayout>
+                android:ellipsize="end"
+                android:fontFamily="sans-serif-medium"
+                android:maxLines="1"
+                android:singleLine="true"
+                app:autoSizeMaxTextSize="15sp"
+                app:autoSizeMinTextSize="10sp"
+                app:autoSizeStepGranularity="1sp"
+                app:autoSizeTextType="uniform"
+                android:text="未启用 · 本地词典粗译"
+                android:textColor="@color/text_1"
+                android:textSize="15sp" />
         </LinearLayout>
 
-        <!-- 主控页插图卡（V6.4）：状态网格下方，圆角裁切+发丝描边+底部渐隐 -->
-        <com.google.android.material.card.MaterialCardView
+        <!-- 主控页氛围插图（V6.5）：无卡片/无描边，四周羽化融色，高度由代码按屏幕比例设置 -->
+        <FrameLayout
+            android:id="@+id/homeArtContainer"
             android:layout_width="match_parent"
             android:layout_height="280dp"
-            android:layout_marginTop="12dp"
-            app:cardBackgroundColor="@color/surface_1"
-            app:cardCornerRadius="16dp"
-            app:cardElevation="0dp"
-            app:strokeColor="@color/outline"
-            app:strokeWidth="1dp">
+            android:layout_marginStart="-20dp"
+            android:layout_marginTop="8dp"
+            android:layout_marginEnd="-20dp"
+            android:background="@drawable/bg_main_art_fallback"
+            android:clickable="false"
+            android:focusable="false">
 
-            <FrameLayout
+            <ImageView
+                android:id="@+id/homeArtImage"
                 android:layout_width="match_parent"
-                android:layout_height="match_parent">
+                android:layout_height="match_parent"
+                android:alpha="0.70"
+                android:contentDescription="主控页氛围插图"
+                android:importantForAccessibility="no"
+                android:scaleType="centerCrop" />
 
-                <ImageView
-                    android:layout_width="match_parent"
-                    android:layout_height="match_parent"
-                    android:alpha="0.94"
-                    android:contentDescription="主控页插图"
-                    android:importantForAccessibility="no"
-                    android:scaleType="centerCrop"
-                    android:src="@drawable/main_art" />
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:background="@drawable/bg_main_art_fade" />
 
-                <View
-                    android:layout_width="match_parent"
-                    android:layout_height="match_parent"
-                    android:background="@drawable/bg_main_art_fade" />
-            </FrameLayout>
-        </com.google.android.material.card.MaterialCardView>
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:background="@drawable/bg_main_art_side_fade" />
+
+            <View
+                android:id="@+id/homeArtGlow"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:alpha="0"
+                android:background="@drawable/bg_main_art_glow" />
+
+            <TextView
+                android:id="@+id/tvHomeArtCaption"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="bottom|start"
+                android:layout_marginStart="20dp"
+                android:layout_marginEnd="20dp"
+                android:layout_marginBottom="18dp"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:singleLine="true"
+                android:text="Small steps every day."
+                android:textColor="#B3FFFFFF"
+                android:textSize="13sp" />
+        </FrameLayout>
 
     </LinearLayout>
 </ScrollView>

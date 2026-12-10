@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 主控页插图底部渐隐：与深夜词典底色融合，避免生硬贴图感 -->
+<!-- V6.5 插图融色：顶/底向 bg_base #0B1020 羽化融合，中段保留线稿 -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android"
     android:shape="rectangle">
     <gradient
         android:angle="270"
-        android:centerColor="#000B1020"
-        android:centerY="0.62"
-        android:endColor="#CC0B1020"
-        android:startColor="#000B1020"
+        android:centerColor="#2E0B1020"
+        android:centerY="0.5"
+        android:endColor="#FF0B1020"
+        android:startColor="#FF0B1020"
         android:type="linear" />
 </shape>

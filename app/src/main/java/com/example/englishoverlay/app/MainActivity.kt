@@ -8,7 +8,13 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.animation.ObjectAnimator
+import android.animation.ValueAnimator
+import android.graphics.BitmapFactory
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
 import android.graphics.Typeface
+import android.view.animation.LinearInterpolator
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.Icon
 import android.media.projection.MediaProjectionManager
@@ -62,6 +68,30 @@ import com.example.englishoverlay.translation.TranslationService
 import com.example.englishoverlay.speech.SpeechHub
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+
+/**
+ * V6.5 主控氛围插图可调常量（文件顶部，便于对比调整）。
+ * 透明度越低越沉入背景；遮罩强度由 bg_main_art_fade/side_fade 渐变承担，
+ * 此值同步缩放图片 alpha；高度为屏幕高度占比；动画默认关闭。
+ */
+private object HomeArtConfig {
+    const val IMAGE_ALPHA = 0.70f          // 图片透明度（降亮约 30%）
+    const val MASK_STRENGTH = 0.82f        // 遮罩强度参考值（渐变 drawable 同步调）
+    const val HEIGHT_FRACTION = 0.27f      // 高度占屏幕 27%
+    const val DUOTONE_ENABLED = true       // 深蓝/琥珀双色调
+    const val BREATHING_ENABLED = false    // 呼吸缩放（默认关）
+    const val PARALLAX_ENABLED = false     // 滚动视差（默认关）
+    const val RUNNING_GLOW_ENABLED = true  // 运行后琥珀光晕
+    val DAILY_PHRASES = arrayOf(
+        "Small steps every day.",
+        "Read it, say it, remember it.",
+        "One sentence at a time.",
+        "Practice makes progress.",
+        "Words become yours by use.",
+        "Listen first, then speak.",
+        "Today's word is tomorrow's fluency."
+    )
+}
 
 class MainActivity : AppCompatActivity() {
 
@@ -240,6 +270,7 @@ class MainActivity : AppCompatActivity() {
         findViewById<View>(R.id.btnAddTile).applyPressFeedback()
         findViewById<View>(R.id.rowUsageHeader).applyPressFeedback()
 
+        setupHomeArt()
         observeState()
         observeMemoryCounts()
         refreshStatus()
@@ -1106,6 +1137,7 @@ class MainActivity : AppCompatActivity() {
                         memoryItemCount = items.size
                         refreshMemorySubtitle()
                         refreshStats(items)
+                        refreshHomeArtCaption(items)
                     }
                 }
             }
@@ -1134,6 +1166,94 @@ class MainActivity : AppCompatActivity() {
             items.count { it.status == "PENDING" }.toString()
     }
 
+
+    /** V6.5 主控氛围插图：采样解码、双色调融色、高度比例、可选动画。 */
+    private fun setupHomeArt() {
+        val container = findViewById<View>(R.id.homeArtContainer) ?: return
+        val image = findViewById<ImageView>(R.id.homeArtImage) ?: return
+        val dm = resources.displayMetrics
+        val targetH = (dm.heightPixels * HomeArtConfig.HEIGHT_FRACTION).toInt()
+            .coerceIn((200 * dm.density).toInt(), (330 * dm.density).toInt())
+        container.layoutParams = container.layoutParams.apply { height = targetH }
+        image.alpha = HomeArtConfig.IMAGE_ALPHA
+        if (HomeArtConfig.DUOTONE_ENABLED) {
+            // 降饱和 + 深蓝偏色 + 轻微琥珀高光偏移，让浅灰底沉入深海军蓝。
+            val sat = ColorMatrix().apply { setSaturation(0.45f) }
+            val tint = ColorMatrix(
+                floatArrayOf(
+                    0.74f, 0f, 0f, 0f, -16f,
+                    0f, 0.80f, 0f, 0f, -8f,
+                    0f, 0f, 0.98f, 0f, 14f,
+                    0f, 0f, 0f, 1f, 0f
+                )
+            )
+            tint.postConcat(sat)
+            image.colorFilter = ColorMatrixColorFilter(tint)
+        }
+        // 采样解码（940px 原图降一半）避免大图卡顿；失败回退纯色渐变背景。
+        val bmp = runCatching {
+            val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
+            BitmapFactory.decodeResource(resources, R.drawable.main_art, opts)
+        }.getOrNull()
+        if (bmp != null) {
+            image.setImageBitmap(bmp)
+        } else {
+            image.visibility = View.GONE
+            container.setBackgroundResource(R.drawable.bg_main_art_fallback)
+        }
+        refreshHomeArtCaption(emptyList())
+        if (HomeArtConfig.BREATHING_ENABLED) {
+            ObjectAnimator.ofFloat(image, View.SCALE_X, 1f, 1.03f).apply {
+                duration = 8000
+                repeatCount = ValueAnimator.INFINITE
+                repeatMode = ValueAnimator.REVERSE
+                interpolator = LinearInterpolator()
+                start()
+            }
+            ObjectAnimator.ofFloat(image, View.SCALE_Y, 1f, 1.03f).apply {
+                duration = 8000
+                repeatCount = ValueAnimator.INFINITE
+                repeatMode = ValueAnimator.REVERSE
+                interpolator = LinearInterpolator()
+                start()
+            }
+        }
+        if (HomeArtConfig.PARALLAX_ENABLED) {
+            findViewById<View>(R.id.rootScroll)?.let { scroll ->
+                scroll.setOnScrollChangeListener { _, _, scrollY, _, _ ->
+                    image.translationY = (scrollY * 0.04f).coerceIn(-12f, 12f)
+                }
+            }
+        }
+    }
+
+    /** 插图小字：记忆库有词优先用最近一条，否则按日期轮换内置短句。 */
+    private fun refreshHomeArtCaption(
+        items: List<com.example.englishoverlay.memory.MemoryItem>
+    ) {
+        val tv = findViewById<TextView>(R.id.tvHomeArtCaption) ?: return
+        val latest = items.maxByOrNull { it.createdAt }
+        val english = latest?.correctedText?.takeIf { it.isNotBlank() }
+            ?: latest?.originalText?.takeIf { it.isNotBlank() }
+        tv.text = if (english != null) {
+            val zh = latest?.translation?.takeIf { it.isNotBlank() }
+            if (zh != null) "$english · $zh" else english
+        } else {
+            val day = Calendar.getInstance().get(Calendar.DAY_OF_YEAR)
+            HomeArtConfig.DAILY_PHRASES[day % HomeArtConfig.DAILY_PHRASES.size]
+        }
+    }
+
+    /** 运行状态反馈：插图边缘极淡琥珀光晕淡入/淡出。 */
+    private fun updateHomeArtGlow(running: Boolean) {
+        if (!HomeArtConfig.RUNNING_GLOW_ENABLED) return
+        val glow = findViewById<View>(R.id.homeArtGlow) ?: return
+        val target = if (running) 0.55f else 0f
+        if (kotlin.math.abs(glow.alpha - target) > 0.01f) {
+            glow.animate().alpha(target).setDuration(600).start()
+        }
+    }
+
     private fun refreshStatus() {
         if (!::tvMainStatus.isInitialized) return
         val overlayGranted = Settings.canDrawOverlays(this)
@@ -1145,6 +1265,7 @@ class MainActivity : AppCompatActivity() {
         val aiConfig = runCatching { AIService.config() }.getOrNull()
         val aiReady = aiConfig != null && aiConfig.enabled && aiConfig.apiKey.isNotBlank()
         val running = AppState.isScanning.value || AppState.overlayRunning.value
+        updateHomeArtGlow(running)
 
         // 顶栏副标题 + 主控卡大字 + 状态联动按钮显隐
         tvMainStatus.text = if (running) {
