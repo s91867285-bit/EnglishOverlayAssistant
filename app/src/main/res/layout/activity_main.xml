@@ -52,6 +52,7 @@
 
             <LinearLayout
                 android:id="@+id/navHome"
+                android:contentDescription="主控，已选中"
                 android:layout_width="0dp"
                 android:layout_height="match_parent"
                 android:layout_weight="1"
@@ -83,6 +84,7 @@
 
             <LinearLayout
                 android:id="@+id/navMemory"
+                android:contentDescription="记忆库"
                 android:layout_width="0dp"
                 android:layout_height="match_parent"
                 android:layout_weight="1"
@@ -113,6 +115,7 @@
 
             <LinearLayout
                 android:id="@+id/navTools"
+                android:contentDescription="工具"
                 android:layout_width="0dp"
                 android:layout_height="match_parent"
                 android:layout_weight="1"
@@ -143,6 +146,7 @@
 
             <LinearLayout
                 android:id="@+id/navAi"
+                android:contentDescription="AI设置"
                 android:layout_width="0dp"
                 android:layout_height="match_parent"
                 android:layout_weight="1"
@@ -173,6 +177,7 @@
 
             <LinearLayout
                 android:id="@+id/navGuide"
+                android:contentDescription="说明"
                 android:layout_width="0dp"
                 android:layout_height="match_parent"
                 android:layout_weight="1"

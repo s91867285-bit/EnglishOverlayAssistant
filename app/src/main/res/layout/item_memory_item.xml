@@ -111,12 +111,12 @@
 
         <ImageButton
             android:id="@+id/btnPlayItem"
-            android:layout_width="44dp"
-            android:layout_height="44dp"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
             android:layout_marginStart="10dp"
             android:background="@drawable/bg_circle_surface2"
             android:contentDescription="朗读英文"
-            android:padding="11dp"
+            android:padding="13dp"
             android:src="@drawable/ic_play"
             android:tint="@color/accent" />
     </LinearLayout>
@@ -136,7 +136,7 @@
         <Button
             android:id="@+id/btnReprocessItem"
             android:layout_width="0dp"
-            android:layout_height="42dp"
+            android:layout_height="48dp"
             android:layout_weight="1"
             android:background="@android:color/transparent"
             android:drawableStart="@drawable/ic_refresh"
@@ -154,7 +154,7 @@
         <Button
             android:id="@+id/btnEditItem"
             android:layout_width="0dp"
-            android:layout_height="42dp"
+            android:layout_height="48dp"
             android:layout_weight="1"
             android:background="@android:color/transparent"
             android:drawableStart="@drawable/ic_edit"
@@ -172,7 +172,7 @@
         <Button
             android:id="@+id/btnDeleteItem"
             android:layout_width="0dp"
-            android:layout_height="42dp"
+            android:layout_height="48dp"
             android:layout_weight="1"
             android:background="@android:color/transparent"
             android:drawableStart="@drawable/ic_trash"

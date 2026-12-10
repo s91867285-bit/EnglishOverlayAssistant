@@ -31,6 +31,7 @@ import com.example.englishoverlay.translation.TranslationService
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 /**
@@ -103,6 +104,13 @@ class MemoryLibraryController(
     private var aiAvailable = false
     private var autoCheckInFlight = false
 
+    /**
+     * 本次进入期间自动补全已尝试过的条目 id：自动补全只补未尝试的
+     * （FAILED 项不每次 onResume 全量重试，手动点「补全待补全条目」/
+     * 单条「补翻译」才重试失败项）。
+     */
+    private val autoAttemptedIds = mutableSetOf<Long>()
+
     /** V5.9 销毁后禁止 rebuild/onResume/Toast，避免快速切页+退出时回调改写已销毁视图。 */
     private var destroyed = false
 
@@ -150,19 +158,27 @@ class MemoryLibraryController(
                     "将删除 ${sessions.size} 个会话、共 $total 条记录，且无法恢复。确定清空？"
                 ) {
                     activity.lifecycleScope.launch {
-                        runCatching { MemoryRepository.clearAll() }
+                        runCatchingCancellable { MemoryRepository.clearAll() }
                             .onSuccess { toast("已清空记忆库") }
-                            .onFailure { toast("清空失败：${it.message}") }
+                            .onFailure { toast("清空失败，请重试") }
                     }
                 }
             }
         }
         btnReprocessPending.setOnClickListener { reprocessAllPending() }
-        root.findViewById<EditText>(R.id.etSearch).addTextChangedListener(object : TextWatcher {
+        val etSearch = root.findViewById<EditText>(R.id.etSearch)
+        val btnClearSearch = root.findViewById<ImageButton>(R.id.btnClearSearch)
+        btnClearSearch.setOnClickListener {
+            etSearch.setText("")
+            etSearch.requestFocus()
+        }
+        etSearch.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = Unit
             override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = Unit
             override fun afterTextChanged(s: Editable?) {
                 searchQuery = s?.toString()?.trim().orEmpty()
+                btnClearSearch.visibility =
+                    if (s.isNullOrEmpty()) View.GONE else View.VISIBLE
                 rebuild()
             }
         })
@@ -186,8 +202,9 @@ class MemoryLibraryController(
             }
         }
         refreshAiAvailable()
-        // V4.3 进记忆库自动补全旧 pending（中文未存上的记录），AI 未启用只提示。
-        autoReprocessPending()
+        // 不在构造时自动补全：主界面会预加载本页（用户还没真正进入），
+        // 预加载就跑 AI 补全会白耗额度/流量。自动补全只在 onResume
+        // （真正进入本页；独立打开时 Activity onResume 同样触发）时跑。
     }
 
     private fun rebuild() {
@@ -241,19 +258,26 @@ class MemoryLibraryController(
         lastTotalItems = totalItems
         lastPendingCount = pending
         refreshActionStates()
+        val allFailed = pending > 0 && itemsBySession.values.flatten()
+            .filter { it.status != MemoryItem.STATUS_DONE || it.translation.isBlank() }
+            .all { it.status == MemoryItem.STATUS_FAILED }
         tvLibraryStatus.text =
             "共 ${sessions.size} 个会话、$totalItems 条记录" +
                 if (pending > 0) {
                     "，其中 $pending 条待补全" +
-                        if (aiAvailable) "（将自动补翻译）"
-                        else "。AI 未启用：启用 AI 后自动补全，或点「修改」手动补中文"
+                        when {
+                            // 失败项不自动重试，引导手动点按钮。
+                            aiAvailable && allFailed -> "（点「补全待补全条目」重试）"
+                            aiAvailable -> "（将自动补全）"
+                            else -> "。AI 未启用：启用 AI 后自动补全，或点「修改」手动补中文"
+                        }
                 } else {
                     ""
                 }
     }
 
     /**
-     * 顶部操作按钮可用状态随数据实时更新：无待补全时「补全待处理」置灰不可点，
+     * 顶部操作按钮可用状态随数据实时更新：无待补全时「补全待补全条目」置灰不可点，
      * 无任何记录时「全部清空」置灰不可点；忙碌（补全/整理中）时两者都禁用防并发。
      * 样式无禁用态配色，用 alpha 置灰表达。
      */
@@ -272,7 +296,8 @@ class MemoryLibraryController(
         if (destroyed) return
         refreshAiAvailable()
         rebuild()
-        // 从 AI 设置页启用回来，自动补全待处理记录。
+        // 真正进入本页（或从 AI设置 页启用回来）才自动补全待补全记录；
+        // FAILED 项不在自动重试之列，见 autoAttemptedIds。
         autoReprocessPending()
     }
 
@@ -283,19 +308,39 @@ class MemoryLibraryController(
         }.getOrDefault(false)
     }
 
+    /** 自动补全资格：未尝试过且不是已失败项（失败项只手动重试）。 */
+    private fun autoEligible(item: MemoryItem): Boolean =
+        item.status != MemoryItem.STATUS_FAILED && item.id !in autoAttemptedIds
+
     /** 有待补全且 AI 可用才自动跑；AI 未启用时靠顶部提示引导，不静默失败。 */
     private fun autoReprocessPending() {
         if (destroyed || busy || !aiAvailable || autoCheckInFlight) return
         autoCheckInFlight = true
         activity.lifecycleScope.launch {
             try {
-                val pending = runCatching { MemoryRepository.pendingItems() }
+                val pending = runCatchingCancellable { MemoryRepository.pendingItems() }
                     .getOrDefault(emptyList())
-                if (pending.isNotEmpty() && !busy) reprocessAllPending(auto = true)
+                if (pending.any { autoEligible(it) } && !busy) {
+                    reprocessAllPending(auto = true)
+                }
             } finally {
                 autoCheckInFlight = false
             }
         }
+    }
+
+    /**
+     * runCatching 但重抛 CancellationException：协程取消（页面销毁等）
+     * 不是业务失败，绝不能被吞掉后继续写库/弹 Toast/把条目标 FAILED。
+     */
+    private suspend inline fun <T> runCatchingCancellable(
+        block: suspend () -> T
+    ): Result<T> = try {
+        Result.success(block())
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        Result.failure(e)
     }
 
     // ---- 操作 ----
@@ -311,9 +356,9 @@ class MemoryLibraryController(
             "将删除该会话及其全部条目，且无法恢复。确定删除？"
         ) {
             activity.lifecycleScope.launch {
-                runCatching { MemoryRepository.deleteSession(session.id) }
+                runCatchingCancellable { MemoryRepository.deleteSession(session.id) }
                     .onSuccess { toast("已删除该组") }
-                    .onFailure { toast("删除失败：${it.message}") }
+                    .onFailure { toast("删除失败，请重试") }
             }
         }
     }
@@ -321,6 +366,15 @@ class MemoryLibraryController(
     /** 修改中英文对应：保存后背诵检索立即按新内容匹配/朗读。 */
     private fun editItem(item: MemoryItem) {
         val dp = activity.resources.displayMetrics.density
+        fun dialogLabel(text: String) = TextView(activity).apply {
+            this.text = text
+            setTextColor(ContextCompat.getColor(activity, R.color.text_2))
+            textSize = 13f
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = (14 * dp).toInt() }
+        }
         fun dialogInput(hintText: String, value: String) = EditText(activity).apply {
             hint = hintText
             setText(value)
@@ -330,51 +384,69 @@ class MemoryLibraryController(
             setTextColor(ContextCompat.getColor(activity, R.color.text_1))
             setHintTextColor(ContextCompat.getColor(activity, R.color.text_3))
             textSize = 15f
+            minHeight = (48 * dp).toInt()
             setPadding((14 * dp).toInt(), (12 * dp).toInt(), (14 * dp).toInt(), (12 * dp).toInt())
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = (10 * dp).toInt() }
+            ).apply { topMargin = (6 * dp).toInt() }
         }
         val container = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             setPadding((24 * dp).toInt(), (8 * dp).toInt(), (24 * dp).toInt(), (4 * dp).toInt())
         }
-        val etEnglish = dialogInput("英文原文", item.correctedText.ifBlank { item.originalText })
-        val etChinese = dialogInput("中文（页面中文优先）", item.translation)
-        val etAlias = dialogInput("AI 别名（可空）", item.chineseAlias)
+        // 固定标签（不只靠 hint，填了内容也知道每栏是什么）。
+        val etEnglish = dialogInput("请输入英文", item.correctedText.ifBlank { item.originalText })
+        val etChinese = dialogInput("页面中文优先", item.translation)
+        val etAlias = dialogInput("可空，背诵时另一种说法也能匹配", item.chineseAlias)
+        container.addView(dialogLabel("英文"))
         container.addView(etEnglish)
+        container.addView(dialogLabel("中文"))
         container.addView(etChinese)
+        container.addView(dialogLabel("另一种说法（可空）"))
         container.addView(etAlias)
-        AlertDialog.Builder(activity)
+        val dialog = AlertDialog.Builder(activity)
             .setTitle("修改中英文对应")
             .setView(container)
             .setNegativeButton("取消", null)
-            .setPositiveButton("保存") { _, _ ->
-                val english = etEnglish.text.toString().trim()
-                val chinese = etChinese.text.toString().trim()
-                val alias = etAlias.text.toString().trim()
-                if (english.isEmpty() || chinese.isEmpty()) {
-                    toast("英文和中文都不能为空")
-                    return@setPositiveButton
-                }
-                activity.lifecycleScope.launch {
-                    runCatching {
-                        MemoryRepository.updateItemPair(item.id, english, chinese, alias)
+            // 先占位，show 后接管点击：校验失败不关闭、不丢输入。
+            .setPositiveButton("保存", null)
+            .show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setOnClickListener { button ->
+            val english = etEnglish.text.toString().trim()
+            val chinese = etChinese.text.toString().trim()
+            val alias = etAlias.text.toString().trim()
+            etEnglish.error = if (english.isEmpty()) "英文不能为空" else null
+            etChinese.error = if (chinese.isEmpty()) "中文不能为空" else null
+            when {
+                english.isEmpty() -> etEnglish.requestFocus()
+                chinese.isEmpty() -> etChinese.requestFocus()
+                else -> {
+                    button.isEnabled = false
+                    activity.lifecycleScope.launch {
+                        val result = runCatchingCancellable {
+                            MemoryRepository.updateItemPair(item.id, english, chinese, alias)
+                        }
+                        button.isEnabled = true
+                        result
+                            .onSuccess {
+                                toast("已保存，背诵检索立即生效")
+                                dialog.dismiss()
+                            }
+                            // 保存失败保留弹窗与输入，可改后重试。
+                            .onFailure { toast("保存失败，请重试") }
                     }
-                        .onSuccess { toast("已保存，背诵检索立即生效") }
-                        .onFailure { toast("保存失败：${it.message}") }
                 }
             }
-            .show()
+        }
     }
 
     private fun deleteItem(item: MemoryItem) {
         confirm("删除此条", "确定删除这条记忆？") {
             activity.lifecycleScope.launch {
-                runCatching { MemoryRepository.deleteItem(item.id) }
+                runCatchingCancellable { MemoryRepository.deleteItem(item.id) }
                     .onSuccess { toast("已删除") }
-                    .onFailure { toast("删除失败：${it.message}") }
+                    .onFailure { toast("删除失败，请重试") }
             }
         }
     }
@@ -394,20 +466,27 @@ class MemoryLibraryController(
         refreshActionStates()
         tvLibraryStatus.text = "AI 整理中…（原文不会被改动）"
         activity.lifecycleScope.launch {
-            val texts = items.map { it.correctedText.ifBlank { it.originalText } }
-            val summary = runCatching { TranslationService.organize(texts) }.getOrNull()
-            busy = false
-            refreshActionStates()
-            if (summary.isNullOrBlank()) {
-                toast("整理失败：AI 未启用、未配置 Key 或网络异常。原文未被改动。")
-                rebuild()
-            } else {
-                runCatching { MemoryRepository.updateSessionSummary(session.id, summary) }
-                    .onSuccess {
-                        expandedIds += session.id
-                        toast("整理完成")
+            try {
+                val texts = items.map { it.correctedText.ifBlank { it.originalText } }
+                val summary = runCatchingCancellable {
+                    TranslationService.organize(texts)
+                }.getOrNull()
+                if (summary.isNullOrBlank()) {
+                    toast("整理失败：AI 未启用、未配置 Key 或网络异常。原文未被改动。")
+                    rebuild()
+                } else {
+                    runCatchingCancellable {
+                        MemoryRepository.updateSessionSummary(session.id, summary)
                     }
-                    .onFailure { toast("保存摘要失败：${it.message}") }
+                        .onSuccess {
+                            expandedIds += session.id
+                            toast("整理完成")
+                        }
+                        .onFailure { toast("保存摘要失败，请重试") }
+                }
+            } finally {
+                busy = false
+                refreshActionStates()
             }
         }
     }
@@ -422,43 +501,58 @@ class MemoryLibraryController(
         refreshActionStates()
         tvLibraryStatus.text = "补翻译中…"
         activity.lifecycleScope.launch {
-            val ok = processOne(item)
-            busy = false
-            refreshActionStates()
-            toast(if (ok) "补全完成" else "补全失败，可稍后再试或手动修改补中文")
-            rebuild()
+            try {
+                val ok = processOne(item)
+                toast(if (ok) "补全完成" else "补全失败，可稍后再试或手动修改补中文")
+                rebuild()
+            } finally {
+                busy = false
+                refreshActionStates()
+            }
         }
     }
 
+    /**
+     * 补全全部待补全条目。auto=true（进入本页自动触发）只补未尝试且
+     * 非 FAILED 的条目，失败项不反复自动重试；手动触发（auto=false）
+     * 含 FAILED 项一并重试。
+     */
     private fun reprocessAllPending(auto: Boolean = false) {
         if (busy) return
         busy = true
         refreshActionStates()
         activity.lifecycleScope.launch {
-            val pending = runCatching { MemoryRepository.pendingItems() }
-                .getOrElse {
-                    busy = false
-                    refreshActionStates()
-                    toast("读取待补全条目失败：${it.message}")
+            try {
+                val allPending = runCatchingCancellable {
+                    MemoryRepository.pendingItems()
+                }.getOrElse {
+                    toast("读取待补全条目失败，请重试")
                     return@launch
                 }
-            if (pending.isEmpty()) {
+                val pending = if (auto) {
+                    allPending.filter { autoEligible(it) }
+                } else {
+                    allPending
+                }
+                if (pending.isEmpty()) {
+                    if (!auto) toast("没有待补全条目")
+                    return@launch
+                }
+                if (auto) {
+                    autoAttemptedIds += pending.map { it.id }
+                    toast("正在自动补全 ${pending.size} 条待补全记录…")
+                }
+                var done = 0
+                pending.forEachIndexed { index, item ->
+                    tvLibraryStatus.text = "补翻译中 ${index + 1}/${pending.size}…"
+                    if (processOne(item)) done++
+                }
+                toast("补全完成：成功 $done/${pending.size} 条")
+                rebuild()
+            } finally {
                 busy = false
-                lastPendingCount = 0
                 refreshActionStates()
-                if (!auto) toast("没有待补全条目")
-                return@launch
             }
-            if (auto) toast("正在自动补全 ${pending.size} 条待处理记录…")
-            var done = 0
-            pending.forEachIndexed { index, item ->
-                tvLibraryStatus.text = "补翻译中 ${index + 1}/${pending.size}…"
-                if (processOne(item)) done++
-            }
-            busy = false
-            refreshActionStates()
-            toast("补全完成：成功 $done/${pending.size} 条")
-            rebuild()
         }
     }
 
@@ -467,7 +561,7 @@ class MemoryLibraryController(
      * 已有页面中文时 AI 译文只作别名，不覆盖页面中文。失败保留原文/中文。
      */
     private suspend fun processOne(item: MemoryItem): Boolean {
-        val processed = runCatching {
+        val processed = runCatchingCancellable {
             TranslationService.process(listOf(item.originalText))
         }.getOrNull()
         val aiText = if (processed?.aiUsed == true) processed.translation.trim() else ""
@@ -479,13 +573,13 @@ class MemoryLibraryController(
                 SavePairing.sameChinese(item.translation, aiText) -> item.chineseAlias
                 else -> aiText
             }
-            runCatching {
+            runCatchingCancellable {
                 MemoryRepository.updateItemAi(
                     item.id, corrected, chinese, alias, MemoryItem.STATUS_DONE
                 )
             }.isSuccess
         } else {
-            runCatching {
+            runCatchingCancellable {
                 MemoryRepository.updateItemAi(
                     item.id,
                     item.correctedText,
@@ -635,6 +729,9 @@ class MemoryLibraryController(
                     btnOrganize.text = "重新整理"
                 }
                 btnToggle.text = if (row.expanded) "收起" else "展开"
+                btnToggle.contentDescription =
+                    if (row.expanded) "收起本组" else "展开本组"
+                expandTouchTarget(btnToggle)
                 btnToggle.setOnClickListener { toggleSession(session.id) }
                 itemView.setOnClickListener { toggleSession(session.id) }
                 btnOrganize.setOnClickListener { organizeSession(session) }
@@ -659,9 +756,9 @@ class MemoryLibraryController(
                 val pending = item.status != MemoryItem.STATUS_DONE ||
                     item.translation.isBlank()
                 tvStatus.text = when {
-                    item.status == MemoryItem.STATUS_FAILED -> "处理失败"
+                    item.status == MemoryItem.STATUS_FAILED -> "补全失败"
                     pending -> "待补全"
-                    else -> "已完成"
+                    else -> "可背诵"
                 }
                 ivDot.setImageResource(
                     when {
@@ -689,7 +786,7 @@ class MemoryLibraryController(
                 )
                 if (item.chineseAlias.isNotBlank()) {
                     tvAlias.visibility = View.VISIBLE
-                    tvAlias.text = "AI别名：${item.chineseAlias}"
+                    tvAlias.text = "另一种说法：${item.chineseAlias}"
                 } else {
                     tvAlias.visibility = View.GONE
                 }
@@ -704,6 +801,26 @@ class MemoryLibraryController(
                 btnEdit.setOnClickListener { editItem(item) }
                 btnDelete.setOnClickListener { deleteItem(item) }
             }
+        }
+    }
+
+    /**
+     * 把控件触摸热区扩到至少 48dp 高（视觉尺寸不变）：在父容器上装
+     * TouchDelegate，布局完成后按控件实际位置算扩展矩形。父容器自身
+     * 高度不足 48dp 时扩展部分落在父容器外收不到触摸，故只用于
+     * 父容器足够高的场景（会话卡片行）。
+     */
+    private fun expandTouchTarget(view: View) {
+        val parent = view.parent as? View ?: return
+        parent.post {
+            val minPx = (48 * activity.resources.displayMetrics.density).toInt()
+            if (view.height >= minPx) return@post
+            val expand = (minPx - view.height) / 2
+            val rect = android.graphics.Rect()
+            view.getHitRect(rect)
+            rect.top -= expand
+            rect.bottom += expand
+            parent.touchDelegate = android.view.TouchDelegate(rect, view)
         }
     }
 

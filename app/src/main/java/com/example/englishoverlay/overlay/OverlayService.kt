@@ -223,13 +223,13 @@ class OverlayService : Service() {
         // 球失败走程序化兜底球；面板失败保留球、点球时重试创建。
         runCatching { createBall() }.onFailure { e ->
             Log.e(TAG, "createBall failed, using fallback ball", e)
-            AppState.lastError.value = "悬浮球创建失败，已用兜底球：${e.message}"
+            AppState.lastError.value = "悬浮球创建失败，已用兜底球"
             runCatching { createFallbackBall() }
                 .onFailure { Log.e(TAG, "createFallbackBall failed", it) }
         }
         runCatching { createPanel() }.onFailure { e ->
             Log.e(TAG, "createPanel failed, will retry on ball tap", e)
-            AppState.lastError.value = "悬浮面板创建失败，点悬浮球重试：${e.message}"
+            AppState.lastError.value = "悬浮面板创建失败，点悬浮球重试"
             panelView = null
             panelParams = null
         }
@@ -269,10 +269,14 @@ class OverlayService : Service() {
             }
         }
         contentScroll?.maxHeightPx = (screenHeight() * 0.40f).toInt()
+        saveBallPosition()
+        savePanelPosition()
         if (isPanelVisible) publishPanelRect()
     }
 
     override fun onDestroy() {
+        saveBallPosition()
+        savePanelPosition()
         isPanelVisible = false
         isPanelDragging = false
         lastPanelDragEndAtMs = 0L
@@ -316,6 +320,53 @@ class OverlayService : Service() {
             WindowManager.LayoutParams.TYPE_PHONE
         }
 
+    // ---- 球/面板位置持久化（重启恢复上次拖到的位置，恢复时钳回屏幕内） ----
+    private fun positionPrefs() =
+        getSharedPreferences(PREFS_OVERLAY_POSITION, Context.MODE_PRIVATE)
+
+    private fun saveBallPosition() {
+        val p = ballParams ?: return
+        positionPrefs().edit().putInt(KEY_BALL_X, p.x).putInt(KEY_BALL_Y, p.y).apply()
+    }
+
+    private fun savePanelPosition() {
+        val p = panelParams ?: return
+        positionPrefs().edit().putInt(KEY_PANEL_X, p.x).putInt(KEY_PANEL_Y, p.y).apply()
+    }
+
+    /** 恢复球位置；无记录用默认右上，记录越界（换屏/旋转）钳回屏内。 */
+    private fun restoreBallPosition(params: WindowManager.LayoutParams) {
+        val prefs = positionPrefs()
+        params.x = if (prefs.contains(KEY_BALL_X)) {
+            prefs.getInt(KEY_BALL_X, 0).coerceIn(0, (screenWidth() - dp(64)).coerceAtLeast(0))
+        } else {
+            screenWidth() - dp(76)
+        }
+        params.y = if (prefs.contains(KEY_BALL_Y)) {
+            prefs.getInt(KEY_BALL_Y, 0).coerceIn(0, (screenHeight() - dp(64)).coerceAtLeast(0))
+        } else {
+            dp(180)
+        }
+    }
+
+    /** 恢复面板位置；无记录用默认下部，y 钳制保证标题栏可达。 */
+    private fun restorePanelPosition(params: WindowManager.LayoutParams) {
+        val prefs = positionPrefs()
+        params.x = if (prefs.contains(KEY_PANEL_X)) {
+            prefs.getInt(KEY_PANEL_X, 0)
+                .coerceIn(0, (screenWidth() - params.width).coerceAtLeast(0))
+        } else {
+            dp(4)
+        }
+        params.y = if (prefs.contains(KEY_PANEL_Y)) {
+            prefs.getInt(KEY_PANEL_Y, 0)
+                .coerceIn(0, (screenHeight() - dp(160)).coerceAtLeast(0))
+        } else {
+            (screenHeight() * 0.70f).toInt()
+                .coerceAtMost((screenHeight() - dp(240)).coerceAtLeast(0))
+        }
+    }
+
     private fun baseParams(width: Int, height: Int): WindowManager.LayoutParams =
         WindowManager.LayoutParams(
             width, height, overlayType(),
@@ -356,10 +407,9 @@ class OverlayService : Service() {
             }
             elevation = dp(10).toFloat()
         }
-        val params = baseParams(size, size).apply {
-            x = screenWidth() - dp(76)
-            y = dp(180)
-        }
+        val params = baseParams(size, size)
+        restoreBallPosition(params)
+        view.contentDescription = "英语悬浮助手，点按展开面板"
         attachDrag(view, params, onClick = { onBallClicked() })
         ballView = view
         ballParams = params
@@ -377,10 +427,9 @@ class OverlayService : Service() {
         val params = baseParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT
-        ).apply {
-            x = screenWidth() - dp(76)
-            y = dp(180)
-        }
+        )
+        restoreBallPosition(params)
+        view.contentDescription = "英语悬浮助手，点按展开面板"
         attachDrag(
             view, params, onClick = { onBallClicked() },
             onPress = { pressed -> onBallPress(pressed) },
@@ -434,16 +483,27 @@ class OverlayService : Service() {
             englishExpanded = !englishExpanded
             tvEnglish?.maxLines = if (englishExpanded) Int.MAX_VALUE else 3
             tvExpand?.text = if (englishExpanded) "收起" else "展开"
+            tvExpand?.contentDescription =
+                if (englishExpanded) "收起英文原文" else "展开英文原文"
         }
         tvRawToggle?.setOnClickListener {
             showRawEnglish = !showRawEnglish
             refreshTexts()
         }
+        btnReRecognize?.contentDescription = "重新识别当前屏幕"
+        tvExpand?.contentDescription = "展开英文原文"
+        tvRawToggle?.contentDescription = "查看 OCR 原文"
+        // 关键状态变化供读屏播报（状态胶囊 + 错误条）。
+        tvAiStatus?.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        tvError?.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         // 操作栏三段：按钮透明，纯色段底/滑块由 GlassCapsuleBar 绘制；
         // 触摸由其统一处理（真跟手滑动、松手即时触发），点击走 OnClickListener。
         // 记忆/背诵互斥置灰段的点按/长按/滑入松手只提示，不触发。
         capsuleBar?.onDisabledSegment = { index ->
-            toast(if (index == 1) "与背诵辅助互斥" else "与记忆模式互斥")
+            toast(
+                if (index == 1) "先结束背诵辅助，再开始记忆"
+                else "先结束记忆模式，再开启背诵辅助"
+            )
         }
         listOf(btnPlay, btnMemory, btnRecitation, btnReRecognize, btnCollapse, btnClose)
             .forEach { btn ->
@@ -459,11 +519,9 @@ class OverlayService : Service() {
         refreshTopBar()
 
         val params = baseParams(panelWidth(), WindowManager.LayoutParams.WRAP_CONTENT).apply {
-            x = dp(4)
-            y = (screenHeight() * 0.70f).toInt()
-                .coerceAtMost((screenHeight() - dp(240)).coerceAtLeast(0))
             dimAmount = 0f
         }
+        restorePanelPosition(params)
         // 整面板非按钮区可拖动（内容区长内容时纵向内滚、横向/不可滚时拖面板）。
         attachPanelDrag(view, params)
         // 面板高度随内容变化时同步 OCR 排除矩形（用实际尺寸）。
@@ -614,7 +672,8 @@ class OverlayService : Service() {
     /** 识别中骨架：纯色条 alpha 呼吸；移除动画改静态；非识别中停动画隐藏。 */
     private fun refreshSkeleton(show: Boolean) {
         val box = skeletonBox ?: return
-        if (!show) {
+        // 面板不可见时不跑无限呼吸动画（收起后状态回调仍可能进来）。
+        if (!show || !isPanelVisible) {
             skeletonAnimator?.cancel(); skeletonAnimator = null
             box.visibility = View.GONE
             return
@@ -639,7 +698,7 @@ class OverlayService : Service() {
         AiStatus.IDLE -> "AI 已启用"
         AiStatus.ANALYZING -> "正在分析"
         AiStatus.TRANSLATING -> "正在翻译"
-        AiStatus.DONE -> "AI 已完成"
+        AiStatus.DONE -> "翻译完成"
         AiStatus.WAITING_NETWORK -> "等待网络"
         AiStatus.FAILED -> "处理失败"
         AiStatus.DISABLED -> "本地词典"
@@ -698,6 +757,8 @@ class OverlayService : Service() {
             raw.replace("\n", " ").trim() != corrected.trim()
         tvRawToggle?.visibility = if (rawDiffers) View.VISIBLE else View.GONE
         tvRawToggle?.text = if (showRawEnglish) "查看AI修正后" else "AI修正·查看OCR原文"
+        tvRawToggle?.contentDescription =
+            if (showRawEnglish) "查看 AI 修正后的英文" else "查看 OCR 原文"
         setTextFading(tvEnglish, when {
             showRawEnglish && rawDiffers -> raw
             corrected.isNotBlank() -> corrected
@@ -729,6 +790,8 @@ class OverlayService : Service() {
                 (layout.lineCount == 3 && layout.getEllipsisCount(2) > 0)
             tvExpand?.visibility = if (truncated || englishExpanded) View.VISIBLE else View.GONE
             tvExpand?.text = if (englishExpanded) "收起" else "展开"
+            tvExpand?.contentDescription =
+                if (englishExpanded) "收起英文原文" else "展开英文原文"
         }
     }
 
@@ -797,7 +860,10 @@ class OverlayService : Service() {
             return
         }
         val now = SystemClock.elapsedRealtime()
-        if (text == lastSavedText && now - lastSavedAtMs < SAVE_DEDUPE_MS) return
+        if (text == lastSavedText && now - lastSavedAtMs < SAVE_DEDUPE_MS) {
+            toast("这句刚保存过，未重复保存")
+            return
+        }
 
         // 快照点击瞬间的配对材料，之后页面切句不影响本次保存。
         val original = AppState.segments.value.joinToString(" ").ifBlank { text }
@@ -878,7 +944,7 @@ class OverlayService : Service() {
 
     /**
      * 落库一条中英文对应（中文必非空，调用方已按 SavePairing 决策）。
-     * 同会话同英文同中文不重复存；页面中文先存、AI 别名后到时异步补。
+     * 同会话同英文同中文不重复存；页面中文先存、另一种说法后到时异步补。
      */
     private suspend fun saveRecord(
         text: String,
@@ -913,13 +979,13 @@ class OverlayService : Service() {
         refreshStatusChip()
         toast(
             if (plan.chineseAlias.isNotBlank()) {
-                "已保存到记忆（页面中文+AI别名）"
+                "已保存到记忆（页面中文+另一种说法）"
             } else {
                 "已保存到记忆"
             }
         )
         if (plan.fetchAliasLater) {
-            // 页面中文已存好；AI 别名异步补，不阻塞后续保存/结束记忆，
+            // 页面中文已存好；另一种说法异步补，不阻塞后续保存/结束记忆，
             // 失败不影响已存配对。
             scope.launch {
                 runCatching {
@@ -1010,8 +1076,8 @@ class OverlayService : Service() {
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Memory operation failed", e)
-                AppState.lastError.value = "记忆操作失败：${e.message}"
-                toast("记忆操作失败：${e.message}")
+                AppState.lastError.value = "记忆操作失败，请重试"
+                toast("记忆操作失败，请重试")
                 // 开始记忆失败时不要停留在假的记忆模式。
                 if (AppState.currentSessionId.value == null) {
                     AppState.memoryMode.value = false
@@ -1100,7 +1166,8 @@ class OverlayService : Service() {
         // 播放中：均衡器动画（kind=2）+ 原文下 accent 进度细线；
         // 无 TTS 进度分数可得，细线作状态指示（不伪造百分比）。
         vPlayProgress?.visibility = if (speaking) View.VISIBLE else View.GONE
-        if (speaking && !reducedMotion()) {
+        // 面板不可见时不跑无限均衡器动画（朗读本身照常，展开时恢复）。
+        if (speaking && !reducedMotion() && isPanelVisible) {
             if (equalizerAnimator?.isRunning != true) {
                 equalizerAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
                     duration = 640
@@ -1187,6 +1254,8 @@ class OverlayService : Service() {
             }
             isPanelVisible = false
             AppState.panelRectNorm = null
+            refreshSkeleton(false)
+            equalizerAnimator?.cancel(); equalizerAnimator = null
             ballView?.let { ball ->
                 ball.animate().cancel()
                 ball.visibility = View.VISIBLE
@@ -1207,7 +1276,7 @@ class OverlayService : Service() {
             // V5.1：面板创建曾失败时点球重试，仍失败只提示不崩。
             runCatching { createPanel() }.onFailure { e ->
                 Log.e(TAG, "createPanel retry failed", e)
-                AppState.lastError.value = "悬浮面板创建失败：${e.message}"
+                AppState.lastError.value = "悬浮面板创建失败"
                 toast("悬浮面板创建失败，请重启应用再试")
             }
         }
@@ -1217,6 +1286,10 @@ class OverlayService : Service() {
         panelGeneration++
         hiddenForCapture = false
         isPanelVisible = true
+        // 球即将隐藏：停旋转环无限动画；面板骨架/均衡器按当前状态恢复。
+        stopRingRotation()
+        refreshTexts()
+        refreshPlayButton()
         // 首次展开允许一次隐藏兜底检查（先可见截屏，无目标才隐藏）。
         ScreenCaptureService.onPanelExpandedOrMoved()
         AppState.ballNorm = null // 球已隐藏，不再排除球区域
@@ -1253,7 +1326,10 @@ class OverlayService : Service() {
             .start()
         ball.animate().alpha(0f).scaleX(0.55f).scaleY(0.55f)
             .setDuration(animMs(180))
-            .withEndAction { ball.visibility = View.GONE }
+            .withEndAction {
+                // 收起已接管时不藏球（isPanelVisible 已被收起置 false）。
+                if (isPanelVisible) ball.visibility = View.GONE
+            }
             .start()
     }
 
@@ -1329,11 +1405,19 @@ class OverlayService : Service() {
         val panel = panelView ?: return
         val ball = ballView ?: return
         if (!isPanelVisible) return
-        panelGeneration++
+        // 收起一开始就置不可见：收起动画期间点球能立即重新展开，
+        // 不被「面板还算可见」吞掉点击；实时识别/排除矩形同步停。
+        isPanelVisible = false
+        AppState.panelRectNorm = null
+        val generation = ++panelGeneration
         hiddenForCapture = false
         captureNudgeRunnable?.let { mainHandler.removeCallbacks(it) }
         captureNudgeRunnable = null
         stopRealtimeRecognize()
+        // 面板不可见：停骨架/均衡器无限动画（朗读本身不停）。
+        refreshSkeleton(false)
+        equalizerAnimator?.cancel(); equalizerAnimator = null
+        equalizerDrawable.phase = 0.35f
         isPanelDragging = false
         resetPanelDragFx()
         ScreenCaptureService.onPanelCollapsed()
@@ -1350,11 +1434,13 @@ class OverlayService : Service() {
             .setDuration(animMs(220))
             .setInterpolator(AccelerateInterpolator())
             .withEndAction {
-                panel.visibility = View.GONE
-                HighRefresh.clearSurfaceFrameRate(panel)
-                AppState.panelRectNorm = null
-                publishBallNorm()
-                isPanelVisible = false
+                // 期间已被重新展开接管（代次变化）则不藏面板。
+                if (generation == panelGeneration && !isPanelVisible) {
+                    panel.visibility = View.GONE
+                    HighRefresh.clearSurfaceFrameRate(panel)
+                    AppState.panelRectNorm = null
+                    publishBallNorm()
+                }
             }
             .start()
         ball.visibility = View.VISIBLE
@@ -1367,6 +1453,7 @@ class OverlayService : Service() {
             .setDuration(animMs(260))
             .setInterpolator(OvershootInterpolator(1.8f))
             .start()
+        publishBallNorm()
         refreshBallState()
     }
 
@@ -1403,7 +1490,10 @@ class OverlayService : Service() {
                     setStroke(dp(2), token(R.color.accent), dp(10).toFloat(), dp(7).toFloat())
                 }
                 ring.alpha = 1f; ring.visibility = View.VISIBLE
-                if (!reducedMotion() && ballView?.visibility == View.VISIBLE &&
+                if (ballView?.visibility != View.VISIBLE) {
+                    // 球已隐藏（面板展开中）：停旋转环，不空转无限动画。
+                    stopRingRotation()
+                } else if (!reducedMotion() &&
                     ringAnimator?.isRunning != true) {
                     ringAnimator = ValueAnimator.ofFloat(0f, 360f).apply {
                         duration = 2400
@@ -1546,6 +1636,7 @@ class OverlayService : Service() {
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     onPress?.invoke(false)
+                    if (dragging) saveBallPosition()
                     if (!dragging && event.actionMasked == MotionEvent.ACTION_UP) {
                         onClick?.invoke()
                     }
@@ -1603,6 +1694,7 @@ class OverlayService : Service() {
         fun endDrag() {
             tracker?.recycle(); tracker = null
             if (dragging) {
+                savePanelPosition()
                 lastPanelDragEndAtMs = SystemClock.elapsedRealtime()
                 ScreenCaptureService.onPanelExpandedOrMoved()
                 endPanelDragFx()
@@ -1936,6 +2028,11 @@ class OverlayService : Service() {
 
     companion object {
         private const val TAG = "OverlayService"
+        private const val PREFS_OVERLAY_POSITION = "overlay_position"
+        private const val KEY_BALL_X = "ball_x"
+        private const val KEY_BALL_Y = "ball_y"
+        private const val KEY_PANEL_X = "panel_x"
+        private const val KEY_PANEL_Y = "panel_y"
         private const val SAVE_DEDUPE_MS = 2000L
         /** V4.3 等待 AI 翻译自动保存的上限。 */
         private const val SAVE_WAIT_AI_MS = 25_000L

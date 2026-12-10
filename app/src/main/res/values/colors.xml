@@ -11,7 +11,8 @@
     <color name="outline_strong">#3A4668</color>
     <color name="text_1">#EEF1F8</color>
     <color name="text_2">#A3ADC4</color>
-    <color name="text_3">#7B86A0</color>
+    <!-- text_3 提亮一档：对 bg_base/surface_1/surface_2 对比度均 >4.5:1 -->
+    <color name="text_3">#8792AC</color>
     <color name="accent">#F5B94C</color>
     <color name="accent_pressed">#FFC766</color>
     <color name="on_accent">#1A1204</color>

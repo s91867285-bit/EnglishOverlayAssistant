@@ -16,12 +16,12 @@
 
         <ImageButton
             android:id="@+id/btnBackLibrary"
-            android:layout_width="44dp"
-            android:layout_height="44dp"
-            android:layout_marginStart="-10dp"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:layout_marginStart="-12dp"
             android:background="@android:color/transparent"
             android:contentDescription="返回"
-            android:padding="10dp"
+            android:padding="12dp"
             android:src="@drawable/ic_arrow_left"
             android:tint="@color/text_1"
             android:visibility="gone" />
@@ -53,21 +53,38 @@
         </LinearLayout>
     </LinearLayout>
 
-    <EditText
-        android:id="@+id/etSearch"
-        style="@style/Widget.EnglishOverlay.Input"
+    <FrameLayout
         android:layout_width="match_parent"
-        android:layout_height="48dp"
-        android:layout_marginTop="20dp"
-        android:drawableStart="@drawable/ic_search"
-        android:drawablePadding="10dp"
-        android:drawableTint="@color/text_3"
-        android:hint="搜索中文或英文"
-        android:imeOptions="actionSearch"
-        android:inputType="text"
-        android:maxLines="1"
-        android:paddingStart="14dp"
-        android:paddingEnd="14dp" />
+        android:layout_height="wrap_content"
+        android:layout_marginTop="20dp">
+
+        <EditText
+            android:id="@+id/etSearch"
+            style="@style/Widget.EnglishOverlay.Input"
+            android:layout_width="match_parent"
+            android:layout_height="48dp"
+            android:drawableStart="@drawable/ic_search"
+            android:drawablePadding="10dp"
+            android:drawableTint="@color/text_3"
+            android:hint="搜索中文或英文"
+            android:imeOptions="actionSearch"
+            android:inputType="text"
+            android:maxLines="1"
+            android:paddingStart="14dp"
+            android:paddingEnd="48dp" />
+
+        <ImageButton
+            android:id="@+id/btnClearSearch"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:layout_gravity="end|center_vertical"
+            android:background="@android:color/transparent"
+            android:contentDescription="清除搜索"
+            android:padding="15dp"
+            android:src="@drawable/ic_close"
+            android:tint="@color/text_2"
+            android:visibility="gone" />
+    </FrameLayout>
 
     <LinearLayout
         android:layout_width="match_parent"
@@ -80,7 +97,7 @@
             android:id="@+id/btnReprocessPending"
             style="@style/Widget.EnglishOverlay.Button.Secondary"
             android:layout_width="0dp"
-            android:layout_height="44dp"
+            android:layout_height="48dp"
             android:layout_weight="1"
             android:drawableStart="@drawable/ic_refresh"
             android:drawablePadding="8dp"
@@ -89,14 +106,14 @@
             android:paddingStart="8dp"
             android:paddingEnd="8dp"
             android:singleLine="true"
-            android:text="补全待处理"
+            android:text="补全待补全条目"
             android:textSize="14sp" />
 
         <Button
             android:id="@+id/btnClearAll"
             style="@style/Widget.EnglishOverlay.Button.DangerText"
             android:layout_width="wrap_content"
-            android:layout_height="44dp"
+            android:layout_height="48dp"
             android:layout_marginStart="8dp"
             android:minWidth="0dp"
             android:paddingStart="12dp"

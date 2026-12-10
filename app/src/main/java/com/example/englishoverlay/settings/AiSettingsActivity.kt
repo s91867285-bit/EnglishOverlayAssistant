@@ -29,12 +29,14 @@ import androidx.lifecycle.lifecycleScope
 import com.example.englishoverlay.R
 import com.example.englishoverlay.ai.AIConfig
 import com.example.englishoverlay.ai.AIConfigStore
+import com.example.englishoverlay.ai.validateBaseUrl
 import com.example.englishoverlay.ai.AIProviderType
 import com.example.englishoverlay.ai.AIService
 import com.example.englishoverlay.common.AppState
 import com.example.englishoverlay.common.applyStatusBarTopInset
 import com.example.englishoverlay.ocr.OcrDebugActivity
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 /**
@@ -83,14 +85,41 @@ class AiSettingsController(
     private val activity: AppCompatActivity,
     private val root: View,
     private val showBackButton: Boolean = false,
+    /**
+     * 主界面预加载本页时为 true：构造时不把 API Key 回填进输入框
+     * （预加载页不在用户眼前，Key 不必常驻视图层级/截图面），
+     * 用户真正进入本页（onResume）时再填。独立打开为 false，立即填。
+     */
+    private val deferKeyFill: Boolean = false,
     private val onBack: () -> Unit
 ) {
 
     /** V5.9 销毁标志：快速切页/退出后异步回调凭此放弃改写表单。 */
     private var destroyed = false
 
-    /** 原 Activity 无 onResume 逻辑；销毁后调用安全忽略。 */
-    fun onResume() = Unit
+    /** Key 是否已回填进输入框（延迟回填只做一次，不覆盖用户未保存的修改）。 */
+    private var keyFilled = false
+
+    /** 已保存配置的表单快照（脏标记基准）；与当前表单不一致即有未保存修改。 */
+    private var savedSnapshot: String? = null
+
+    /**
+     * 进入本页时调用（内嵌切页/滑动预览到本页、独立打开 onResume）：
+     * 延迟回填的 Key 在此填入。幂等，重复调用不覆盖未保存修改。
+     */
+    fun onResume() {
+        if (destroyed || keyFilled) return
+        keyFilled = true
+        val stored = AIConfigStore(activity).load()
+        initializing = true
+        etApiKey.setText(stored.apiKey)
+        initializing = false
+        // 回填的是已保存值，不算未保存修改：同步更新脏标记基准中的 Key。
+        savedSnapshot = snapshotOf(stored)
+        updateStatusBadge()
+        updateClearKeyState()
+        updateDirtyHint()
+    }
 
     /** 原 Activity 无 onDestroy 逻辑（无 TTS/订阅需释放）；幂等置标志。 */
     fun onDestroy() {
@@ -114,6 +143,7 @@ class AiSettingsController(
     private lateinit var ivAiStatusDot: ImageView
     private lateinit var llAiTestResult: View
     private lateinit var ivAiTestDot: ImageView
+    private lateinit var tvUnsavedHint: TextView
     private var keyVisible = false
 
     private val providers = AIProviderType.values().toList()
@@ -140,6 +170,11 @@ class AiSettingsController(
         ivAiStatusDot = root.findViewById(R.id.ivAiStatusDot)
         llAiTestResult = root.findViewById(R.id.llAiTestResult)
         ivAiTestDot = root.findViewById(R.id.ivAiTestDot)
+        tvUnsavedHint = root.findViewById(R.id.tvUnsavedHint)
+        // Key 输入框不进 savedState、不参与自动填充：旋转/进程重建后
+        // 不把明文 Key 写进系统保存的视图状态。XML 同步声明，此处兜底。
+        etApiKey.isSaveEnabled = false
+        etApiKey.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
         setupChrome()
 
         spinnerProvider.adapter = ArrayAdapter(
@@ -158,6 +193,7 @@ class AiSettingsController(
                 }
                 lastProvider = provider
                 applyProviderDefaults(provider)
+                updateDirtyHint()
             }
 
             override fun onNothingSelected(parent: AdapterView<*>?) = Unit
@@ -166,6 +202,7 @@ class AiSettingsController(
         seekTemperature.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
                 updateTemperatureLabel()
+                if (!initializing) updateDirtyHint()
             }
 
             override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
@@ -201,7 +238,14 @@ class AiSettingsController(
         spinnerProvider.setSelection(index)
         switchAiEnabled.isChecked = config.enabled
         etBaseUrl.setText(config.baseUrl)
-        etApiKey.setText(config.apiKey)
+        // 预加载时不回填 Key（进入本页 onResume 再填）；其余字段照常。
+        if (deferKeyFill) {
+            keyFilled = false
+            etApiKey.setText("")
+        } else {
+            keyFilled = true
+            etApiKey.setText(config.apiKey)
+        }
         etModel.setText(config.model)
         etTimeout.setText(config.timeoutSec.toString())
         etMaxTokens.setText(config.maxTokens.toString())
@@ -209,14 +253,49 @@ class AiSettingsController(
         updateTemperatureLabel()
         updateCurrentModel(config)
         initializing = false
+        savedSnapshot = snapshotOf(config)
         updateStatusBadge()
         updateClearKeyState()
+        updateDirtyHint()
     }
+
+    /** 表单快照：字段拼接比对即可，不做结构化比较。 */
+    private fun snapshotOf(config: AIConfig): String = listOf(
+        config.provider.name, config.enabled.toString(), config.baseUrl.trim().trimEnd('/'),
+        config.apiKey.trim(), config.model.trim(), config.timeoutSec.toString(),
+        config.maxTokens.toString(),
+        ((config.temperature * 10).toInt().coerceIn(0, 20)).toString()
+    ).joinToString("|")
+
+    private fun formSnapshot(): String = listOf(
+        providers.getOrNull(spinnerProvider.selectedItemPosition)?.name.orEmpty(),
+        switchAiEnabled.isChecked.toString(),
+        etBaseUrl.text.toString().trim().trimEnd('/'),
+        etApiKey.text.toString().trim(),
+        etModel.text.toString().trim(),
+        etTimeout.text.toString().trim(),
+        etMaxTokens.text.toString().trim(),
+        seekTemperature.progress.toString()
+    ).joinToString("|")
+
+    /** 有未保存修改时在底部栏上方常驻提示（简单脏标记，不拦截切页）。 */
+    private fun updateDirtyHint() {
+        if (!::tvUnsavedHint.isInitialized) return
+        val dirty = savedSnapshot != null && formSnapshot() != savedSnapshot
+        tvUnsavedHint.visibility = if (dirty) View.VISIBLE else View.GONE
+    }
+
+    private fun isDirty(): Boolean =
+        savedSnapshot != null && formSnapshot() != savedSnapshot
 
     /** 无 API Key 时「清除密钥」置灰不可点，避免空状态下弹无意义确认框。 */
     private fun updateClearKeyState() {
         if (!::btnClearKey.isInitialized || !::etApiKey.isInitialized) return
-        val hasKey = etApiKey.text.toString().isNotBlank()
+        val hasKey = if (keyFilled) {
+            etApiKey.text.toString().isNotBlank()
+        } else {
+            AIConfigStore(activity).load().apiKey.isNotBlank()
+        }
         btnClearKey.isEnabled = hasKey
         btnClearKey.alpha = if (hasKey) 1f else 0.35f
     }
@@ -250,8 +329,14 @@ class AiSettingsController(
 
     /** 状态徽章按当前表单状态显示：未配置 Key 优先，其次启用/未启用。 */
     private fun updateStatusBadge() {
+        // Key 尚未回填（预加载）时按已保存配置判断，不误报「未配置」。
+        val keyBlank = if (keyFilled) {
+            etApiKey.text.toString().isBlank()
+        } else {
+            AIConfigStore(activity).load().apiKey.isBlank()
+        }
         val (label, dot, color) = when {
-            etApiKey.text.toString().isBlank() ->
+            keyBlank ->
                 Triple("未配置 Key", R.drawable.dot_accent, R.color.accent)
             switchAiEnabled.isChecked ->
                 Triple("已启用", R.drawable.dot_mint, R.color.mint)
@@ -313,6 +398,7 @@ class AiSettingsController(
         switchAiEnabled.setOnCheckedChangeListener { view, _ ->
             if (!initializing) {
                 view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                updateDirtyHint()
             }
             updateStatusBadge()
         }
@@ -330,8 +416,19 @@ class AiSettingsController(
             override fun afterTextChanged(s: Editable?) {
                 updateStatusBadge()
                 updateClearKeyState()
+                if (!initializing) updateDirtyHint()
             }
         })
+        // 其余文本字段改动同样点亮未保存提示。
+        val dirtyWatcher = object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                if (!initializing) updateDirtyHint()
+            }
+        }
+        listOf(etBaseUrl, etModel, etTimeout, etMaxTokens)
+            .forEach { it.addTextChangedListener(dirtyWatcher) }
 
         val btnEye = root.findViewById<ImageButton>(R.id.btnToggleKeyVisibility)
         btnEye.setOnClickListener {
@@ -408,9 +505,7 @@ class AiSettingsController(
         val maxTokens = etMaxTokens.text.toString().trim().toIntOrNull()
 
         val problem = when {
-            baseUrl.isBlank() -> "Base URL 不能为空"
-            !baseUrl.startsWith("https://") && !baseUrl.startsWith("http://") ->
-                "Base URL 需以 https:// 开头"
+            validateBaseUrl(baseUrl) != null -> validateBaseUrl(baseUrl)
             model.isBlank() -> "模型不能为空（豆包请填推理接入点 ID）"
             timeout == null || timeout !in 5..300 -> "超时需为 5–300 秒之间的整数"
             maxTokens == null || maxTokens !in 64..32768 -> "maxTokens 需为 64–32768 之间的整数"
@@ -450,8 +545,10 @@ class AiSettingsController(
                 ResultState.INFO
             }
         )
+        savedSnapshot = snapshotOf(config)
+        updateDirtyHint()
         updateStatusBadge()
-        Toast.makeText(activity, "AI 设置已保存", Toast.LENGTH_SHORT).show()
+        Toast.makeText(activity, "AI设置已保存", Toast.LENGTH_SHORT).show()
     }
 
     private fun clearKey() {
@@ -461,8 +558,11 @@ class AiSettingsController(
         AIConfigStore(activity).save(cleared)
         runCatching { AIService.init(activity) }
         updateCurrentModel(cleared)
+        savedSnapshot = snapshotOf(cleared)
+        updateDirtyHint()
         setTestResult("已清除本机保存的 API Key（其他设置保留）。如 Key 可能已泄露，请到服务商后台吊销。")
         updateStatusBadge()
+        updateClearKeyState()
         Toast.makeText(activity, "密钥已清除", Toast.LENGTH_SHORT).show()
     }
 
@@ -476,13 +576,28 @@ class AiSettingsController(
         val config = form.copy(enabled = true)
         btnTestConnection.isEnabled = false
         setTestResult("正在测试连接 ${config.provider.displayName} / ${config.model} …")
+        val dirtyAtTest = isDirty()
         activity.lifecycleScope.launch {
-            val result = runCatching { AIService.testConnection(config) }
-                .getOrElse { Result.failure(it) }
+            val result = try {
+                AIService.testConnection(config)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                Result.failure(e)
+            }
             if (destroyed || activity.isDestroyed) return@launch
             btnTestConnection.isEnabled = true
             result.fold(
-                onSuccess = { setTestResult("连接成功：$it", ResultState.SUCCESS) },
+                onSuccess = {
+                    setTestResult(
+                        if (dirtyAtTest) {
+                            "连接成功：$it。当前测的是未保存的配置，点「保存」后生效。"
+                        } else {
+                            "连接成功：$it（已保存的配置）。"
+                        },
+                        ResultState.SUCCESS
+                    )
+                },
                 onFailure = {
                     setTestResult(
                         "连接失败：${it.message ?: it.javaClass.simpleName}",

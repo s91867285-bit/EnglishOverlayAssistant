@@ -1,6 +1,10 @@
 package com.example.englishoverlay.speech
 
 import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import android.os.Build
 import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
@@ -27,6 +31,13 @@ class SpeechManager(context: Context) {
     private var ready = false
     private var shutdownDone = false
 
+    /** TTS 初始化失败后置 true：speak 直接复位状态返回，不卡「播放中」。 */
+    @Volatile
+    private var initFailed = false
+
+    private var audioFocusRequest: AudioFocusRequest? = null
+    private var audioFocusHeld = false
+
     /** 基础语速，[setRate] 修改；单词朗读在此基础上放慢。 */
     private var baseRate = 1.0f
 
@@ -49,8 +60,21 @@ class SpeechManager(context: Context) {
     private val _isPaused = MutableStateFlow(false)
     val isPaused: StateFlow<Boolean> = _isPaused.asStateFlow()
 
+    /** TTS 初始化失败（无引擎/引擎异常），UI 可据此提示而非假装播放中。 */
+    private val _isFailed = MutableStateFlow(false)
+    val isFailed: StateFlow<Boolean> = _isFailed.asStateFlow()
+
     init {
-        tts = TextToSpeech(appContext) { status ->
+        try {
+            tts = createTts()
+        } catch (e: Exception) {
+            Log.e(TAG, "TextToSpeech create failed", e)
+            synchronized(lock) { markFailedLocked() }
+        }
+    }
+
+    private fun createTts(): TextToSpeech =
+        TextToSpeech(appContext) { status ->
             synchronized(lock) {
                 if (shutdownDone) return@synchronized
                 if (status == TextToSpeech.SUCCESS) {
@@ -65,6 +89,8 @@ class SpeechManager(context: Context) {
                             fallback == TextToSpeech.LANG_NOT_SUPPORTED
                         ) {
                             Log.w(TAG, "No English TTS voice available on this device")
+                            markFailedLocked()
+                            return@synchronized
                         }
                     }
                     engine.setSpeechRate(baseRate)
@@ -76,12 +102,22 @@ class SpeechManager(context: Context) {
                     pending?.invoke()
                 } else {
                     Log.e(TAG, "TextToSpeech init failed: status=$status")
-                    pendingSpeak = null
-                    _isSpeaking.value = false
-                    _isPaused.value = false
+                    markFailedLocked()
                 }
             }
         }
+
+    /** 调用方须持有 [lock]。进入 failed 状态并复位播放状态，绝不卡「播放中」。 */
+    private fun markFailedLocked() {
+        initFailed = true
+        ready = false
+        _isFailed.value = true
+        pendingSpeak = null
+        sentences = emptyList()
+        currentIndex = 0
+        _isSpeaking.value = false
+        _isPaused.value = false
+        abandonAudioFocusLocked()
     }
 
     private val utteranceListener = object : UtteranceProgressListener() {
@@ -105,6 +141,7 @@ class SpeechManager(context: Context) {
                 if (_isSpeaking.value) {
                     _isSpeaking.value = false
                     _isPaused.value = sentences.isNotEmpty() && currentIndex < sentences.size
+                    abandonAudioFocusLocked()
                 }
             }
         }
@@ -119,6 +156,7 @@ class SpeechManager(context: Context) {
                     currentIndex = 0
                     _isSpeaking.value = false
                     _isPaused.value = false
+                    abandonAudioFocusLocked()
                     // 单词朗读临时改过语速，播完恢复基础语速。
                     if (ready) tts?.setSpeechRate(baseRate)
                 } else {
@@ -158,6 +196,7 @@ class SpeechManager(context: Context) {
             if (!_isSpeaking.value) return
             generation++ // 让 stop() 触发的迟到回调失效
             tts?.stop()
+            abandonAudioFocusLocked()
             _isSpeaking.value = false
             _isPaused.value = sentences.isNotEmpty() && currentIndex < sentences.size
             if (!_isPaused.value) {
@@ -186,6 +225,7 @@ class SpeechManager(context: Context) {
             currentIndex = 0
             _isSpeaking.value = false
             _isPaused.value = false
+            abandonAudioFocusLocked()
             if (ready) {
                 tts?.stop()
                 tts?.setSpeechRate(baseRate)
@@ -213,6 +253,7 @@ class SpeechManager(context: Context) {
             currentIndex = 0
             _isSpeaking.value = false
             _isPaused.value = false
+            abandonAudioFocusLocked()
             ready = false
             tts?.stop()
             tts?.shutdown()
@@ -227,6 +268,14 @@ class SpeechManager(context: Context) {
     /** 调用方必须持有 [lock]。 */
     private fun startQueueLocked(queue: List<String>, rate: Float) {
         if (shutdownDone) return
+        if (initFailed) {
+            // TTS 已失败：不置播放中，直接复位，UI 显示失败而非卡住。
+            sentences = emptyList()
+            currentIndex = 0
+            _isSpeaking.value = false
+            _isPaused.value = false
+            return
+        }
         generation++
         val gen = generation
         sentences = queue
@@ -248,18 +297,89 @@ class SpeechManager(context: Context) {
 
     /** 调用方必须持有 [lock] 且 TTS 已就绪。 */
     private fun enqueueLocked(gen: Int, rate: Float) {
-        val engine = tts ?: return
-        engine.setSpeechRate(rate)
-        sentences.forEachIndexed { index, sentence ->
-            val params = Bundle().apply {
-                putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, "$gen:$index")
-            }
-            val mode = if (index == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
-            val result = engine.speak(sentence, mode, params, "$gen:$index")
-            if (result == TextToSpeech.ERROR) {
-                Log.w(TAG, "tts.speak failed at index=$index")
-            }
+        val engine = tts
+        if (engine == null || initFailed) {
+            resetSpeakingLocked()
+            return
         }
+        requestAudioFocusLocked()
+        var failed = false
+        try {
+            engine.setSpeechRate(rate)
+            sentences.forEachIndexed { index, sentence ->
+                val params = Bundle().apply {
+                    putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, "$gen:$index")
+                }
+                val mode = if (index == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+                val result = engine.speak(sentence, mode, params, "$gen:$index")
+                if (result == TextToSpeech.ERROR) {
+                    Log.w(TAG, "tts.speak failed at index=$index")
+                    failed = true
+                }
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "tts.speak threw", e)
+            failed = true
+        }
+        if (failed) {
+            // 任一句入队失败都可能等不到回调而卡「播放中」：整段复位。
+            // 代次自增让已入队句子的迟到回调失效。
+            generation++
+            runCatching { engine.stop() }
+            resetSpeakingLocked()
+        }
+    }
+
+    /** 调用方须持有 [lock]。复位播放状态并释放音频焦点。 */
+    private fun resetSpeakingLocked() {
+        sentences = emptyList()
+        currentIndex = 0
+        _isSpeaking.value = false
+        _isPaused.value = false
+        abandonAudioFocusLocked()
+    }
+
+    /** 朗读前请求 transient 音频焦点（其他音频自动降低/暂停），失败不阻断朗读。 */
+    private fun requestAudioFocusLocked() {
+        if (audioFocusHeld) return
+        runCatching {
+            val am = appContext.getSystemService(AudioManager::class.java) ?: return
+            val result = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
+                    .setOnAudioFocusChangeListener { /* 焦点丢失由 TTS onStop 兜底 */ }
+                    .build()
+                audioFocusRequest = request
+                am.requestAudioFocus(request)
+            } else {
+                @Suppress("DEPRECATION")
+                am.requestAudioFocus(
+                    null, AudioManager.STREAM_MUSIC,
+                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
+                )
+            }
+            audioFocusHeld = result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        }.onFailure { Log.w(TAG, "requestAudioFocus failed", it) }
+    }
+
+    private fun abandonAudioFocusLocked() {
+        if (!audioFocusHeld && audioFocusRequest == null) return
+        runCatching {
+            val am = appContext.getSystemService(AudioManager::class.java) ?: return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                audioFocusRequest?.let { am.abandonAudioFocusRequest(it) }
+            } else {
+                @Suppress("DEPRECATION")
+                am.abandonAudioFocus(null)
+            }
+        }.onFailure { Log.w(TAG, "abandonAudioFocus failed", it) }
+        audioFocusHeld = false
+        audioFocusRequest = null
     }
 
     private fun parseUtteranceId(utteranceId: String?): Pair<Int, Int>? {
@@ -277,13 +397,16 @@ class SpeechManager(context: Context) {
         /** TTS 单次 utterance 有长度上限（约 4000 字符），保守切到 300 以内。 */
         private const val MAX_CHUNK = 300
 
+        private val WHITESPACE_REGEX = Regex("\\s+")
+        private val SENTENCE_SPLIT_REGEX = Regex("(?<=[.!?。！？])\\s+")
+
         /**
          * 按句末标点切分；超长句再按逗号/分号/空格切，保证每块不超过 [MAX_CHUNK]。
          */
         internal fun splitSentences(text: String): List<String> {
-            val raw = text.replace(Regex("\\s+"), " ").trim()
+            val raw = text.replace(WHITESPACE_REGEX, " ").trim()
             if (raw.isEmpty()) return emptyList()
-            val sentences = raw.split(Regex("(?<=[.!?。！？])\\s+"))
+            val sentences = raw.split(SENTENCE_SPLIT_REGEX)
                 .map { it.trim() }
                 .filter { it.isNotEmpty() }
             val result = ArrayList<String>()
@@ -315,13 +438,31 @@ class SpeechManager(context: Context) {
     }
 }
 
-/** 全局单例入口，Application 启动时 [init] 一次即可，重复 init 无效果。 */
+/**
+ * 全局单例入口，Application 启动时 [init] 一次即可，重复 init 无效果
+ * （已有实例 TTS 初始化失败时，init 会重建，给引擎恢复机会）。
+ *
+ * 访问方式：优先 [managerOrNull] 安全访问（未初始化返回 null，不崩）；
+ * [manager] 保留非空签名兼容既有调用方，未初始化时抛 IllegalStateException。
+ */
 object SpeechHub {
-    lateinit var manager: SpeechManager
+
+    @Volatile
+    private var instance: SpeechManager? = null
+
+    /** 安全访问：未初始化返回 null，调用方用 ?. 即可，绝不崩。 */
+    val managerOrNull: SpeechManager?
+        get() = instance
+
+    /** 兼容既有非空调用方；未初始化抛 IllegalStateException（可 runCatching）。 */
+    val manager: SpeechManager
+        get() = instance ?: throw IllegalStateException("SpeechHub 未初始化")
 
     @Synchronized
     fun init(ctx: Context) {
-        if (::manager.isInitialized) return
-        manager = SpeechManager(ctx.applicationContext)
+        val existing = instance
+        if (existing != null && !existing.isFailed.value) return
+        existing?.shutdown()
+        instance = SpeechManager(ctx.applicationContext)
     }
 }

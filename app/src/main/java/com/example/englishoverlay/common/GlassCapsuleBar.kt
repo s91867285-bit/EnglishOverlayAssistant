@@ -843,6 +843,25 @@ class GlassCapsuleBar @JvmOverloads constructor(
                 invalidateLens()
             }
             invalidateSegment(pressIndex)
+            // 手指按住不动且状态已收敛：停帧循环不空转，MOVE/UP 再唤醒。
+            // 置灰段长按提示未触发前不收敛停帧（需等满 500ms 触发一次）。
+            val longPressPending = isDisabled(pressIndex) && !longPressFired
+            if (!longPressPending &&
+                pressGlow > 0.998f && pressSegScale < 0.941f &&
+                barPressScale < 0.9905f &&
+                (persistentSelection || lensAlpha <= 0.01f)
+            ) {
+                pressGlow = 1f
+                pressSegScale = 0.94f
+                applySegmentScale(pressIndex, pressSegScale)
+                applyBarPressScale(0.99f)
+                if (!persistentSelection) lensAlpha = 0f
+                invalidateSegment(pressIndex)
+                invalidateLens()
+                stopFrameLoop()
+                endAnimationHints()
+                return
+            }
             postFrame()
             return
         }
@@ -864,6 +883,31 @@ class GlassCapsuleBar @JvmOverloads constructor(
             lensWidth = interpolatedLensWidth(lensCenterX) * growFactor
             invalidateLens()
             if (pressGlow > 0.01f) invalidateSegment(pressIndex)
+            // 手指按住不动（速度衰减到零）且各状态收敛：停帧循环，
+            // 下一个 MOVE 在 onTouchEvent 里唤醒，透镜位置本就由 MOVE 决定。
+            if (abs(fingerVelocityX) < 1f &&
+                pressGlow <= 0.002f && abs(pressSegScale - 1f) < 0.002f &&
+                lensAlpha > 0.998f && abs(pressScale - 0.94f) < 0.002f &&
+                abs(growFactor - 1f) < 0.002f &&
+                abs(lensStretch - 1f) < 0.002f && abs(highlightShift) < 0.5f &&
+                abs(barPressScale - 0.995f) < 0.001f
+            ) {
+                pressGlow = 0f
+                pressSegScale = 1f
+                applySegmentScale(pressIndex, pressSegScale)
+                lensAlpha = 1f
+                pressScale = 0.94f
+                growFactor = 1f
+                lensStretch = 1f
+                highlightShift = 0f
+                fingerVelocityX = 0f
+                applyBarPressScale(0.995f)
+                lensWidth = interpolatedLensWidth(lensCenterX)
+                invalidateLens()
+                stopFrameLoop()
+                endAnimationHints()
+                return
+            }
             postFrame()
             return
         }
@@ -1166,6 +1210,9 @@ class GlassCapsuleBar @JvmOverloads constructor(
             }
             MotionEvent.ACTION_MOVE -> {
                 if (!touching) return true
+                // 按住不动停帧后，MOVE 唤醒帧循环继续平滑状态。
+                beginAnimationHints()
+                startFrameLoop()
                 velocityTracker?.addMovement(event)
                 velocityTracker?.computeCurrentVelocity(1000)
                 fingerVelocityX = velocityTracker?.xVelocity ?: 0f
@@ -1319,29 +1366,42 @@ class GlassCapsuleBar @JvmOverloads constructor(
                 performClick()
                 return true
             }
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                // 第二根手指按下：取消当前手势不触发，防双指误触瞬移/误切页。
+                // 之后第一根手指的 MOVE/UP 因 touching=false 被忽略，
+                // 全部松开后下一次 DOWN 重新开始。
+                if (touching) cancelGesture()
+                return true
+            }
+            MotionEvent.ACTION_POINTER_UP -> return true
             MotionEvent.ACTION_CANCEL -> {
-                val wasSliding = sliding
-                touching = false
-                sliding = false
-                velocityTracker?.recycle()
-                velocityTracker = null
-                fingerVelocityX = 0f
-                if (wasSliding) {
-                    // 滑动取消不触发，弹簧回最近段后淡出（常驻模式回选中段常驻）。
-                    // V5.7：先同步回退滑动预览（页面回拖动前）。
-                    onDragReverted?.invoke()
-                    releaseWithSpring(
-                        segmentIndexAt(lensCenterX), 0f, triggerIndex = -1, scrubDrive = true
-                    )
-                } else {
-                    // 待判定取消：不触发，按压反馈衰减，透镜回选中段
-                    settleLensToSelected()
-                    startFrameLoop()
-                }
+                cancelGesture()
                 return true
             }
         }
         return super.onTouchEvent(event)
+    }
+
+    /** 取消当前触摸手势（系统取消/多指按下）：不触发，预览回退，透镜回位。 */
+    private fun cancelGesture() {
+        val wasSliding = sliding
+        touching = false
+        sliding = false
+        velocityTracker?.recycle()
+        velocityTracker = null
+        fingerVelocityX = 0f
+        if (wasSliding) {
+            // 滑动取消不触发，弹簧回最近段后淡出（常驻模式回选中段常驻）。
+            // 先同步回退滑动预览（页面回拖动前）。
+            onDragReverted?.invoke()
+            releaseWithSpring(
+                segmentIndexAt(lensCenterX), 0f, triggerIndex = -1, scrubDrive = true
+            )
+        } else {
+            // 待判定取消：不触发，按压反馈衰减，透镜回选中段
+            settleLensToSelected()
+            startFrameLoop()
+        }
     }
 
     override fun performClick(): Boolean {

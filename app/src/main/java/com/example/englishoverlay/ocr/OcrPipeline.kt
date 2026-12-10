@@ -92,6 +92,10 @@ object OcrPipeline {
     private val timeRegex = Regex("""^\d{1,2}:\d{2}(:\d{2})?$""")
     private val batteryRegex = Regex("""^\d{1,3}\s*%$""")
     private val dateRegex = Regex("""^\d{4}[-/]\d{1,2}[-/]\d{1,2}$|^\d{1,2}[-/]\d{1,2}$""")
+    private val whitespaceRegex = Regex("\\s+")
+    private val percentNumberRegex = Regex("""\d+(\.\d+)?%?""")
+    private val wordRegex = Regex("[A-Za-z]+(?:['-][A-Za-z]+)?")
+    private val englishRunRegex = Regex("[A-Za-z][A-Za-z0-9 ,.'’!?;:()\\-]*[A-Za-z.!?]")
     private val networkTokens = setOf("4g", "5g", "3g", "2g", "wi-fi", "wifi", "lte", "volte", "hd")
     private val phoneticChars = setOf('ɪ', 'ʊ', 'ə', 'ʃ', 'ʒ', 'θ', 'ð', 'ŋ', 'æ', 'ɑ', 'ɔ', 'ʌ', 'ɜ', 'ɒ', 'ˈ', 'ˌ')
 
@@ -156,12 +160,23 @@ object OcrPipeline {
         ballNorm: FloatArray?,
         panelRectNorm: FloatArray? = null
     ): ScoredBlock {
-        val text = block.text.trim().replace(Regex("\\s+"), " ")
+        val text = normalizeBlockText(block.text)
         val centerYRatio = block.centerY / h
         val heightRatio = block.height.toFloat() / h
 
         fun reject(category: OcrCategory, score: Int, reason: String) =
             ScoredBlock(block, category, score.coerceIn(0, 100), false, reason, text)
+
+        // ---- 几何校验：零高/零宽/反转矩形/完全屏外块直接拒绝 ----
+        if (block.right <= block.left || block.bottom <= block.top) {
+            return reject(OcrCategory.OTHER, 0, "文字块几何无效（零宽高/坐标反转）")
+        }
+        if (block.right <= 0 || block.bottom <= 0 || block.left >= w || block.top >= h) {
+            return reject(OcrCategory.OTHER, 0, "文字块完全位于屏幕外")
+        }
+        if (text.isEmpty()) {
+            return reject(OcrCategory.OTHER, 0, "清理后无有效文本")
+        }
 
         // ---- 第一阶段：区域筛选 ----
         if (centerYRatio < topRatio) {
@@ -200,15 +215,17 @@ object OcrPipeline {
             batteryRegex.matches(text) ||
             dateRegex.matches(text) ||
             lower in networkTokens ||
-            (lower.split(" ").all { it in networkTokens || it.matches(Regex("""\d+(\.\d+)?%?""")) } &&
+            (lower.split(" ").all { it in networkTokens || it.matches(percentNumberRegex) } &&
                 text.any { it.isDigit() })
         if (isSystem) {
             return reject(OcrCategory.SYSTEM, 5, "系统状态信息（网速/时间/电量/网络标识）")
         }
 
         // ---- 音标行 ----
+        // 斜杠包裹但词数多的更像正常句子（如 /.../.../ 引用），不判音标行。
         val phoneticCount = text.count { it in phoneticChars }
-        if ((text.startsWith("/") && text.endsWith("/")) || phoneticCount >= 2) {
+        val slashWrapped = text.startsWith("/") && text.endsWith("/") && text.length > 2
+        if ((slashWrapped && extractWords(text).size <= 3) || phoneticCount >= 2) {
             return reject(OcrCategory.PHONETIC, 10, "音标行，非学习目标文本")
         }
 
@@ -301,15 +318,40 @@ object OcrPipeline {
     }
 
     private fun extractWords(text: String): List<String> =
-        Regex("[A-Za-z]+(?:['-][A-Za-z]+)?").findAll(text).map { it.value }.toList()
+        wordRegex.findAll(text).map { it.value }.toList()
 
     /** 从中英文混合文本中提取最长的连续英文片段（允许内部空格与句末标点）。 */
     private fun extractEnglishRun(text: String): String? {
-        val match = Regex("[A-Za-z][A-Za-z0-9 ,.'’!?;:()\\-]*[A-Za-z.!?]")
+        val match = englishRunRegex
             .findAll(text)
             .maxByOrNull { it.value.length }
             ?: return null
         return match.value.trim().trim(',', ';', ':')
+    }
+
+    /**
+     * 文字块文本归一：全角英文/数字/标点转半角，剥离 emoji 与控制字符，
+     * 弯引号统一为直引号，空白折叠。原始 OCR 仍保留在 block.text/rawText。
+     */
+    private fun normalizeBlockText(raw: String): String {
+        val sb = StringBuilder(raw.length)
+        for (ch in raw) {
+            when {
+                ch in '！'..'～' -> sb.append((ch.code - 0xFEE0).toChar())
+                ch == '　' -> sb.append(' ')
+                ch == '‘' || ch == '’' -> sb.append('\'')
+                ch == '“' || ch == '”' -> sb.append('"')
+                // 控制字符（保留空白类，稍后折叠）、删除符、零宽连接符、变体选择符。
+                ch.isISOControl() && !ch.isWhitespace() -> Unit
+                ch == '\u200D' || ch == '\uFE0F' -> Unit
+                // emoji 多为代理对；杂项符号/装饰符号区（★☀✂➿等）一并剥离，
+                // 避免污染 segment 与朗读文本。
+                ch.isHighSurrogate() || ch.isLowSurrogate() -> Unit
+                ch.code in 0x2600..0x27BF -> Unit
+                else -> sb.append(ch)
+            }
+        }
+        return sb.toString().replace(whitespaceRegex, " ").trim()
     }
 
     /**
@@ -323,6 +365,11 @@ object OcrPipeline {
         var prev = accepted[0]
         for (i in 1 until accepted.size) {
             val next = accepted[i]
+            // 相邻重复行（OCR 重影/动画残留）直接跳过，不拼成「apple apple」。
+            if (segmentKey(next.extractedText) == segmentKey(prev.extractedText)) {
+                prev = next
+                continue
+            }
             val gap = next.block.top - prev.block.bottom
             val avgHeight = ((prev.block.height + next.block.height) / 2f).coerceAtLeast(1f)
             val heightRatio = prev.block.height.toFloat() / next.block.height.coerceAtLeast(1)
@@ -348,6 +395,9 @@ object OcrPipeline {
         out += current
         // 去重（忽略大小写与首尾标点差异）。
         val seen = LinkedHashSet<String>()
-        return out.filter { seen.add(it.lowercase().trim('.', ' ', ',')) }
+        return out.filter { seen.add(segmentKey(it)) }
     }
+
+    private fun segmentKey(text: String): String =
+        text.lowercase().trim('.', ' ', ',', '!', '?')
 }

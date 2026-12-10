@@ -69,6 +69,7 @@
 
             <TextView
                 android:id="@+id/tvAiStatus"
+                android:accessibilityLiveRegion="polite"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="5dp"
@@ -87,7 +88,7 @@
         android:layout_marginBottom="6dp"
         android:background="@drawable/bg_glass_box"
         android:gravity="center_vertical"
-        android:minHeight="28dp"
+        android:minHeight="48dp"
         android:orientation="horizontal"
         android:paddingStart="10dp"
         android:paddingEnd="4dp"
@@ -95,6 +96,7 @@
 
         <TextView
             android:id="@+id/tvError"
+            android:accessibilityLiveRegion="polite"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
@@ -106,13 +108,13 @@
         <Button
             android:id="@+id/btnRetry"
             android:layout_width="wrap_content"
-            android:layout_height="28dp"
+            android:layout_height="48dp"
+            android:minWidth="48dp"
             android:background="@android:color/transparent"
             android:includeFontPadding="false"
-            android:minHeight="0dp"
-            android:minWidth="0dp"
-            android:paddingStart="8dp"
-            android:paddingEnd="8dp"
+            android:minHeight="48dp"
+            android:paddingStart="12dp"
+            android:paddingEnd="12dp"
             android:stateListAnimator="@null"
             android:text="重试"
             android:textColor="#FFD34D"
@@ -202,7 +204,10 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:clickable="true"
+                        android:contentDescription="展开英文原文"
                         android:focusable="true"
+                        android:gravity="center_vertical"
+                        android:minHeight="48dp"
                         android:paddingTop="4dp"
                         android:paddingEnd="12dp"
                         android:paddingBottom="4dp"
@@ -216,7 +221,10 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:clickable="true"
+                        android:contentDescription="查看 OCR 原文"
                         android:focusable="true"
+                        android:gravity="center_vertical"
+                        android:minHeight="48dp"
                         android:paddingTop="4dp"
                         android:paddingBottom="4dp"
                         android:text="AI修正·查看OCR原文"
@@ -323,6 +331,7 @@
 
             <Button
                 android:id="@+id/btnReRecognize"
+                android:contentDescription="重新识别当前屏幕"
                 android:layout_width="0dp"
                 android:layout_height="match_parent"
                 android:layout_weight="0.55"

@@ -60,6 +60,7 @@ import java.util.function.Consumer
 import com.example.englishoverlay.settings.AiSettingsController
 import com.example.englishoverlay.translation.TranslationService
 import com.example.englishoverlay.speech.SpeechHub
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 class MainActivity : AppCompatActivity() {
@@ -80,6 +81,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var pageViews: Array<View>
     private lateinit var navIcons: Array<ImageView>
     private lateinit var navLabels: Array<TextView>
+    private lateinit var navItems: Array<View>
     private var navAccentColor = 0
     private var navIdleColor = 0
     private var navColoredIndex = -1
@@ -126,6 +128,17 @@ class MainActivity : AppCompatActivity() {
     private var quickTranslation = ""
     private var quickAiUsed = false
 
+    /** 工具页翻译代次：改字/新翻译都递增，旧结果回来凭代次丢弃不覆盖。 */
+    private var quickTranslateGeneration = 0
+    private var quickTranslating = false
+
+    /** 主控卡提示关闭状态：已关闭的错误原文 / 录屏撤销提示是否已关闭。 */
+    private var dismissedError: String? = null
+    private var revokedNoteDismissed = false
+
+    /** 点「重新授权」后授权成功直接展开面板（回到之前的前台应用继续用）。 */
+    private var expandAfterReauth = false
+
     /** 用户已点启动、正在等某一步权限结果，拿到后继续走启动流程。 */
     private var pendingStart = false
 
@@ -136,6 +149,7 @@ class MainActivity : AppCompatActivity() {
                 if (pendingStart) continueStartFlow()
             } else {
                 pendingStart = false
+                expandAfterReauth = false
                 toast("未授予悬浮窗权限，无法显示悬浮球。可在系统设置中为本应用开启「显示在其他应用上层」。")
             }
             refreshStatus()
@@ -157,6 +171,7 @@ class MainActivity : AppCompatActivity() {
             if (result.resultCode == Activity.RESULT_OK && data != null) {
                 startServices(result.resultCode, data)
             } else {
+                expandAfterReauth = false
                 toast("未允许屏幕录制，识别未启动。悬浮窗需要识别服务配合才能读取屏幕英文。")
             }
             refreshStatus()
@@ -196,6 +211,23 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        // 录屏授权被撤销时的「重新授权」入口（主控卡内，撤销时才出现）。
+        findViewById<View>(R.id.btnReauth).setOnClickListener {
+            expandAfterReauth = true
+            pendingStart = true
+            continueStartFlow()
+        }
+        findViewById<View>(R.id.btnDismissNote).setOnClickListener {
+            dismissedError = AppState.lastError.value
+            if (AppState.captureRevoked.value) revokedNoteDismissed = true
+            refreshStatus()
+        }
+        // AI 状态格可点直达 AI设置 页。
+        findViewById<View>(R.id.cellAi).apply {
+            setOnClickListener { showPage(PAGE_AI) }
+            applyPressFeedback()
+        }
+        setupGuideVersion()
         setupUsageSection()
         highlightQuotedButtons(
             R.id.tvStep1Desc, R.id.tvStep2Desc, R.id.tvStep3Desc,
@@ -369,6 +401,13 @@ class MainActivity : AppCompatActivity() {
             findViewById(R.id.tvNavAi),
             findViewById(R.id.tvNavGuide)
         )
+        navItems = arrayOf(
+            findViewById(R.id.navHome),
+            findViewById(R.id.navMemory),
+            findViewById(R.id.navTools),
+            findViewById(R.id.navAi),
+            findViewById(R.id.navGuide)
+        )
         navAccentColor = ContextCompat.getColor(this, R.color.accent)
         navIdleColor = ContextCompat.getColor(this, R.color.text_2)
         pageShiftPx = 28f * resources.displayMetrics.density
@@ -437,7 +476,12 @@ class MainActivity : AppCompatActivity() {
             // 只保留当前页对可见，其余隐藏归位；新页对按需补建。
             pageTransitionGeneration++
             if (low == PAGE_MEMORY || high == PAGE_MEMORY) ensureMemoryPage()
-            if (low == PAGE_AI || high == PAGE_AI) ensureAiPage()
+            if (low == PAGE_AI || high == PAGE_AI) {
+                ensureAiPage()
+                // 页面开始进入视野即算进入 AI设置：回填 Key，避免空框闪现；
+                // 记忆库自动补全不在滑动预览触发，等停稳确认进入再跑。
+                aiController?.onResume()
+            }
             pageViews.forEachIndexed { i, view ->
                 view.animate().cancel()
                 if (i != low && i != high) {
@@ -602,7 +646,10 @@ class MainActivity : AppCompatActivity() {
         dragStartPage = -1
         scrubSettleTarget = -1
         if (index == PAGE_MEMORY) ensureMemoryPage()
-        if (index == PAGE_AI) ensureAiPage()
+        if (index == PAGE_AI) {
+            ensureAiPage()
+            aiController?.onResume()
+        }
         val fromIndex = currentPage
         val to = pageViews[index]
         val direction = if (index > fromIndex) 1f else -1f
@@ -688,6 +735,14 @@ class MainActivity : AppCompatActivity() {
         }
         navIcons[selected].setColorFilter(navAccentColor)
         navLabels[selected].setTextColor(navAccentColor)
+        // 无障碍选中语义：contentDescription 带「已选中」+ isSelected 状态。
+        if (::navItems.isInitialized) {
+            for (i in navItems.indices) {
+                navItems[i].isSelected = i == selected
+                navItems[i].contentDescription =
+                    if (i == selected) "${NAV_NAMES[i]}，已选中" else NAV_NAMES[i]
+            }
+        }
     }
 
     /**
@@ -709,7 +764,7 @@ class MainActivity : AppCompatActivity() {
         }.onFailure {
             memoryController = null
             findViewById<FrameLayout>(R.id.pageMemory).removeAllViews()
-            AppState.lastError.value = "记忆库页面创建失败：${it.message}"
+            AppState.lastError.value = "记忆库页面创建失败，请重试"
         }
         creatingMemoryPage = false
     }
@@ -725,11 +780,14 @@ class MainActivity : AppCompatActivity() {
                 R.layout.activity_ai_settings, container, false
             )
             container.addView(root)
-            aiController = AiSettingsController(this, root, showBackButton = false) { showPage(PAGE_HOME) }
+            // 预加载不回填 Key，进入 AI设置 页（showPage/滑动预览/onResume）再填。
+            aiController = AiSettingsController(
+                this, root, showBackButton = false, deferKeyFill = true
+            ) { showPage(PAGE_HOME) }
         }.onFailure {
             aiController = null
             findViewById<FrameLayout>(R.id.pageAi).removeAllViews()
-            AppState.lastError.value = "AI 设置页面创建失败：${it.message}"
+            AppState.lastError.value = "AI设置页面创建失败，请重试"
         }
         creatingAiPage = false
     }
@@ -747,8 +805,11 @@ class MainActivity : AppCompatActivity() {
             val hasText = et.text?.toString()?.trim().orEmpty().isNotEmpty()
             btnSpeak.isEnabled = hasText
             btnSpeak.alpha = if (hasText) 1f else 0.35f
-            btnTranslate.isEnabled = hasText
-            btnTranslate.alpha = if (hasText) 1f else 0.35f
+            // 翻译中禁用翻译按钮防重复触发，文案同步表明状态。
+            val canTranslate = hasText && !quickTranslating
+            btnTranslate.isEnabled = canTranslate
+            btnTranslate.alpha = if (canTranslate) 1f else 0.35f
+            btnTranslate.text = if (quickTranslating) "翻译中…" else "翻译"
             if (et.text?.toString()?.trim().orEmpty() != quickSourceText) {
                 btnSave.visibility = View.GONE
             }
@@ -756,7 +817,16 @@ class MainActivity : AppCompatActivity() {
         et.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = Unit
             override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = Unit
-            override fun afterTextChanged(s: Editable?) = refreshQuickActions()
+            override fun afterTextChanged(s: Editable?) {
+                // 改字即作废在飞翻译：旧结果回来凭代次丢弃，不覆盖新输入；
+                // 按钮立即恢复可点，用户可马上翻译新内容。
+                if (quickTranslating) {
+                    quickTranslateGeneration++
+                    quickTranslating = false
+                    tvResult.text = "内容已修改，点「翻译」重新翻译"
+                }
+                refreshQuickActions()
+            }
         })
         refreshQuickActions()
         findViewById<Button>(R.id.btnQuickPaste).setOnClickListener {
@@ -767,9 +837,22 @@ class MainActivity : AppCompatActivity() {
             if (text.isEmpty()) {
                 toast("剪贴板里没有文字")
             } else {
-                et.setText(text)
-                et.setSelection(text.length)
-                toast("已粘贴剪贴板内容")
+                val previous = et.text?.toString().orEmpty()
+                val clipped = text.take(QUICK_TEXT_MAX_LENGTH)
+                et.setText(clipped)
+                et.setSelection(clipped.length)
+                if (previous.isNotBlank() && previous != clipped) {
+                    // 覆盖已有输入时给撤销机会，不静默丢掉用户原文。
+                    showCapsuleSnackbar("已粘贴，覆盖了原输入", "撤销") {
+                        et.setText(previous)
+                        et.setSelection(previous.length)
+                    }
+                } else {
+                    toast("已粘贴剪贴板内容")
+                }
+                if (text.length > QUICK_TEXT_MAX_LENGTH) {
+                    toast("内容过长，已截取前 $QUICK_TEXT_MAX_LENGTH 字")
+                }
             }
         }
         btnSpeak.setOnClickListener {
@@ -790,46 +873,80 @@ class MainActivity : AppCompatActivity() {
                 toast("先输入或粘贴英文")
                 return@setOnClickListener
             }
+            if (text.length > QUICK_TEXT_MAX_LENGTH) {
+                toast("内容过长，请控制在 $QUICK_TEXT_MAX_LENGTH 字以内")
+                return@setOnClickListener
+            }
+            val generation = ++quickTranslateGeneration
+            quickTranslating = true
+            refreshQuickActions()
             tvResult.visibility = View.VISIBLE
             tvResult.text = "翻译中…"
             btnSave.visibility = View.GONE
             lifecycleScope.launch {
-                val processed = runCatching {
-                    TranslationService.process(listOf(text))
-                }.getOrNull()
-                quickSourceText = text
-                quickTranslation = processed?.translation?.trim().orEmpty()
-                quickAiUsed = processed?.aiUsed == true
-                tvResult.text = when {
-                    processed == null -> "翻译失败，请重试"
-                    quickTranslation.isEmpty() ->
-                        "本地词典没查到译文（配置 AI 后可整句翻译）"
-                    else -> quickTranslation +
-                        if (quickAiUsed) "\n\n· AI 翻译" else "\n\n· 本地词典粗译"
+                try {
+                    val processed = try {
+                        TranslationService.process(listOf(text))
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        null
+                    }
+                    // 代次已变（改字/新翻译）或输入已变：旧结果丢弃不覆盖。
+                    if (generation != quickTranslateGeneration ||
+                        et.text?.toString()?.trim().orEmpty() != text
+                    ) {
+                        return@launch
+                    }
+                    quickSourceText = text
+                    quickTranslation = processed?.translation?.trim().orEmpty()
+                    quickAiUsed = processed?.aiUsed == true
+                    tvResult.text = when {
+                        processed == null -> "翻译失败，请重试"
+                        quickTranslation.isEmpty() ->
+                            "本地词典没查到译文（配置 AI 后可整句翻译）"
+                        else -> quickTranslation +
+                            if (quickAiUsed) "\n\n· AI 翻译" else "\n\n· 本地词典粗译"
+                    }
+                    btnSave.visibility =
+                        if (quickTranslation.isNotEmpty()) View.VISIBLE else View.GONE
+                } finally {
+                    // 只有最新一代翻译结束才清状态；被改字/新翻译取代的
+                    // 旧请求结束时不碰按钮（新翻译可能还在飞）。
+                    if (generation == quickTranslateGeneration) {
+                        quickTranslating = false
+                        refreshQuickActions()
+                    }
                 }
-                btnSave.visibility =
-                    if (quickTranslation.isNotEmpty()) View.VISIBLE else View.GONE
             }
         }
         btnSave.setOnClickListener {
             if (quickSourceText.isEmpty() || quickTranslation.isEmpty()) return@setOnClickListener
             btnSave.isEnabled = false
             lifecycleScope.launch {
-                val ok = runCatching {
-                    val sessionId = MemoryRepository.startSession()
-                    MemoryRepository.addItem(
-                        sessionId = sessionId,
-                        original = quickSourceText,
-                        corrected = quickSourceText,
-                        translation = quickTranslation,
-                        aiProcessed = quickAiUsed,
-                        status = "DONE"
-                    )
-                    MemoryRepository.endSession(sessionId)
-                }.isSuccess
-                btnSave.isEnabled = true
-                toast(if (ok) "已存入记忆库" else "存入失败，请重试")
-                if (ok) btnSave.visibility = View.GONE
+                try {
+                    val ok = try {
+                        val sessionId = MemoryRepository.startSession()
+                        MemoryRepository.addItem(
+                            sessionId = sessionId,
+                            original = quickSourceText,
+                            corrected = quickSourceText,
+                            translation = quickTranslation,
+                            aiProcessed = quickAiUsed,
+                            status = "DONE"
+                        )
+                        MemoryRepository.endSession(sessionId)
+                        true
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        false
+                    }
+                    toast(if (ok) "已存入记忆库" else "存入失败，请重试")
+                    if (ok) btnSave.visibility = View.GONE
+                } finally {
+                    btnSave.isEnabled = true
+                }
             }
         }
         findViewById<Button>(R.id.btnAiTest).setOnClickListener {
@@ -885,7 +1002,7 @@ class MainActivity : AppCompatActivity() {
         runCatching { mediaProjectionLauncher.launch(projectionManager.createScreenCaptureIntent()) }
             .onFailure {
                 pendingStart = false
-                toast("无法打开屏幕录制授权：${it.message}")
+                toast("无法打开屏幕录制授权，请重试")
             }
     }
 
@@ -899,7 +1016,7 @@ class MainActivity : AppCompatActivity() {
         runCatching { overlayPermissionLauncher.launch(intent) }
             .onFailure {
                 pendingStart = false
-                toast("无法打开悬浮窗权限设置页：${it.message}")
+                toast("无法打开悬浮窗权限设置页，请到系统设置中手动开启")
             }
     }
 
@@ -908,19 +1025,25 @@ class MainActivity : AppCompatActivity() {
         // 再启动悬浮窗，避免悬浮面板先出现被识别进画面。
         runCatching { ScreenCaptureService.start(this, resultCode, data) }
             .onFailure {
-                toast("屏幕识别服务启动失败：${it.message}")
+                toast("屏幕识别服务启动失败，请重试")
                 return
             }
         runCatching { OverlayService.start(this) }
             .onFailure {
                 ScreenCaptureService.stop(this, notifyRevoked = false)
-                toast("悬浮窗启动失败：${it.message}")
+                toast("悬浮窗启动失败，请重试")
                 return
             }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             OverlayTileService.requestUpdate(this)
         }
-        toast("已启动：切到其他 App 即可看到悬浮球")
+        if (expandAfterReauth) {
+            expandAfterReauth = false
+            OverlayService.requestExpandPanel()
+            toast("已重新授权，面板已展开")
+        } else {
+            toast("已启动：切到其他 App，点悬浮球展开面板识别")
+        }
         refreshStatus()
     }
 
@@ -929,6 +1052,7 @@ class MainActivity : AppCompatActivity() {
         runCatching { ScreenCaptureService.stop(this, notifyRevoked = false) }
         runCatching { AIService.cancelAll() }
         runCatching { SpeechHub.manager.stop() }
+        expandAfterReauth = false
         AppState.isScanning.value = false
         AppState.captureRevoked.value = false
         AppState.recitationMode.value = false
@@ -1037,27 +1161,37 @@ class MainActivity : AppCompatActivity() {
         findViewById<View>(R.id.btnStopAll).visibility =
             if (running) View.VISIBLE else View.GONE
 
-        // 录屏授权被停 / 最近错误
+        // 录屏授权被停 / 最近错误（可关闭；错误不拼原始异常英文）
+        if (!AppState.captureRevoked.value) revokedNoteDismissed = false
+        val rawError = AppState.lastError.value?.takeIf { it.isNotBlank() }
+        if (rawError == null) dismissedError = null
+        val showRevokedNote = AppState.captureRevoked.value && !revokedNoteDismissed
+        val showErrorNote = rawError != null && rawError != dismissedError
         val note = buildString {
-            if (AppState.captureRevoked.value) {
-                append("录屏授权已被系统停止，点悬浮球或控制中心磁贴重新授权")
+            if (showRevokedNote) {
+                append("录屏授权已被系统停止，点下方「重新授权」恢复识别")
             }
-            val error = AppState.lastError.value
-            if (!error.isNullOrBlank()) {
+            if (showErrorNote) {
                 if (isNotEmpty()) append('\n')
-                append("最近错误：").append(error)
+                append("最近错误：").append(friendlyError(rawError!!))
             }
         }
+        findViewById<View>(R.id.rowRunNote).visibility =
+            if (note.isEmpty()) View.GONE else View.VISIBLE
         findViewById<TextView>(R.id.tvRunNote).apply {
             text = note
-            visibility = if (note.isEmpty()) View.GONE else View.VISIBLE
             setTextColor(
                 ContextCompat.getColor(
                     this@MainActivity,
-                    if (AppState.lastError.value.isNullOrBlank()) R.color.accent else R.color.danger
+                    if (showErrorNote) R.color.danger else R.color.accent
                 )
             )
         }
+        // 撤销时主控卡出现「重新授权」入口；未启动时一行步骤引导。
+        findViewById<View>(R.id.btnReauth).visibility =
+            if (AppState.captureRevoked.value) View.VISIBLE else View.GONE
+        findViewById<View>(R.id.tvStartGuide).visibility =
+            if (!running && !AppState.captureRevoked.value) View.VISIBLE else View.GONE
 
         // 状态网格
         bindPermissionCell(
@@ -1125,13 +1259,55 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
+    /**
+     * 错误文案人话化：只保留中文前缀，原始异常英文（类名/堆栈式信息）
+     * 不直接拼给用户看；纯英文错误统一成可行动提示。
+     */
+    private fun friendlyError(raw: String): String {
+        val trimmed = raw.trim()
+        val hasChinese = trimmed.any { it in '\u4e00'..'\u9fff' }
+        if (!hasChinese) return "操作失败，请重试"
+        // 「中文说明：English detail」只留中文说明部分。
+        val colon = trimmed.indexOfFirst { it == '：' || it == ':' }
+        if (colon > 0) {
+            val head = trimmed.substring(0, colon).trim()
+            val tail = trimmed.substring(colon + 1)
+            val tailHasChinese = tail.any { it in '\u4e00'..'\u9fff' }
+            if (head.any { it in '\u4e00'..'\u9fff' } && !tailHasChinese) {
+                return head
+            }
+        }
+        // 含长串英文/类名的混合文案截到英文串之前。
+        val asciiRun = Regex("[A-Za-z][A-Za-z0-9_.]{12,}").find(trimmed)
+        if (asciiRun != null && asciiRun.range.first > 0) {
+            return trimmed.substring(0, asciiRun.range.first).trimEnd('：', ':', ' ')
+                .ifBlank { "操作失败，请重试" }
+        }
+        return trimmed
+    }
+
+    /** 说明页底部版本号（读 PackageInfo，读不到则隐藏该行）。 */
+    private fun setupGuideVersion() {
+        val tv = findViewById<TextView>(R.id.tvAppVersion) ?: return
+        val version = runCatching {
+            @Suppress("DEPRECATION")
+            packageManager.getPackageInfo(packageName, 0).versionName
+        }.getOrNull()
+        if (version.isNullOrBlank()) {
+            tv.visibility = View.GONE
+        } else {
+            tv.text = "英语悬浮助手 · 版本 $version"
+            tv.visibility = View.VISIBLE
+        }
+    }
+
     /** AiStatus 枚举 → 中文；未知值原样显示。 */
     private fun aiStatusLabel(name: String): String = when (name) {
         "DISABLED" -> "未启用"
         "IDLE" -> "空闲"
         "ANALYZING" -> "分析中"
         "TRANSLATING" -> "翻译中"
-        "DONE" -> "已完成"
+        "DONE" -> "翻译完成"
         "WAITING_NETWORK" -> "等待网络"
         "FAILED" -> "失败"
         else -> name
@@ -1287,9 +1463,17 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** 底部胶囊 Snackbar：surface_2 底 + outline 描边，替代手动添加磁贴的长 Toast。 */
-    private fun showCapsuleSnackbar(message: String) {
+    private fun showCapsuleSnackbar(
+        message: String,
+        actionLabel: String? = null,
+        action: (() -> Unit)? = null
+    ) {
         val root = findViewById<View>(R.id.rootFrame)
         val snackbar = Snackbar.make(root, message, 6000)
+        if (actionLabel != null && action != null) {
+            snackbar.setAction(actionLabel) { action() }
+            snackbar.setActionTextColor(ContextCompat.getColor(this, R.color.accent))
+        }
         val density = resources.displayMetrics.density
         val capsule = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
@@ -1319,6 +1503,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     companion object {
+        private val NAV_NAMES = arrayOf("主控", "记忆库", "工具", "AI设置", "说明")
         private const val PAGE_HOME = 0
         private const val PAGE_MEMORY = 1
         private const val PAGE_TOOLS = 2
@@ -1330,6 +1515,8 @@ class MainActivity : AppCompatActivity() {
 
         /** 点按切页数据刷新合并窗口：只延后重活，页面立即切换。 */
         private const val PAGE_TAP_REFRESH_DEBOUNCE_MS = 150L
+        /** 工具页快速翻译输入上限（字），防超长文本拖慢/超 AI 额度。 */
+        private const val QUICK_TEXT_MAX_LENGTH = 1000
         private const val PREFS_MAIN_UI = "main_ui"
         private const val KEY_USAGE_EXPANDED = "usage_expanded"
 

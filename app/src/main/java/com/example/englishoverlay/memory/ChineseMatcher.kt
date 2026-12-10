@@ -76,12 +76,33 @@ object ChineseMatcher {
     /** 第一、二名分差小于此值视为歧义，不自动朗读。 */
     const val AMBIGUITY_MARGIN = 0.05f
 
-    /** OCR 常见形近字纠正（仅用于标准化比较，不改原始识别文本展示）。 */
+    /**
+     * OCR 常见形近字归一。只作用于 OCR 查询侧、绝不作用于候选记录侧，
+     * 避免「干杯/千杯」这类仅差形近字的两条记录被塌陷成同一文本误配。
+     * 查询侧同时保留未归一的原始标准化文本双通道打分取高者：
+     * 正确识别的「干杯」走原始通道精确命中干杯记录，不会被归一成
+     * 「千杯」抢走；形近字通道分数封顶 [CONFUSION_SCORE_CAP]，
+     * 低于标准化匹配，永远压不过原始通道的精确/标准化命中。
+     */
     private val ocrConfusions = mapOf(
         '末' to '未', '曰' to '日', '己' to '已', '巳' to '已',
         '人' to '入', '大' to '太', '天' to '夭', '干' to '千',
         '午' to '牛', '土' to '士', '贝' to '见', '今' to '令'
     )
+
+    /** 形近字归一通道的分数上限（低于标准化匹配 0.99）。 */
+    private const val CONFUSION_SCORE_CAP = 0.97f
+
+    private val WHITESPACE_REGEX = Regex("\\s+")
+
+    /** 中文数字字面值（两=2）。 */
+    private val chineseDigits = mapOf(
+        '零' to 0, '一' to 1, '二' to 2, '两' to 2, '三' to 3, '四' to 4,
+        '五' to 5, '六' to 6, '七' to 7, '八' to 8, '九' to 9
+    )
+
+    /** 中文数字单位。 */
+    private val chineseUnits = mapOf('十' to 10, '百' to 100, '千' to 1000, '万' to 10000)
 
     /**
      * 清理识别中文：去多余空格、全角转半角、统一引号。
@@ -99,21 +120,73 @@ object ChineseMatcher {
                 }
             )
         }
-        return sb.toString().replace(Regex("\\s+"), " ").trim()
+        return sb.toString().replace(WHITESPACE_REGEX, " ").trim()
     }
 
-    /** 标准化：只保留汉字/字母/数字，并把 OCR 形近字归一，忽略标点空格格式差异。 */
+    /**
+     * 标准化：只保留汉字/字母/数字，忽略标点空格格式差异；
+     * 中文数字与阿拉伯数字等价归一（七点=7点、十二=12、一百=100），
+     * 两侧（查询/候选）用同一规则，不会造成塌陷误配。
+     * 注意：这里不做形近字归一——候选记录侧永不归一，查询侧的
+     * 形近字通道见 [normalizeQueryConfused]。
+     */
     fun normalize(text: String): String {
+        val cleaned = clean(text)
         val sb = StringBuilder()
-        for (ch in clean(text)) {
-            when {
-                ch in '一'..'鿿' -> sb.append(ocrConfusions[ch] ?: ch)
-                ch.isLetterOrDigit() -> sb.append(ch.lowercaseChar())
-                else -> Unit // 标点/空格/符号全部忽略
+        var i = 0
+        while (i < cleaned.length) {
+            val ch = cleaned[i]
+            if (ch in chineseDigits || ch in chineseUnits) {
+                // 连续中文数字串整体换算成阿拉伯数字。
+                var j = i
+                while (j < cleaned.length &&
+                    (cleaned[j] in chineseDigits || cleaned[j] in chineseUnits)
+                ) j++
+                sb.append(parseChineseNumber(cleaned.substring(i, j)))
+                i = j
+            } else {
+                when {
+                    ch in '一'..'鿿' -> sb.append(ch)
+                    ch.isLetterOrDigit() -> sb.append(ch.lowercaseChar())
+                    else -> Unit // 标点/空格/符号全部忽略
+                }
+                i++
             }
         }
         return sb.toString()
     }
+
+    /**
+     * 换算中文数字串：无单位时逐字拼数字（一二三→123），
+     * 有单位时按位值计算（十二→12、二十→20、一百零五→105、十→10）。
+     */
+    private fun parseChineseNumber(run: String): String {
+        if (run.none { it in chineseUnits }) {
+            return run.map { chineseDigits[it] ?: 0 }.joinToString("")
+        }
+        var total = 0
+        var pending = -1 // 待乘单位的数字，-1 表示无（如「十」开头隐含一）
+        for (ch in run) {
+            val digit = chineseDigits[ch]
+            val unit = chineseUnits[ch]
+            when {
+                digit != null -> pending = digit
+                unit != null -> {
+                    total += (if (pending < 0) 1 else pending) * unit
+                    pending = -1
+                }
+            }
+        }
+        if (pending > 0) total += pending
+        return total.toString()
+    }
+
+    /**
+     * OCR 查询侧形近字归一（候选侧不用）：先映射形近字再走同一套标准化，
+     * 保证映射出的「千」等字与候选侧一样参与数字等价归一（千杯=1000杯两侧一致）。
+     */
+    private fun normalizeQueryConfused(cleanedQuery: String): String =
+        normalize(cleanedQuery.map { ocrConfusions[it] ?: it }.joinToString(""))
 
     /**
      * 在 [pairs] 中为识别中文 [recognized] 找最匹配记录。
@@ -143,18 +216,38 @@ object ChineseMatcher {
             val matchedText: String, val source: String
         )
 
+        // 查询侧形近字归一文本（候选侧不归一，防干杯/千杯塌陷）。
+        val queryConfused = normalizeQueryConfused(cleaned)
+
         fun scoreOne(pair: MemoryPair, text: String, source: String): Scored {
             val candNorm = normalize(text)
             return when {
                 cleaned == clean(text) -> Scored(pair, 1f, "完全匹配", text, source)
                 queryNorm == candNorm -> Scored(pair, 0.99f, "标准化匹配", text, source)
-                else -> Scored(pair, similarity(queryNorm, candNorm), "模糊匹配", text, source)
+                else -> {
+                    // 双通道取高：原始标准化相似度 vs 形近字归一后相似度（封顶，
+                    // 压不过任何原始通道的标准化/完全命中）。
+                    val plain = similarity(queryNorm, candNorm)
+                    val confused = if (queryConfused != queryNorm) {
+                        similarity(queryConfused, candNorm)
+                            .coerceAtMost(CONFUSION_SCORE_CAP)
+                    } else {
+                        0f
+                    }
+                    val score = max(plain, confused)
+                    val method = if (confused > plain && score >= MEDIUM_THRESHOLD) {
+                        "形近字归一匹配"
+                    } else {
+                        "模糊匹配"
+                    }
+                    Scored(pair, score, method, text, source)
+                }
             }
         }
 
         // 每条记录在首选中文与 AI 别名两通道各打分，取高者代表该记录；
         // 第二名仍是另一条记录，保证歧义判断不被同一条的别名干扰。
-        val scored = usable.map { pair ->
+        val scored = usable.mapNotNull { pair ->
             val channels = mutableListOf<Scored>()
             if (pair.chinese.isNotBlank()) {
                 channels += scoreOne(
@@ -167,8 +260,14 @@ object ChineseMatcher {
             ) {
                 channels += scoreOne(pair, pair.chineseAlias, "AI别名")
             }
-            channels.maxByOrNull { it.score }!!
+            channels.maxByOrNull { it.score }
         }.sortedByDescending { it.score }
+        if (scored.isEmpty()) {
+            return ChineseMatchResult(
+                MatchLevel.NONE, null, 0f, 0f, "未匹配",
+                "记忆库为空或无有效中英文对应", cleaned
+            )
+        }
 
         val best = scored[0]
         val secondScore = scored.getOrNull(1)?.score ?: 0f
@@ -176,8 +275,14 @@ object ChineseMatcher {
         // 短句容错更严：4 字以内错一字占比大，要求更高才自动读。
         val highBar = if (queryNorm.length <= 4) 0.92f else HIGH_THRESHOLD
 
+        // 完全精确匹配（置信度 1.0）豁免歧义降级：近邻记录再像也不降 MEDIUM；
+        // 仅当另一条记录也完全精确命中（中文完全相同、无法区分）时才保留歧义保护。
+        val exactExempt = best.score >= 1f && best.method == "完全匹配" && secondScore < 1f
+
         return when {
-            best.score >= highBar && (margin >= AMBIGUITY_MARGIN || secondScore < MEDIUM_THRESHOLD) ->
+            exactExempt ||
+                (best.score >= highBar &&
+                    (margin >= AMBIGUITY_MARGIN || secondScore < MEDIUM_THRESHOLD)) ->
                 ChineseMatchResult(
                     MatchLevel.HIGH, best.pair, best.score, secondScore, best.method,
                     "${best.method}（${best.source}），置信度 ${(best.score * 100).toInt()}%，自动朗读",

@@ -70,15 +70,57 @@
                     android:textSize="22sp" />
             </LinearLayout>
 
-            <!-- 录屏授权被停 / 最近错误提示（无则隐藏） -->
+            <!-- 录屏授权被停 / 最近错误提示（无则隐藏，可关闭） -->
+            <LinearLayout
+                android:id="@+id/rowRunNote"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:visibility="gone">
+
+                <TextView
+                    android:id="@+id/tvRunNote"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:accessibilityLiveRegion="polite"
+                    android:lineSpacingMultiplier="1.5"
+                    android:textColor="@color/accent"
+                    android:textSize="13sp" />
+
+                <ImageButton
+                    android:id="@+id/btnDismissNote"
+                    android:layout_width="48dp"
+                    android:layout_height="48dp"
+                    android:background="@android:color/transparent"
+                    android:contentDescription="关闭提示"
+                    android:padding="14dp"
+                    android:src="@drawable/ic_close"
+                    android:tint="@color/text_2" />
+            </LinearLayout>
+
+            <!-- 未启动时一行步骤引导 -->
             <TextView
-                android:id="@+id/tvRunNote"
+                android:id="@+id/tvStartGuide"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="8dp"
                 android:lineSpacingMultiplier="1.5"
-                android:textColor="@color/accent"
-                android:textSize="13sp"
+                android:text="① 点下方启动并授权  ② 切到班级小管家  ③ 点悬浮球展开面板识别"
+                android:textColor="@color/text_2"
+                android:textSize="13sp" />
+
+            <!-- 录屏授权被撤销时出现 -->
+            <Button
+                android:id="@+id/btnReauth"
+                style="@style/Widget.EnglishOverlay.Button.Primary"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="16dp"
+                android:minHeight="52dp"
+                android:text="重新授权录屏"
                 android:visibility="gone" />
 
             <Button
@@ -177,9 +219,12 @@
                     android:clickable="true"
                     android:focusable="true"
                     android:fontFamily="sans-serif-medium"
-                    android:paddingStart="4dp"
+                    android:gravity="center"
+                    android:minWidth="48dp"
+                    android:minHeight="48dp"
+                    android:paddingStart="8dp"
                     android:paddingTop="8dp"
-                    android:paddingEnd="4dp"
+                    android:paddingEnd="8dp"
                     android:paddingBottom="8dp"
                     android:text="去授权"
                     android:maxLines="1"
@@ -258,9 +303,12 @@
                     android:clickable="true"
                     android:focusable="true"
                     android:fontFamily="sans-serif-medium"
-                    android:paddingStart="4dp"
+                    android:gravity="center"
+                    android:minWidth="48dp"
+                    android:minHeight="48dp"
+                    android:paddingStart="8dp"
                     android:paddingTop="8dp"
-                    android:paddingEnd="4dp"
+                    android:paddingEnd="8dp"
                     android:paddingBottom="8dp"
                     android:text="去授权"
                     android:maxLines="1"
@@ -485,6 +533,9 @@
         <LinearLayout
             android:id="@+id/cellAi"
             android:layout_width="match_parent"
+            android:clickable="true"
+            android:contentDescription="AI设置，点按打开"
+            android:focusable="true"
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
             android:background="@drawable/bg_surface2"

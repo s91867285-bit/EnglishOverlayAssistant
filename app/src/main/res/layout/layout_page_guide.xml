@@ -141,7 +141,7 @@
                 android:paddingTop="3dp"
                 android:paddingEnd="10dp"
                 android:paddingBottom="3dp"
-                android:text="7 步"
+                android:text="6 步"
                 android:textColor="@color/accent"
                 android:textSize="12sp" />
 
@@ -256,7 +256,7 @@
                         android:layout_height="wrap_content"
                         android:layout_marginTop="3dp"
                         android:lineSpacingMultiplier="1.6"
-                        android:text="切到任意 App，悬浮球会识别屏幕上的英文，并在面板中显示原文、AI 修正与翻译。"
+                        android:text="切到班级小管家等 App，点悬浮球展开面板后实时识别屏幕英文，面板显示原文、AI 修正与翻译；切句会自动更新。"
                         android:textColor="@color/text_2"
                         android:textSize="14sp" />
                 </LinearLayout>
@@ -432,12 +432,168 @@
                         android:layout_height="wrap_content"
                         android:layout_marginTop="3dp"
                         android:lineSpacingMultiplier="1.6"
-                        android:text="AI 功能需先在「AI 设置」中填写服务商与 API Key 并打开总开关；未配置时使用本地词典粗译。"
+                        android:text="AI 功能需先在「AI设置」中填写服务商与 API Key 并打开总开关；未配置时使用本地词典粗译。"
                         android:textColor="@color/text_2"
                         android:textSize="14sp" />
                 </LinearLayout>
             </LinearLayout>
         </LinearLayout>
     </LinearLayout>
+
+    <!-- 常见问题 -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="12dp"
+        android:background="@drawable/bg_card"
+        android:orientation="vertical"
+        android:paddingStart="16dp"
+        android:paddingTop="16dp"
+        android:paddingEnd="16dp"
+        android:paddingBottom="16dp">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:fontFamily="sans-serif-medium"
+            android:text="常见问题"
+            android:textColor="@color/text_1"
+            android:textSize="16sp" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:fontFamily="sans-serif-medium"
+            android:text="收起和关闭有什么区别？"
+            android:textColor="@color/text_1"
+            android:textSize="15sp" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="3dp"
+            android:lineSpacingMultiplier="1.6"
+            android:text="「收起」只把面板收回悬浮球，识别继续，点悬浮球即可再展开；「关闭」结束悬浮窗与屏幕识别，下次使用需回主控重新启动并授权。"
+            android:textColor="@color/text_2"
+            android:textSize="14sp" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:fontFamily="sans-serif-medium"
+            android:text="刷新（↻）是做什么的？"
+            android:textColor="@color/text_1"
+            android:textSize="15sp" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="3dp"
+            android:lineSpacingMultiplier="1.6"
+            android:text="立即重新识别当前屏幕。面板展开期间切句会自动更新，一般不用手动刷新；识别没跟上、或刚拖开面板露出文字时点它。"
+            android:textColor="@color/text_2"
+            android:textSize="14sp" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:fontFamily="sans-serif-medium"
+            android:text="朗读暂停后怎么继续？"
+            android:textColor="@color/text_1"
+            android:textSize="15sp" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="3dp"
+            android:lineSpacingMultiplier="1.6"
+            android:text="朗读中按钮变成「暂停」，点后变成「继续」，点「继续」接着读。记忆模式下该按钮是「朗读并记忆」、背诵辅助下是朗读匹配英文，用途不同。"
+            android:textColor="@color/text_2"
+            android:textSize="14sp" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:fontFamily="sans-serif-medium"
+            android:text="背诵时为什么要「确认朗读」？"
+            android:textColor="@color/text_1"
+            android:textSize="15sp" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="3dp"
+            android:lineSpacingMultiplier="1.6"
+            android:text="匹配把握不大时先显示候选英文，点「确认朗读」才读，避免读错句；把握大时会自动朗读，不用确认。"
+            android:textColor="@color/text_2"
+            android:textSize="14sp" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:fontFamily="sans-serif-medium"
+            android:text="记忆和背诵为什么不能同时开？"
+            android:textColor="@color/text_1"
+            android:textSize="15sp" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="3dp"
+            android:lineSpacingMultiplier="1.6"
+            android:text="两者识别目标不同：记忆模式识别英文并保存，背诵辅助识别中文并匹配朗读，同时开容易错配，所以互斥。先结束当前模式，再开启另一个；置灰的按钮点按会提示先结束哪个。"
+            android:textColor="@color/text_2"
+            android:textSize="14sp" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:fontFamily="sans-serif-medium"
+            android:text="识别不到怎么办？"
+            android:textColor="@color/text_1"
+            android:textSize="15sp" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="3dp"
+            android:lineSpacingMultiplier="1.6"
+            android:text="先确认面板已展开、要识别的文字没被面板盖住（可把面板拖开）、文字完整清晰；再点 ↻ 重新识别。若提示录屏授权已停止，点悬浮球或主控的「重新授权」恢复。"
+            android:textColor="@color/text_2"
+            android:textSize="14sp" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:fontFamily="sans-serif-medium"
+            android:text="切到后台悬浮球不见了怎么办？"
+            android:textColor="@color/text_1"
+            android:textSize="15sp" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="3dp"
+            android:lineSpacingMultiplier="1.6"
+            android:text="多半是系统回收了后台：确认悬浮窗权限仍开启，并在系统设置里允许本应用后台运行、关闭对它的电池优化限制（不同机型名称略有不同）；仍不行就回主控重新启动。"
+            android:textColor="@color/text_2"
+            android:textSize="14sp" />
+    </LinearLayout>
+
+    <TextView
+        android:id="@+id/tvAppVersion"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="20dp"
+        android:gravity="center"
+        android:textColor="@color/text_3"
+        android:textSize="12sp" />
     </LinearLayout>
 </ScrollView>

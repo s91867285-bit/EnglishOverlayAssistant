@@ -382,6 +382,9 @@ class ScreenCaptureService : Service() {
             null
         } ?: return
 
+        // 是否已把帧交给 launchOcr（其协程 finally 负责复位 ocrBusy）；
+        // 未交出却异常时在 catch 里复位，绝不卡死在 ocrBusy=true。
+        var ocrLaunched = false
         try {
             val now = SystemClock.elapsedRealtime()
 
@@ -402,7 +405,16 @@ class ScreenCaptureService : Service() {
                     ocrBusy.set(false)
                     return
                 }
-                launchOcr(bitmap, cleanFrame = true)
+                ocrLaunched = launchOcr(bitmap, cleanFrame = true)
+                return
+            }
+
+            // 隐私/耗电：面板收起只剩悬浮球时，普通模式暂停 OCR 与 AI
+            // （不识别、不上传）；记忆/背诵模式保持原行为（收起也要继续
+            // 识别切句/自动朗读）。展开面板后下一帧自动恢复。
+            if (!OverlayService.isPanelVisible &&
+                !AppState.memoryMode.value && !AppState.recitationMode.value
+            ) {
                 return
             }
 
@@ -459,9 +471,14 @@ class ScreenCaptureService : Service() {
                 ocrBusy.set(false)
                 return
             }
-            launchOcr(bitmap, cleanFrame = false)
+            ocrLaunched = launchOcr(bitmap, cleanFrame = false)
+        } catch (e: Exception) {
+            // 帧回调任何异常都不能崩服务或卡死 ocrBusy；下一帧继续。
+            Log.e(TAG, "onImageAvailable failed", e)
+            if (!ocrLaunched) ocrBusy.set(false)
+            if (pendingHiddenCapture) finishHiddenCapture(restorePanel = true)
         } finally {
-            image.close()
+            runCatching { image.close() }
         }
     }
 
@@ -585,9 +602,19 @@ class ScreenCaptureService : Service() {
      * 把已截取的 Bitmap 降采样后异步 OCR。
      * [cleanFrame]=true 表示截帧时面板已隐藏：不排除面板矩形，
      * 被面板盖住的英文/背诵中文照常识别；false 时矩形排除兜底。
+     *
+     * @return true=已交给 OCR 协程（其 finally 复位 ocrBusy 并回收 Bitmap）；
+     * false=降采样等前置步骤失败，已在此复位 ocrBusy 并回收，调用方勿再处理。
      */
-    private fun launchOcr(bitmap: Bitmap, cleanFrame: Boolean) {
-        val scaled = downsample(bitmap)
+    private fun launchOcr(bitmap: Bitmap, cleanFrame: Boolean): Boolean {
+        val scaled = try {
+            downsample(bitmap)
+        } catch (e: Exception) {
+            Log.e(TAG, "downsample failed", e)
+            runCatching { bitmap.recycle() }
+            ocrBusy.set(false)
+            return false
+        }
         if (scaled !== bitmap) bitmap.recycle()
         val panelRect = if (cleanFrame) null else AppState.panelRectNorm
         serviceScope.launch {
@@ -632,30 +659,58 @@ class ScreenCaptureService : Service() {
                 Log.e(TAG, "OCR failed", e)
                 AppState.lastError.value = "识别失败：${e.message}"
             } finally {
-                scaled.recycle()
+                runCatching { scaled.recycle() }
                 ocrBusy.set(false)
             }
         }
+        return true
     }
 
+    /**
+     * Image 平面转 Bitmap：严格校验尺寸/pixelStride/rowStride/buffer 长度，
+     * 任何异常返回 null（调用方复位 ocrBusy），绝不崩帧回调。
+     */
     private fun imageToBitmap(image: Image): Bitmap? {
-        val plane = image.planes.firstOrNull() ?: return null
-        val buffer: ByteBuffer = plane.buffer
-        val pixelStride = plane.pixelStride
-        val rowStride = plane.rowStride
-        val rowPadding = rowStride - pixelStride * image.width
-        if (pixelStride <= 0 || rowStride <= 0) return null
-        val paddedWidth = image.width + rowPadding / pixelStride
-        val padded = Bitmap.createBitmap(paddedWidth, image.height, Bitmap.Config.ARGB_8888)
-        padded.copyPixelsFromBuffer(buffer)
-        if (rowPadding == 0) return padded
-        val cropped = Bitmap.createBitmap(padded, 0, 0, image.width, image.height)
-        padded.recycle()
-        return cropped
+        var padded: Bitmap? = null
+        return try {
+            val width = image.width
+            val height = image.height
+            if (width <= 0 || height <= 0) return null
+            val plane = image.planes.firstOrNull() ?: return null
+            val buffer: ByteBuffer = plane.buffer ?: return null
+            val pixelStride = plane.pixelStride
+            val rowStride = plane.rowStride
+            // RGBA_8888 每像素 4 字节；stride 异常（过小/负数）直接放弃本帧。
+            if (pixelStride <= 0 || pixelStride > 8) return null
+            if (rowStride < pixelStride * width) return null
+            val rowPadding = rowStride - pixelStride * width
+            if (rowPadding % pixelStride != 0) return null
+            // buffer 必须足够容纳最后一行像素（最后一行可无 padding）。
+            val needed = rowStride.toLong() * (height - 1) + pixelStride.toLong() * width
+            if (buffer.remaining().toLong() < needed) return null
+            val paddedWidth = width + rowPadding / pixelStride
+            if (paddedWidth <= 0 || paddedWidth > width + 4096) return null
+            val bmp = Bitmap.createBitmap(paddedWidth, height, Bitmap.Config.ARGB_8888)
+            padded = bmp
+            bmp.copyPixelsFromBuffer(buffer)
+            if (rowPadding == 0) {
+                padded = null // 所有权移交调用方
+                return bmp
+            }
+            val cropped = Bitmap.createBitmap(bmp, 0, 0, width, height)
+            bmp.recycle()
+            padded = null
+            cropped
+        } catch (e: Exception) {
+            Log.e(TAG, "imageToBitmap failed", e)
+            runCatching { padded?.recycle() }
+            null
+        }
     }
 
     /** 降采样到宽 ≤[MAX_OCR_WIDTH]，显著降低 ML Kit 耗时，英文识别精度基本不受影响。 */
     private fun downsample(bitmap: Bitmap): Bitmap {
+        if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return bitmap
         if (bitmap.width <= MAX_OCR_WIDTH) return bitmap
         val scale = MAX_OCR_WIDTH.toFloat() / bitmap.width
         val targetHeight = (bitmap.height * scale).toInt().coerceAtLeast(1)
@@ -689,10 +744,15 @@ class ScreenCaptureService : Service() {
             return false
         }
         recitationEmptyStreak = 0
-        val pairs = runCatching { MemoryRepository.pairs() }.getOrElse {
+        // 不用 runCatching：协程取消（CancellationException）必须重抛。
+        val pairs = try {
+            MemoryRepository.pairs()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
             AppState.recitationDebug.value = RecitationDebug(
                 recognizedChinese = candidates.first().text,
-                reason = "读取记忆库失败：${it.message}",
+                reason = "读取记忆库失败：${e.message}",
                 elapsedMs = SystemClock.elapsedRealtime() - startedAt
             )
             return true
@@ -716,9 +776,12 @@ class ScreenCaptureService : Service() {
             MatchLevel.HIGH -> {
                 if (pair != null && recitationGate.shouldSpeak(bestCandidate, pair.id)) {
                     SpeechHub.init(this)
-                    SpeechHub.manager.speak(pair.english)
-                    recitationGate.markSpoken(bestCandidate, pair.id)
-                    spoken = true
+                    val speech = SpeechHub.managerOrNull
+                    if (speech != null) {
+                        speech.speak(pair.english)
+                        recitationGate.markSpoken(bestCandidate, pair.id)
+                        spoken = true
+                    }
                 }
             }
             MatchLevel.MEDIUM -> {
@@ -800,10 +863,17 @@ class ScreenCaptureService : Service() {
     }
 
     private fun normalizeSegments(segments: List<String>): String =
-        segments.joinToString(" ").lowercase().replace(Regex("[^a-z0-9 ]"), " ")
-            .replace(Regex("\\s+"), " ").trim()
+        segments.joinToString(" ").lowercase().replace(NON_ALNUM_REGEX, " ")
+            .replace(WHITESPACE_REGEX, " ").trim()
 
     private fun triggerTranslation(segments: List<String>) {
+        // OCR 期间面板已收起且非记忆/背诵模式：不触发 AI（隐私/耗电），
+        // 展开后下一帧识别到新内容会重新触发。
+        if (!OverlayService.isPanelVisible &&
+            !AppState.memoryMode.value && !AppState.recitationMode.value
+        ) {
+            return
+        }
         aiJob?.cancel()
         val aiEnabled = runCatching { AIService.config().enabled }.getOrDefault(false)
         AppState.aiStatus.value = when {
@@ -931,6 +1001,8 @@ class ScreenCaptureService : Service() {
     }
 
     companion object {
+        private val NON_ALNUM_REGEX = Regex("[^a-z0-9 ]")
+        private val WHITESPACE_REGEX = Regex("\\s+")
         private const val TAG = "ScreenCaptureService"
         private const val CHANNEL_ID = "screen_capture"
         private const val NOTIFICATION_ID = 1001
@@ -989,9 +1061,14 @@ class ScreenCaptureService : Service() {
             instance?.resetHiddenFallbackState(clearRateLimit = true)
         }
 
-        /** 面板收起：取消兜底排程，不再隐藏截帧。 */
+        /** 面板收起：取消兜底排程，不再隐藏截帧；普通模式同时取消在途 AI。 */
         fun onPanelCollapsed() {
-            instance?.resetHiddenFallbackState(clearRateLimit = false)
+            val svc = instance ?: return
+            svc.resetHiddenFallbackState(clearRateLimit = false)
+            if (!AppState.memoryMode.value && !AppState.recitationMode.value) {
+                svc.aiJob?.cancel()
+                svc.aiJob = null
+            }
         }
 
         const val ACTION_START = "com.example.englishoverlay.action.START_CAPTURE"

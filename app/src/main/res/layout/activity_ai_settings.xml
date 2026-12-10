@@ -17,12 +17,12 @@
 
         <ImageButton
             android:id="@+id/btnBackAi"
-            android:layout_width="44dp"
-            android:layout_height="44dp"
-            android:layout_marginStart="-10dp"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:layout_marginStart="-12dp"
             android:background="@android:color/transparent"
             android:contentDescription="返回"
-            android:padding="10dp"
+            android:padding="12dp"
             android:src="@drawable/ic_arrow_left"
             android:tint="@color/text_1"
             android:visibility="gone" />
@@ -38,7 +38,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:fontFamily="sans-serif-medium"
-                android:text="AI 设置"
+                android:text="AI设置"
                 android:textColor="@color/text_1"
                 android:textSize="28sp" />
 
@@ -299,7 +299,9 @@
                         android:layout_width="match_parent"
                         android:layout_height="52dp"
                         android:hint="粘贴你的 API Key"
+                        android:importantForAutofill="no"
                         android:inputType="textPassword"
+                        android:saveEnabled="false"
                         android:maxLines="1"
                         android:paddingEnd="52dp" />
 
@@ -746,6 +748,19 @@
             android:layout_width="match_parent"
             android:layout_height="1dp"
             android:background="@color/outline" />
+
+                <TextView
+            android:id="@+id/tvUnsavedHint"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:accessibilityLiveRegion="polite"
+            android:paddingStart="20dp"
+            android:paddingTop="10dp"
+            android:paddingEnd="20dp"
+            android:text="有未保存的修改，点「保存」后生效"
+            android:textColor="@color/accent"
+            android:textSize="13sp"
+            android:visibility="gone" />
 
         <LinearLayout
             android:layout_width="match_parent"

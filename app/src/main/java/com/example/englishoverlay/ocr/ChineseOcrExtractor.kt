@@ -46,6 +46,8 @@ object ChineseOcrExtractor {
 
     private val speedRegex = Regex("""\d+(\.\d+)?\s*(KB|MB|GB|B)/s""", RegexOption.IGNORE_CASE)
 
+    private val whitespaceRegex = Regex("\\s+")
+
     data class ChineseCandidate(val text: String, val score: Int)
 
     /**
@@ -67,8 +69,14 @@ object ChineseOcrExtractor {
         data class Line(val block: OcrTextBlock, val text: String, val score: Int)
 
         val lines = blocks.mapNotNull { block ->
+            // 几何校验：零宽高/坐标反转/完全屏外块不参与提取。
+            if (block.right <= block.left || block.bottom <= block.top) return@mapNotNull null
+            if (block.right <= 0 || block.bottom <= 0 ||
+                block.left >= w || block.top >= h
+            ) return@mapNotNull null
             // 先剥离混排的题号进度（如「第3题你猜怎么着？」），再判 UI。
-            val text = block.text.trim().replace(Regex("\\s+"), "")
+            // 全角数字/标点转半角、剥离控制字符，与匹配侧归一保持一致。
+            val text = normalizeBlockText(block.text)
                 .replace(questionIndexRegex, "")
             if (text.isEmpty()) return@mapNotNull null
             val centerYRatio = block.centerY / h
@@ -131,6 +139,11 @@ object ChineseOcrExtractor {
         var prev = lines[0]
         for (i in 1 until lines.size) {
             val next = lines[i]
+            // 相邻重复行（OCR 重影）跳过，不拼成重复中文。
+            if (next.text == prev.text) {
+                prev = next
+                continue
+            }
             val gap = next.block.top - prev.block.bottom
             val avgHeight = ((prev.block.height + next.block.height) / 2f).coerceAtLeast(1f)
             val heightRatio = prev.block.height.toFloat() / next.block.height.coerceAtLeast(1)
@@ -155,5 +168,23 @@ object ChineseOcrExtractor {
         return merged
             .filter { seen.add(it.text) }
             .sortedByDescending { it.score }
+    }
+
+    /**
+     * 全角字母/数字转半角（保留中文标点原文，页面中文要原样存入记忆库）、
+     * 剥离控制字符/emoji 代理对、去空白（中文句内不留空格）。
+     */
+    private fun normalizeBlockText(raw: String): String {
+        val sb = StringBuilder(raw.length)
+        for (ch in raw) {
+            when {
+                ch in '０'..'９' || ch in 'Ａ'..'Ｚ' || ch in 'ａ'..'ｚ' ->
+                    sb.append((ch.code - 0xFEE0).toChar())
+                ch.isISOControl() -> Unit
+                ch.isHighSurrogate() || ch.isLowSurrogate() -> Unit
+                else -> sb.append(ch)
+            }
+        }
+        return sb.toString().trim().replace(whitespaceRegex, "")
     }
 }
