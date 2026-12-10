@@ -32,6 +32,7 @@ import android.text.style.ForegroundColorSpan
 import android.text.style.StyleSpan
 import android.view.Gravity
 import android.view.View
+import android.view.WindowManager
 import android.view.ViewGroup
 import android.view.animation.PathInterpolator
 import android.widget.Button
@@ -50,7 +51,9 @@ import androidx.core.view.updatePadding
 import androidx.lifecycle.lifecycleScope
 import com.example.englishoverlay.R
 import com.example.englishoverlay.ai.AIService
+import com.example.englishoverlay.common.AppSettings
 import com.example.englishoverlay.common.AppState
+import com.example.englishoverlay.common.ThemeAccent
 import com.example.englishoverlay.common.HighRefresh
 import com.example.englishoverlay.common.applyPressFeedback
 import com.example.englishoverlay.common.GlassCapsuleBar
@@ -64,6 +67,7 @@ import com.google.android.material.snackbar.Snackbar
 import java.util.Calendar
 import java.util.function.Consumer
 import com.example.englishoverlay.settings.AiSettingsController
+import com.example.englishoverlay.settings.SettingsPageController
 import com.example.englishoverlay.translation.TranslationService
 import com.example.englishoverlay.speech.SpeechHub
 import kotlinx.coroutines.CancellationException
@@ -101,10 +105,11 @@ class MainActivity : AppCompatActivity() {
     private var memoryItemCount: Int? = null
     private var windowBottomInset = 0
 
-    // ---- V5.6 底部玻璃胶囊导航：0主控 1记忆库 2工具 3AI设置 4说明 ----
+    // ---- 底部玻璃胶囊导航：0主控 1记忆库 2工具 3AI设置 4说明 5设置 ----
     private var currentPage = PAGE_HOME
     private var memoryController: MemoryLibraryController? = null
     private var aiController: AiSettingsController? = null
+    private var settingsController: SettingsPageController? = null
 
     // ---- V5.7 滑动实时切页：视图/颜色缓存，切页路径零 findViewById/零分配 ----
     private lateinit var navCapsule: GlassCapsuleBar
@@ -214,6 +219,8 @@ class MainActivity : AppCompatActivity() {
         window.attributes = window.attributes.apply {
             HighRefresh.applyPreferredRefreshRate(this, this@MainActivity)
         }
+        // 统一设置存储（EnglishApp 已初始化，此处幂等兜底）。
+        AppSettings.init(this)
         setContentView(R.layout.activity_main)
         applyWindowInsets()
 
@@ -230,6 +237,7 @@ class MainActivity : AppCompatActivity() {
         findViewById<View>(R.id.btnAddTile).setOnClickListener { showTileBottomSheet() }
         setupNavCapsule()
         setupToolsPage()
+        setupSettingsPage()
 
         // 权限格「去授权」：走原有授权入口，但不进入启动流程（pendingStart 保持 false）。
         findViewById<View>(R.id.btnOverlayPermAction).setOnClickListener {
@@ -271,6 +279,9 @@ class MainActivity : AppCompatActivity() {
         findViewById<View>(R.id.rowUsageHeader).applyPressFeedback()
 
         setupHomeArt()
+        observeSettings()
+        // 启动即应用已存主题色到全部已 inflate 页面（记忆库/AI设置懒加载后补换）。
+        applyCurrentTheme()
         observeState()
         observeMemoryCounts()
         refreshStatus()
@@ -305,6 +316,7 @@ class MainActivity : AppCompatActivity() {
         val dialog = BottomSheetDialog(this)
         val sheet = layoutInflater.inflate(R.layout.layout_bottom_sheet_tile, null)
         dialog.setContentView(sheet)
+        ThemeAccent.applyToTree(sheet, AppSettings.current.accentColor)
         highlightQuotedButtonsIn(sheet, R.id.tvTileStep1Desc, R.id.tvTileStep2Desc, R.id.tvTileStep3Desc)
         sheet.findViewById<Button>(R.id.btnTileSheetAdd).apply {
             applyPressFeedback(cornerRadiusDp = 14f)
@@ -361,6 +373,9 @@ class MainActivity : AppCompatActivity() {
         // 内嵌页回到前台时刷新（记忆库 AI 可用性、AI 设置状态）。
         if (currentPage == PAGE_MEMORY) memoryController?.onResume()
         if (currentPage == PAGE_AI) aiController?.onResume()
+        if (currentPage == PAGE_SETTINGS) settingsController?.onResume()
+        // 回到前台补换色：离开期间绑定的列表项/状态点可能还是默认黄铜。
+        applyCurrentTheme()
     }
 
     override fun onDestroy() {
@@ -376,6 +391,8 @@ class MainActivity : AppCompatActivity() {
         memoryController = null
         aiController?.onDestroy()
         aiController = null
+        settingsController?.onDestroy()
+        settingsController = null
         super.onDestroy()
     }
 
@@ -410,36 +427,40 @@ class MainActivity : AppCompatActivity() {
 
     private fun setupNavCapsule() {
         navCapsule = findViewById(R.id.navCapsule)
-        // 五页视图/导航图标文字/颜色全部缓存，切页路径零查找零分配。
+        // 六页视图/导航图标文字/颜色全部缓存，切页路径零查找零分配。
         pageViews = arrayOf(
             findViewById(R.id.pageHome),
             findViewById(R.id.pageMemory),
             findViewById(R.id.pageTools),
             findViewById(R.id.pageAi),
-            findViewById(R.id.pageGuide)
+            findViewById(R.id.pageGuide),
+            findViewById(R.id.pageSettings)
         )
         navIcons = arrayOf(
             findViewById(R.id.ivNavHome),
             findViewById(R.id.ivNavMemory),
             findViewById(R.id.ivNavTools),
             findViewById(R.id.ivNavAi),
-            findViewById(R.id.ivNavGuide)
+            findViewById(R.id.ivNavGuide),
+            findViewById(R.id.ivNavSettings)
         )
         navLabels = arrayOf(
             findViewById(R.id.tvNavHome),
             findViewById(R.id.tvNavMemory),
             findViewById(R.id.tvNavTools),
             findViewById(R.id.tvNavAi),
-            findViewById(R.id.tvNavGuide)
+            findViewById(R.id.tvNavGuide),
+            findViewById(R.id.tvNavSettings)
         )
         navItems = arrayOf(
             findViewById(R.id.navHome),
             findViewById(R.id.navMemory),
             findViewById(R.id.navTools),
             findViewById(R.id.navAi),
-            findViewById(R.id.navGuide)
+            findViewById(R.id.navGuide),
+            findViewById(R.id.navSettings)
         )
-        navAccentColor = ContextCompat.getColor(this, R.color.accent)
+        navAccentColor = AppSettings.current.accentColor
         navIdleColor = ContextCompat.getColor(this, R.color.text_2)
         pageShiftPx = 28f * resources.displayMetrics.density
         navCapsule.persistentSelection = true
@@ -452,7 +473,8 @@ class MainActivity : AppCompatActivity() {
         navCapsule.onDragSettleFinished = { index -> onScrubSettleFinished(index) }
         navCapsule.onScrubInterrupted = { onScrubInterrupted() }
         val navIds = intArrayOf(
-            R.id.navHome, R.id.navMemory, R.id.navTools, R.id.navAi, R.id.navGuide
+            R.id.navHome, R.id.navMemory, R.id.navTools,
+            R.id.navAi, R.id.navGuide, R.id.navSettings
         )
         navIds.forEachIndexed { index, id ->
             findViewById<View>(id).setOnClickListener { showPage(index) }
@@ -463,7 +485,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * V5.7 五页预加载：主控/工具/说明已随主布局 inflate；记忆库/AI设置
+     * 六页预加载：主控/工具/说明/设置已随主布局 inflate；记忆库/AI设置
      * 在首帧后主线程空闲时预 inflate 并初始化控制器，不阻塞首屏，
      * 首次滑到只切可见性、无 inflate 卡顿。用户极快滑动时 showPage/
      * scrubPage 内的 ensure 兜底同步补建（只发生一次）。
@@ -512,6 +534,10 @@ class MainActivity : AppCompatActivity() {
                 // 页面开始进入视野即算进入 AI设置：回填 Key，避免空框闪现；
                 // 记忆库自动补全不在滑动预览触发，等停稳确认进入再跑。
                 aiController?.onResume()
+                applyCurrentTheme()
+            }
+            if (low == PAGE_SETTINGS || high == PAGE_SETTINGS) {
+                settingsController?.onResume()
             }
             pageViews.forEachIndexed { i, view ->
                 view.animate().cancel()
@@ -606,6 +632,7 @@ class MainActivity : AppCompatActivity() {
         if (index !in pageViews.indices) return
         if (index == PAGE_MEMORY) ensureMemoryPage()
         if (index == PAGE_AI) ensureAiPage()
+        if (index == PAGE_SETTINGS) settingsController?.onResume()
         pageTransitionGeneration++
         currentPage = index
         lastScrubPos = index.toFloat()
@@ -637,6 +664,7 @@ class MainActivity : AppCompatActivity() {
         if (isDestroyed) return
         if (currentPage == PAGE_MEMORY) memoryController?.onResume()
         if (currentPage == PAGE_AI) aiController?.onResume()
+        if (currentPage == PAGE_SETTINGS) settingsController?.onResume()
         refreshStatus()
     }
 
@@ -680,7 +708,9 @@ class MainActivity : AppCompatActivity() {
         if (index == PAGE_AI) {
             ensureAiPage()
             aiController?.onResume()
+            applyCurrentTheme()
         }
+        if (index == PAGE_SETTINGS) settingsController?.onResume()
         val fromIndex = currentPage
         val to = pageViews[index]
         val direction = if (index > fromIndex) 1f else -1f
@@ -792,6 +822,8 @@ class MainActivity : AppCompatActivity() {
             )
             container.addView(root)
             memoryController = MemoryLibraryController(this, root, showBackButton = false) { showPage(PAGE_HOME) }
+            // 懒加载页 inflate 后立即按当前主题色换色。
+            ThemeAccent.applyToTree(root, AppSettings.current.accentColor)
         }.onFailure {
             memoryController = null
             findViewById<FrameLayout>(R.id.pageMemory).removeAllViews()
@@ -815,12 +847,52 @@ class MainActivity : AppCompatActivity() {
             aiController = AiSettingsController(
                 this, root, showBackButton = false, deferKeyFill = true
             ) { showPage(PAGE_HOME) }
+            ThemeAccent.applyToTree(root, AppSettings.current.accentColor)
         }.onFailure {
             aiController = null
             findViewById<FrameLayout>(R.id.pageAi).removeAllViews()
             AppState.lastError.value = "AI设置页面创建失败，请重试"
         }
         creatingAiPage = false
+    }
+
+    /** 设置页控制器（随主布局 inflate，六页预加载的一部分）。 */
+    private fun setupSettingsPage() {
+        settingsController = SettingsPageController(
+            this, findViewById(R.id.pageSettings)
+        ) { accent -> applyCurrentTheme(accent) }
+    }
+
+    /**
+     * 应用主题色到全部页面 + 底部胶囊选中段：设置页改色即时生效不重启，
+     * 保留当前页与表单状态。重复调用只补换新 inflate/新绑定的默认黄铜元素。
+     */
+    private fun applyCurrentTheme(accent: Int = AppSettings.current.accentColor) {
+        if (!::pageViews.isInitialized) return
+        ThemeAccent.applyToTree(findViewById(R.id.rootFrame), accent)
+        navAccentColor = accent
+        navColoredIndex = -1
+        updateNavColors(currentPage)
+    }
+
+    /**
+     * 设置变化即时同步到主界面：底部胶囊震动、应用内屏幕常亮。
+     * 恢复全部默认也经此流同步，无需重启。主题色由设置页回调单独处理，
+     * 语速/音调由 SpeechManager 朗读前同步，悬浮窗由其服务订阅。
+     */
+    private fun observeSettings() {
+        lifecycleScope.launch {
+            AppSettings.settings.collect { settings ->
+                if (::navCapsule.isInitialized) {
+                    navCapsule.hapticsEnabled = settings.hapticsEnabled
+                }
+                if (settings.keepScreenOn) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                }
+            }
+        }
     }
 
     // ---- V5.6 工具页：快速朗读/翻译/存记忆 + AI 连接测试 ----
@@ -1302,10 +1374,11 @@ class MainActivity : AppCompatActivity() {
         findViewById<TextView>(R.id.tvRunNote).apply {
             text = note
             setTextColor(
-                ContextCompat.getColor(
-                    this@MainActivity,
-                    if (showErrorNote) R.color.danger else R.color.accent
-                )
+                if (showErrorNote) {
+                    ContextCompat.getColor(this@MainActivity, R.color.danger)
+                } else {
+                    AppSettings.current.accentColor
+                }
             )
         }
         // 撤销时主控卡出现「重新授权」入口；未启动时一行步骤引导。
@@ -1378,6 +1451,8 @@ class MainActivity : AppCompatActivity() {
             },
             value = aiValue
         )
+        // 状态刷新会新设默认黄铜资源（状态点/权限格底），立即按主题色修正。
+        applyCurrentTheme()
     }
 
     /**
@@ -1495,7 +1570,7 @@ class MainActivity : AppCompatActivity() {
     // ---- 视觉小工具 ----
 
     /**
-     * 状态栏/手势条 inset：五页统一避开系统栏，内容不被遮挡。
+     * 状态栏/手势条 inset：六页统一避开系统栏，内容不被遮挡。
      * V5.8：此前只有主控页 contentRoot 加了状态栏高度，记忆库/AI设置内嵌页
      * 仅有布局自带的 12dp 顶部 padding，标题大字与状态栏时间重合；
      * 工具/说明页同样未加。现在在根容器统一分发：三页内容根与记忆库/AI
@@ -1512,6 +1587,7 @@ class MainActivity : AppCompatActivity() {
             content,
             findViewById<View>(R.id.toolsContentRoot),
             findViewById<View>(R.id.guideContentRoot),
+            findViewById<View>(R.id.settingsContentRoot),
             findViewById<View>(R.id.pageMemory),
             findViewById<View>(R.id.pageAi)
         ).map { it to it.paddingTop }
@@ -1558,7 +1634,7 @@ class MainActivity : AppCompatActivity() {
         highlightQuotedButtonsIn(window.decorView, *ids)
 
     private fun highlightQuotedButtonsIn(root: View, vararg ids: Int) {
-        val accent = ContextCompat.getColor(this, R.color.accent)
+        val accent = AppSettings.current.accentColor
         for (id in ids) {
             val textView = root.findViewById<TextView>(id) ?: continue
             val raw = textView.text?.toString() ?: continue
@@ -1593,7 +1669,7 @@ class MainActivity : AppCompatActivity() {
         val snackbar = Snackbar.make(root, message, 6000)
         if (actionLabel != null && action != null) {
             snackbar.setAction(actionLabel) { action() }
-            snackbar.setActionTextColor(ContextCompat.getColor(this, R.color.accent))
+            snackbar.setActionTextColor(AppSettings.current.accentColor)
         }
         val density = resources.displayMetrics.density
         val capsule = GradientDrawable().apply {
@@ -1624,12 +1700,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     companion object {
-        private val NAV_NAMES = arrayOf("主控", "记忆库", "工具", "AI设置", "说明")
+        private val NAV_NAMES = arrayOf("主控", "记忆库", "工具", "AI设置", "说明", "设置")
         private const val PAGE_HOME = 0
         private const val PAGE_MEMORY = 1
         private const val PAGE_TOOLS = 2
         private const val PAGE_AI = 3
         private const val PAGE_GUIDE = 4
+        private const val PAGE_SETTINGS = 5
 
         /** 滑动预览后页面数据刷新防抖（停稳后执行，松手确认则立即）。 */
         private const val PAGE_REFRESH_DEBOUNCE_MS = 500L

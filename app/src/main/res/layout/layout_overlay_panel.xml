@@ -4,7 +4,11 @@
      （英文白字 / 中文薄荷绿）；底部连体椭圆胶囊六按钮一排
      （▶朗读白 / 开始记忆青 / 背诵辅助黄 / ↻刷新 / 收起白 / 关闭粉红），
      GlassCapsuleBar 真跟手透镜手感全保留。段位：0朗读 1记忆 2背诵 3刷新 4收起 5关闭。
-     宽约 82% 屏宽矮胖型（OverlayService.panelWidth），标题栏可拖、不吸附。 -->
+     宽约 82% 屏宽矮胖型（OverlayService.panelWidth），标题栏可拖、不吸附。
+     自定义（AppSettings 实时生效）：宽度/字号/胶囊高/圆角/不透明度/主题色由
+     OverlayService 运行时改参数；buttonLayout=1 时刷新/收起/关闭移到第二行
+     独立胶囊 capsuleBar2（每行一颗胶囊，透镜逻辑原样）；textOrder=1 时
+     englishBox 与 translationBox 在 contentColumn 内互换顺序。 -->
 <com.example.englishoverlay.overlay.GlassPanelLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/panelRoot"
     android:layout_width="match_parent"
@@ -129,6 +133,7 @@
         android:scrollbars="vertical">
 
         <LinearLayout
+            android:id="@+id/contentColumn"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="vertical">
@@ -166,6 +171,7 @@
             </LinearLayout>
 
             <LinearLayout
+                android:id="@+id/englishBox"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:background="@drawable/bg_glass_box"
@@ -235,6 +241,7 @@
             </LinearLayout>
 
             <LinearLayout
+                android:id="@+id/translationBox"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="8dp"
@@ -273,6 +280,7 @@
         android:layout_marginTop="10dp">
 
         <LinearLayout
+            android:id="@+id/capsuleRow"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
             android:orientation="horizontal">
@@ -381,5 +389,21 @@
                 android:textColor="#FF9EBB"
                 android:textSize="14sp" />
         </LinearLayout>
+    </com.example.englishoverlay.common.GlassCapsuleBar>
+
+    <!-- 两行三列排版的第二行独立胶囊（默认 gone）：运行时把刷新/收起/关闭
+         三个按钮移入 capsuleRow2，每行一颗胶囊、透镜跟手逻辑各自原样。 -->
+    <com.example.englishoverlay.common.GlassCapsuleBar
+        android:id="@+id/capsuleBar2"
+        android:layout_width="match_parent"
+        android:layout_height="52dp"
+        android:layout_marginTop="8dp"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:id="@+id/capsuleRow2"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:orientation="horizontal" />
     </com.example.englishoverlay.common.GlassCapsuleBar>
 </com.example.englishoverlay.overlay.GlassPanelLayout>

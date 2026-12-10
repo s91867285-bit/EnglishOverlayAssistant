@@ -9,6 +9,7 @@ import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.util.Log
+import com.example.englishoverlay.common.AppSettings
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -38,8 +39,23 @@ class SpeechManager(context: Context) {
     private var audioFocusRequest: AudioFocusRequest? = null
     private var audioFocusHeld = false
 
-    /** 基础语速，[setRate] 修改；单词朗读在此基础上放慢。 */
-    private var baseRate = 1.0f
+    /** 基础语速：设置页语速为准，[setRate] 亦可改；单词朗读在此基础上放慢。 */
+    private var baseRate = AppSettings.current.speechRate
+
+    /** 基础音调：设置页音调为准，[setPitch] 亦可改；每次入队朗读前应用。 */
+    private var basePitch = AppSettings.current.speechPitch
+
+    /**
+     * 朗读前同步设置页语速/音调：工具页、记忆库、背诵辅助、悬浮窗
+     * 所有朗读入口统一生效，不依赖悬浮窗是否运行过。
+     */
+    private fun syncSettings() {
+        val settings = AppSettings.current
+        synchronized(lock) {
+            baseRate = settings.speechRate
+            basePitch = settings.speechPitch
+        }
+    }
 
     /** 当前朗读队列（已展开 repeat），[currentIndex] 为正在/将要朗读的句子下标。 */
     private var sentences: List<String> = emptyList()
@@ -94,7 +110,7 @@ class SpeechManager(context: Context) {
                         }
                     }
                     engine.setSpeechRate(baseRate)
-                    engine.setPitch(1.0f)
+                    engine.setPitch(basePitch)
                     engine.setOnUtteranceProgressListener(utteranceListener)
                     ready = true
                     val pending = pendingSpeak
@@ -169,6 +185,7 @@ class SpeechManager(context: Context) {
 
     /** 朗读整段文本，[repeat] 为整段重复次数（至少 1）。会打断当前朗读。 */
     fun speak(text: String, repeat: Int = 1) {
+        syncSettings()
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return
         val parts = splitSentences(trimmed)
@@ -182,6 +199,7 @@ class SpeechManager(context: Context) {
 
     /** 朗读单个单词，语速放慢便于听清发音。会打断当前朗读。 */
     fun speakWord(word: String) {
+        syncSettings()
         val trimmed = word.trim()
         if (trimmed.isEmpty()) return
         startQueue(listOf(trimmed), rate = (baseRate * 0.8f).coerceIn(0.4f, 2.0f))
@@ -208,6 +226,7 @@ class SpeechManager(context: Context) {
 
     /** 从暂停处（当前句开头）继续朗读。未暂停时调用无效果。 */
     fun resume() {
+        syncSettings()
         synchronized(lock) {
             if (!_isPaused.value || sentences.isEmpty()) return
             val remaining = sentences.subList(currentIndex, sentences.size).toList()
@@ -239,6 +258,14 @@ class SpeechManager(context: Context) {
             baseRate = rate.coerceIn(0.5f, 2.0f)
             if (ready && !_isSpeaking.value) tts?.setSpeechRate(baseRate)
             // 正在朗读时不打断当前句，下一段 speak 时 startQueue 会应用新语速。
+        }
+    }
+
+    /** 设置音调，范围钳制在 0.5~2.0，立即对后续句子生效（不打断当前句）。 */
+    fun setPitch(pitch: Float) {
+        synchronized(lock) {
+            basePitch = pitch.coerceIn(0.5f, 2.0f)
+            if (ready && !_isSpeaking.value) tts?.setPitch(basePitch)
         }
     }
 
@@ -306,6 +333,7 @@ class SpeechManager(context: Context) {
         var failed = false
         try {
             engine.setSpeechRate(rate)
+            engine.setPitch(basePitch)
             sentences.forEachIndexed { index, sentence ->
                 val params = Bundle().apply {
                     putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, "$gen:$index")

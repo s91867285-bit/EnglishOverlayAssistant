@@ -26,7 +26,9 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.util.AttributeSet
 import android.util.Log
+import android.util.TypedValue
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.Choreographer
 import android.view.VelocityTracker
 import android.view.LayoutInflater
@@ -50,7 +52,10 @@ import androidx.core.graphics.ColorUtils
 import com.example.englishoverlay.R
 import com.example.englishoverlay.app.CaptureAuthActivity
 import com.example.englishoverlay.common.AiStatus
+import com.example.englishoverlay.common.AppSettings
 import com.example.englishoverlay.common.AppState
+import com.example.englishoverlay.common.Settings as SettingsData
+import com.example.englishoverlay.common.ThemeAccent
 import com.example.englishoverlay.common.GlassCapsuleBar
 import com.example.englishoverlay.common.HighRefresh
 import com.example.englishoverlay.memory.ChineseMatcher
@@ -115,6 +120,25 @@ class OverlayService : Service() {
     private var btnCollapse: Button? = null
     private var btnClose: Button? = null
     private var capsuleBar: GlassCapsuleBar? = null
+    // 自定义排版控件：第二行胶囊（两行三列）、原文/译文框（顺序互换）
+    private var capsuleBar2: GlassCapsuleBar? = null
+    private var capsuleRow: LinearLayout? = null
+    private var capsuleRow2: LinearLayout? = null
+    private var contentColumn: LinearLayout? = null
+    private var englishBox: View? = null
+    private var translationBox: View? = null
+    private var statusChip: View? = null
+    private var tvTitle: TextView? = null
+    private var btnRetry: Button? = null
+    private var ballLetter: TextView? = null
+
+    /** 当前生效的统一设置快照（AppSettings 流驱动，见 applySettings）。 */
+    private var currentSettings: SettingsData = SettingsData.DEFAULT
+    /** 已应用到面板的按钮排版/文字顺序（-1 = 面板刚建、尚未应用）。 */
+    private var appliedButtonLayout = -1
+    private var appliedTextOrder = -1
+    /** 自动朗读防重复：最近一次自动/手动朗读的英文。 */
+    private var lastAutoReadText = ""
     // 深夜词典新增控件
     private var vTopBar: View? = null
     private var vStatusDot: View? = null
@@ -210,6 +234,12 @@ class OverlayService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        // 统一设置先就绪：球/面板按当前设置创建，之后订阅流实时应用。
+        runCatching { AppSettings.init(this) }
+            .onFailure { Log.e(TAG, "AppSettings init failed", it) }
+        currentSettings = AppSettings.current
+        // 服务启动前的旧识别文本不自动朗读，只读启动后识别到的新句。
+        lastAutoReadText = currentEnglishText()
         if (!Settings.canDrawOverlays(this)) {
             Log.e(TAG, "No overlay permission")
             AppState.lastError.value = "未授予悬浮窗权限"
@@ -235,10 +265,27 @@ class OverlayService : Service() {
         }
         runCatching { observeState() }
             .onFailure { Log.e(TAG, "observeState failed", it) }
+        // 按当前设置整体应用一次（尺寸/颜色/排版/朗读参数），再订阅变化实时生效；
+        // 不重启服务、不丢模式/内容/位置。
+        runCatching { applySettings(currentSettings) }
+            .onFailure { Log.e(TAG, "applySettings failed", it) }
+        scope.launch {
+            AppSettings.settings.collect { settings ->
+                if (settings != currentSettings) {
+                    runCatching { applySettings(settings) }
+                        .onFailure { Log.e(TAG, "applySettings failed", it) }
+                }
+            }
+        }
         instance = this
         AppState.overlayRunning.value = ballView != null
-        if (pendingExpandPanel) {
-            // 磁贴/重新授权后要求直接展开（服务刚建好时兑现）。
+        // 默认记忆模式：仅启动时进入；已在记忆/背诵中不打断现有模式。
+        if (currentSettings.defaultMemoryMode && !AppState.captureRevoked.value &&
+            !AppState.memoryMode.value && !AppState.recitationMode.value) {
+            startMemory(silent = true)
+        }
+        if (pendingExpandPanel || currentSettings.autoExpandPanel) {
+            // 磁贴/重新授权后要求直接展开，或设置了启动自动展开（服务刚建好时兑现）。
             pendingExpandPanel = false
             mainHandler.post { if (!AppState.captureRevoked.value) expandPanel() }
         }
@@ -337,13 +384,14 @@ class OverlayService : Service() {
     /** 恢复球位置；无记录用默认右上，记录越界（换屏/旋转）钳回屏内。 */
     private fun restoreBallPosition(params: WindowManager.LayoutParams) {
         val prefs = positionPrefs()
+        val rootDp = currentSettings.ballSizeDp + 12
         params.x = if (prefs.contains(KEY_BALL_X)) {
-            prefs.getInt(KEY_BALL_X, 0).coerceIn(0, (screenWidth() - dp(64)).coerceAtLeast(0))
+            prefs.getInt(KEY_BALL_X, 0).coerceIn(0, (screenWidth() - dp(rootDp)).coerceAtLeast(0))
         } else {
-            screenWidth() - dp(76)
+            screenWidth() - dp(rootDp + 12)
         }
         params.y = if (prefs.contains(KEY_BALL_Y)) {
-            prefs.getInt(KEY_BALL_Y, 0).coerceIn(0, (screenHeight() - dp(64)).coerceAtLeast(0))
+            prefs.getInt(KEY_BALL_Y, 0).coerceIn(0, (screenHeight() - dp(rootDp)).coerceAtLeast(0))
         } else {
             dp(180)
         }
@@ -392,10 +440,10 @@ class OverlayService : Service() {
     /** 布局版悬浮球创建失败时的程序化兜底球：纯色圆 + A 字，点击展开/重试面板。 */
     private fun createFallbackBall() {
         if (ballView != null) return
-        val size = dp(56)
+        val size = dp(currentSettings.ballSizeDp)
         val view = TextView(this).apply {
             text = "A"
-            textSize = 20f
+            textSize = 20f * currentSettings.ballSizeDp / 52f
             gravity = Gravity.CENTER
             setTextColor(token(R.color.text_1))
             background = GradientDrawable(
@@ -403,7 +451,10 @@ class OverlayService : Service() {
                 intArrayOf(0xCCBFD4EE.toInt(), 0x803D5A7A.toInt(), 0x8C101C2E.toInt())
             ).apply {
                 shape = GradientDrawable.OVAL
-                setStroke(dp(1).coerceAtLeast(1), 0x73FFFFFF)
+                setStroke(
+                    dp(1).coerceAtLeast(1),
+                    ThemeAccent.withAlpha(currentSettings.effectiveOverlayAccent, 0x8C)
+                )
             }
             elevation = dp(10).toFloat()
         }
@@ -423,6 +474,7 @@ class OverlayService : Service() {
         ringInner = view.findViewById(R.id.vRingInner)
         ringOuter = view.findViewById(R.id.vRingOuter)
         ballAiDot = view.findViewById(R.id.vBallHighlight)
+        ballLetter = view.findViewById(R.id.tvBallLetter)
         // 球体玻璃质感由 bg_ball 径向渐变 + GlassBallLayout 高光/扫光提供，与状态环共存。
         val params = baseParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -465,6 +517,18 @@ class OverlayService : Service() {
         btnCollapse = view.findViewById(R.id.btnCollapse)
         btnClose = view.findViewById(R.id.btnClose)
         capsuleBar = view.findViewById(R.id.capsuleBar)
+        capsuleBar2 = view.findViewById(R.id.capsuleBar2)
+        capsuleRow = view.findViewById(R.id.capsuleRow)
+        capsuleRow2 = view.findViewById(R.id.capsuleRow2)
+        contentColumn = view.findViewById(R.id.contentColumn)
+        englishBox = view.findViewById(R.id.englishBox)
+        translationBox = view.findViewById(R.id.translationBox)
+        statusChip = view.findViewById(R.id.statusChip)
+        tvTitle = view.findViewById(R.id.tvTitle)
+        btnRetry = view.findViewById(R.id.btnRetry)
+        // 新面板是布局默认形态（单行/英上中下），排版标记复位待 applySettings 重排。
+        appliedButtonLayout = -1
+        appliedTextOrder = -1
         contentScroll?.maxHeightPx = (screenHeight() * 0.40f).toInt()
         view.elevation = dp(12).toFloat() // 玻璃面板柔和黑阴影（bg_panel ≥96% 不透明）
 
@@ -474,7 +538,7 @@ class OverlayService : Service() {
         btnRecitation?.setOnClickListener { onRecitationClicked() }
         btnCollapse?.setOnClickListener { collapsePanel() }
         btnClose?.setOnClickListener { closeOverlay() }
-        view.findViewById<Button>(R.id.btnRetry)?.setOnClickListener {
+        btnRetry?.setOnClickListener {
             dismissedError = AppState.lastError.value
             errorBar?.visibility = View.GONE
             forceReRecognize()
@@ -532,6 +596,9 @@ class OverlayService : Service() {
         panelView = view
         panelParams = params
         windowManager.addView(view, params)
+        // 新建面板立即按当前设置成形（点球重试创建时同样生效，不等下次改设置）。
+        runCatching { applySettings(currentSettings) }
+            .onFailure { Log.e(TAG, "applySettings on new panel failed", it) }
     }
 
     // ---------------- 状态观察 ----------------
@@ -544,15 +611,20 @@ class OverlayService : Service() {
                     firstSegmentsEmission = false
                 } else if (segments.isNotEmpty()) {
                     flashBallSuccess()
+                    maybeAutoRead()
                 }
             }
         }
-        scope.launch { AppState.correctedText.collect { refreshTexts() } }
+        scope.launch {
+            AppState.correctedText.collect { refreshTexts(); maybeAutoRead() }
+        }
         scope.launch { AppState.translationText.collect { refreshTexts() } }
         scope.launch { AppState.pageChineseText.collect { refreshTexts() } }
         scope.launch {
             AppState.aiStatus.collect {
                 refreshStatusChip(); refreshTexts(); refreshBallState(); refreshErrorBar()
+                // AI 失败时自动朗读回退到 OCR 原文（见 maybeAutoRead）。
+                maybeAutoRead()
             }
         }
         scope.launch {
@@ -583,6 +655,296 @@ class OverlayService : Service() {
         scope.launch { SpeechHub.manager.isPaused.collect { refreshPlayButton() } }
     }
 
+    // ---------------- 自定义设置实时生效 ----------------
+    //
+    // 玻璃效果红线：动效/质感/跟手/透镜/扫光/弹簧/倾斜拉伸/144Hz 全部不动，
+    // 这里只改颜色、尺寸、排版参数。设置变化不重启服务、不重建窗口，
+    // 模式/内容/位置原地保留。
+    //
+    // 主题色映射（effectiveOverlayAccent 为主强调）：
+    // - 面板描边、玻璃 rim 光晕、状态徽章描边、记忆顶边条、记忆按钮
+    //   （文字/段底/段描边，激活用提亮 pressed）、朗读按钮文字、朗读进度线、
+    //   原文「展开」、胶囊透镜描边/光晕/按压点按扩散、球记忆环/识别环/
+    //   记忆点、状态点（记忆/待确认/未匹配）→ 主题色；
+    // - 语义色保留可辨识：背诵黄按钮+ice 环/顶边条/匹配点、关闭粉、
+    //   AI 启用 mint 点、失败 danger 点、错误条黄、译文 ice、刷新/收起白。
+
+    private fun accent(): Int = currentSettings.effectiveOverlayAccent
+
+    private fun accentPressed(): Int = ThemeAccent.paletteFor(accent()).pressed
+
+    private fun dotDrawable(color: Int): GradientDrawable =
+        GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(color)
+        }
+
+    private val compactButtons: Boolean
+        get() = currentSettings.buttonLayout == 2
+
+    /**
+     * 把一份设置应用到悬浮球/面板（启动时与每次设置变化时调用）。
+     * 全部原地改参数：窗口不重建，拖动位置/展开状态/模式/内容保持。
+     */
+    private fun applySettings(settings: SettingsData) {
+        val previous = currentSettings
+        currentSettings = settings
+        // 朗读语速/音调（后续句子生效，不打断当前句）。
+        runCatching {
+            SpeechHub.manager.setRate(settings.speechRate)
+            SpeechHub.manager.setPitch(settings.speechPitch)
+        }
+        applyBallSize(settings)
+        applyPanelWindow(settings)
+        applyPanelAppearance(settings)
+        capsuleBar?.hapticsEnabled = settings.hapticsEnabled
+        capsuleBar2?.hapticsEnabled = settings.hapticsEnabled
+        // 识别周期变化且面板展开中：重启周期定时器，新周期立即生效。
+        if (settings.ocrIntervalMs != previous.ocrIntervalMs && isPanelVisible) {
+            startRealtimeRecognize()
+        }
+        // 自动朗读刚打开且面板展开：读当前句；关闭则清防重复标记，
+        // 下次打开可再读当前句。
+        if (settings.autoRead && !previous.autoRead) {
+            lastAutoReadText = ""
+            maybeAutoRead()
+        } else if (!settings.autoRead) {
+            lastAutoReadText = ""
+        }
+    }
+
+    /** 球大小：根触摸区 = 球径+12dp，核心/状态环/A 字同步，位置钳回屏内。 */
+    private fun applyBallSize(settings: SettingsData) {
+        val ball = ballView ?: return
+        val params = ballParams ?: return
+        val ballDp = settings.ballSizeDp
+        if (ballCore == null) {
+            // 程序化兜底球：窗口尺寸即球径，描边跟随主题色。
+            params.width = dp(ballDp)
+            params.height = dp(ballDp)
+            (ball as? TextView)?.let { tv ->
+                tv.textSize = 20f * ballDp / 52f
+                (tv.background as? GradientDrawable)?.mutate()?.let { bg ->
+                    (bg as GradientDrawable).setStroke(
+                        dp(1).coerceAtLeast(1),
+                        ThemeAccent.withAlpha(accent(), 0x8C)
+                    )
+                }
+            }
+        } else {
+            ball.layoutParams = ball.layoutParams.apply {
+                width = dp(ballDp + 12)
+                height = dp(ballDp + 12)
+            }
+            ballCore?.layoutParams = ballCore?.layoutParams?.apply {
+                width = dp(ballDp)
+                height = dp(ballDp)
+            }
+            ringOuter?.layoutParams = ringOuter?.layoutParams?.apply {
+                width = dp(ballDp + 6)
+                height = dp(ballDp + 6)
+            }
+            ballLetter?.setTextSize(
+                TypedValue.COMPLEX_UNIT_SP, 23f * ballDp / 52f
+            )
+            ringInner?.background = dotDrawable(accent())
+        }
+        val rootPx = dp(ballDp + 12)
+        params.x = params.x.coerceIn(0, (screenWidth() - rootPx).coerceAtLeast(0))
+        params.y = params.y.coerceIn(0, (screenHeight() - rootPx).coerceAtLeast(0))
+        safeUpdateLayout(ball, params)
+        if (!isPanelVisible) publishBallNorm()
+        refreshBallState()
+    }
+
+    /** 面板窗口：宽度比例、位置钳制、展开常亮标志、OCR 排除矩形同步。 */
+    private fun applyPanelWindow(settings: SettingsData) {
+        val panel = panelView ?: return
+        val params = panelParams ?: return
+        params.width = panelWidth()
+        params.x = params.x.coerceIn(0, (screenWidth() - params.width).coerceAtLeast(0))
+        params.y = params.y.coerceIn(0, (screenHeight() - dp(160)).coerceAtLeast(0))
+        safeUpdateLayout(panel, params)
+        refreshKeepScreenOn()
+        if (isPanelVisible) publishPanelRect()
+    }
+
+    /** keepScreenOn：仅面板展开时给面板窗口加常亮标志，收起/关闭设置即清。 */
+    private fun refreshKeepScreenOn() {
+        val panel = panelView ?: return
+        val params = panelParams ?: return
+        val want = currentSettings.keepScreenOn && isPanelVisible
+        val has = params.flags and WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON != 0
+        if (want == has) return
+        params.flags = if (want) {
+            params.flags or WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+        } else {
+            params.flags and WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON.inv()
+        }
+        safeUpdateLayout(panel, params)
+    }
+
+    /** 面板外观：字体缩放、胶囊高度、按钮排版、文字顺序、圆角、不透明度、主题色。 */
+    private fun applyPanelAppearance(settings: SettingsData) {
+        val panel = panelView ?: return
+        val scale = settings.panelFontScale
+        fun font(tv: TextView?, baseSp: Float) {
+            tv?.setTextSize(TypedValue.COMPLEX_UNIT_SP, baseSp * scale)
+        }
+        font(tvTitle, 17f)
+        font(tvAiStatus, 12f)
+        font(tvError, 12f)
+        font(btnRetry, 12f)
+        font(tvEnglish, 19f)
+        font(tvTranslation, 16f)
+        font(tvExpand, 12f)
+        font(tvRawToggle, 12f)
+        font(tvRecitationMeta, 11f)
+        // 按钮字号：紧凑单行小一号；刷新图标字形略大。
+        val btnSp = if (compactButtons) 12f else 14f
+        font(btnPlay, btnSp)
+        font(btnMemory, btnSp)
+        font(btnRecitation, btnSp)
+        font(btnCollapse, btnSp)
+        font(btnClose, btnSp)
+        font(btnReRecognize, if (compactButtons) 15f else 17f)
+
+        // 胶囊高度（两行时每行同高）。
+        capsuleBar?.layoutParams = capsuleBar?.layoutParams?.apply {
+            height = dp(settings.capsuleHeightDp)
+        }
+        capsuleBar2?.layoutParams = capsuleBar2?.layoutParams?.apply {
+            height = dp(settings.capsuleHeightDp)
+        }
+
+        if (settings.buttonLayout != appliedButtonLayout) {
+            applyButtonLayout(settings.buttonLayout)
+            appliedButtonLayout = settings.buttonLayout
+        }
+        if (settings.textOrder != appliedTextOrder) {
+            applyTextOrder(settings.textOrder)
+            appliedTextOrder = settings.textOrder
+        }
+
+        // 面板底：圆角 + 主题描边 + 不透明度（只调 alpha，渐变质感不变）。
+        (panel.background?.mutate() as? GradientDrawable)?.let { bg ->
+            bg.cornerRadius = dp(settings.panelCornerDp).toFloat()
+            bg.setStroke(
+                dp(1).coerceAtLeast(1),
+                ThemeAccent.withAlpha(accent(), 0x8C)
+            )
+            bg.alpha = (settings.panelOpacity * 255f).toInt().coerceIn(0, 255)
+        }
+        // 玻璃绘制层：裁剪/rim 圆角同步，rim 光晕主题色，玻璃层 alpha 同步。
+        (panel as? GlassPanelLayout)?.let { glass ->
+            glass.cornerRadiusDp = settings.panelCornerDp.toFloat()
+            glass.rimColor = accent()
+            glass.glassAlphaScale = settings.panelOpacity
+        }
+        // 状态徽章描边主题色（底色/圆角不变）。
+        (statusChip?.background?.mutate() as? GradientDrawable)?.setStroke(
+            dp(1).coerceAtLeast(1),
+            ThemeAccent.withAlpha(accent(), 0x73)
+        )
+        capsuleBar?.accentColor = accent()
+        capsuleBar2?.accentColor = accent()
+        vPlayProgress?.setBackgroundColor(accent())
+        tvExpand?.setTextColor(accent())
+
+        // 依赖主题色/紧凑文案的状态刷新（模式与内容不变，只重绘）。
+        refreshTopBar()
+        refreshStatusChip()
+        refreshMemoryButton()
+        refreshRecitationButton()
+        refreshPlayButton()
+        panel.requestLayout()
+        if (isPanelVisible) publishPanelRect()
+    }
+
+    /**
+     * 按钮排版：0 单行六个 / 1 两行三列 / 2 紧凑单行。
+     * 两行 = 每行一颗独立 GlassCapsuleBar（第二行刷新/收起/关闭），
+     * 透镜跟手/触发/点按区分在每行内原样保留，互不干扰；
+     * 记忆/背诵段位始终在第一行 1/2，互斥置灰逻辑不变。
+     * 紧凑 = 图标/短字文案（见各 refresh*Button）+ 小字号 + 窄内边距 + 等宽。
+     */
+    private fun applyButtonLayout(layout: Int) {
+        val row1 = capsuleRow ?: return
+        val row2 = capsuleRow2 ?: return
+        val buttons = listOf(
+            btnPlay, btnMemory, btnRecitation,
+            btnReRecognize, btnCollapse, btnClose
+        )
+        if (buttons.any { it == null }) return
+        val twoRows = layout == 1
+        val compact = layout == 2
+        // 原单行权重（朗读/记忆/背诵略宽、刷新窄）；两行时第二行放宽刷新。
+        val weights = when {
+            compact -> floatArrayOf(1f, 1f, 1f, 1f, 1f, 1f)
+            twoRows -> floatArrayOf(1.15f, 1.35f, 1.35f, 0.7f, 1f, 1f)
+            else -> floatArrayOf(1.15f, 1.35f, 1.35f, 0.55f, 0.8f, 0.8f)
+        }
+        buttons.forEachIndexed { index, btn ->
+            val button = btn ?: return@forEachIndexed
+            (button.parent as? ViewGroup)?.removeView(button)
+            val target = if (twoRows && index >= 3) row2 else row1
+            button.layoutParams = LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.MATCH_PARENT, weights[index]
+            )
+            val pad = if (compact) 0 else dp(2)
+            button.setPaddingRelative(pad, 0, pad, 0)
+            target.addView(button)
+        }
+        capsuleBar2?.visibility = if (twoRows) View.VISIBLE else View.GONE
+        // 静态按钮文案（动态文案在 refresh*Button 里按紧凑与否切换）。
+        btnCollapse?.text = if (compact) "▾" else "收起"
+        btnCollapse?.contentDescription = "收起面板"
+        btnClose?.text = if (compact) "✕" else "关闭"
+        btnClose?.contentDescription = "关闭悬浮窗"
+        refreshPlayButton()
+        refreshMemoryButton()
+        refreshRecitationButton()
+    }
+
+    /** 原文/译文顺序：0 英上中下 / 1 中上英下（骨架屏始终在最上）。 */
+    private fun applyTextOrder(order: Int) {
+        val column = contentColumn ?: return
+        val english = englishBox ?: return
+        val translation = translationBox ?: return
+        column.removeView(english)
+        column.removeView(translation)
+        val first = if (order == 1) translation else english
+        val second = if (order == 1) english else translation
+        // 插入骨架屏之后；上框无上边距、下框 8dp，与原排版一致。
+        (first.layoutParams as? LinearLayout.LayoutParams)?.topMargin = 0
+        (second.layoutParams as? LinearLayout.LayoutParams)?.topMargin = dp(8)
+        column.addView(first, 1.coerceAtMost(column.childCount))
+        column.addView(second, 2.coerceAtMost(column.childCount))
+    }
+
+    /**
+     * 自动朗读：识别到新英文且面板展开、非记忆/背诵模式时朗读。
+     * AI 可用时等纠错文本（避免先读 OCR 原文、纠错回来再读一遍）；
+     * AI 未启用/失败则读 OCR 原文。同一句只读一次（手动朗读也登记）；
+     * 用户暂停中不打断，切到新句则打断上一句自动朗读跟上新句。
+     */
+    private fun maybeAutoRead() {
+        if (!currentSettings.autoRead || !isPanelVisible) return
+        if (AppState.memoryMode.value || AppState.recitationMode.value) return
+        val corrected = AppState.correctedText.value.trim()
+        val text = when {
+            corrected.isNotEmpty() -> corrected
+            !aiEnabled() || AppState.aiStatus.value == AiStatus.FAILED ->
+                currentEnglishText()
+            else -> return // 等 AI 纠错文本回来再读
+        }
+        if (text.isEmpty() || text == lastAutoReadText) return
+        val speech = runCatching { SpeechHub.manager }.getOrNull() ?: return
+        if (speech.isPaused.value) return
+        lastAutoReadText = text
+        speech.speak(text)
+    }
+
     // ---------------- 深夜词典视觉辅助 ----------------
 
     private fun token(resId: Int): Int = ContextCompat.getColor(this, resId)
@@ -598,7 +960,11 @@ class OverlayService : Service() {
         val c = AIService.config(); c.enabled && c.apiKey.isNotBlank()
     }.getOrDefault(false)
 
-    /** 状态胶囊：颜色只表状态。背诵 > 记忆 > AI > 本地词典。 */
+    /**
+     * 状态胶囊：颜色只表状态。背诵 > 记忆 > AI > 本地词典。
+     * 记忆/待确认/未匹配点用主题色；背诵匹配 ice、AI 正常 mint、
+     * 失败 danger、未启用 gray 等语义色保留。
+     */
     private fun refreshStatusChip() {
         val dot: Int
         val text: String
@@ -606,26 +972,26 @@ class OverlayService : Service() {
             AppState.recitationMode.value -> {
                 val d = AppState.recitationDebug.value
                 when {
-                    d.pendingConfirm -> { dot = R.drawable.dot_accent; text = "等待确认" }
+                    d.pendingConfirm -> { dot = accent(); text = "等待确认" }
                     d.level == MatchLevel.HIGH ->
-                        { dot = R.drawable.dot_ice; text = "已匹配 ${(d.confidence * 100).toInt()}%" }
+                        { dot = token(R.color.ice); text = "已匹配 ${(d.confidence * 100).toInt()}%" }
                     d.recognizedChinese.isNotBlank() ->
-                        { dot = R.drawable.dot_accent; text = "未匹配" }
-                    else -> { dot = R.drawable.dot_ice; text = "背诵辅助·对准中文页" }
+                        { dot = accent(); text = "未匹配" }
+                    else -> { dot = token(R.color.ice); text = "背诵辅助·对准中文页" }
                 }
             }
             AppState.memoryMode.value -> {
-                dot = R.drawable.dot_accent
+                dot = accent()
                 text = "记忆中·已存${savedCountInSession}条"
             }
             aiEnabled() -> {
                 val st = AppState.aiStatus.value
-                dot = if (st == AiStatus.FAILED) R.drawable.dot_danger else R.drawable.dot_mint
+                dot = if (st == AiStatus.FAILED) token(R.color.danger) else token(R.color.mint)
                 text = aiStatusText(st)
             }
-            else -> { dot = R.drawable.dot_gray; text = "AI未启用" }
+            else -> { dot = token(R.color.dot_gray); text = "AI未启用" }
         }
-        vStatusDot?.setBackgroundResource(dot)
+        vStatusDot?.background = dotDrawable(dot)
         tvAiStatus?.text = text
     }
 
@@ -633,7 +999,7 @@ class OverlayService : Service() {
         val bar = vTopBar ?: return
         when {
             AppState.memoryMode.value -> {
-                bar.setBackgroundColor(token(R.color.accent)); bar.visibility = View.VISIBLE
+                bar.setBackgroundColor(accent()); bar.visibility = View.VISIBLE
             }
             AppState.recitationMode.value -> {
                 bar.setBackgroundColor(token(R.color.ice)); bar.visibility = View.VISIBLE
@@ -813,6 +1179,7 @@ class OverlayService : Service() {
                 toast("暂无可朗读的匹配英文")
                 return
             }
+            lastAutoReadText = english
             SpeechHub.manager.speak(english)
             if (debug.pendingConfirm) {
                 AppState.recitationConfirmedKey =
@@ -836,7 +1203,10 @@ class OverlayService : Service() {
             else -> {
                 val text = currentEnglishText()
                 if (text.isEmpty()) toast("暂无可朗读内容，先对准英文等待识别")
-                else speech.speak(text)
+                else {
+                    lastAutoReadText = text
+                    speech.speak(text)
+                }
             }
         }
     }
@@ -853,6 +1223,7 @@ class OverlayService : Service() {
             return
         }
         // 先朗读（不等保存/翻译），再处理保存。
+        lastAutoReadText = text
         SpeechHub.manager.speak(text)
 
         if (savingText == text) {
@@ -1009,7 +1380,7 @@ class OverlayService : Service() {
         if (AppState.memoryMode.value) endMemory() else startMemory()
     }
 
-    private fun startMemory() {
+    private fun startMemory(silent: Boolean = false) {
         // 两模式互斥：进入记忆模式先退出背诵辅助。
         AppState.recitationMode.value = false
         savedCountInSession = 0
@@ -1018,7 +1389,8 @@ class OverlayService : Service() {
         enqueueMemoryOp {
             val id = MemoryRepository.startSession()
             AppState.currentSessionId.value = id
-            toast("记忆模式已开始，点「朗读并记忆」保存")
+            // 默认记忆模式启动时静默进入，不弹提示打扰。
+            if (!silent) toast("记忆模式已开始，点「朗读并记忆」保存")
         }
     }
 
@@ -1044,7 +1416,12 @@ class OverlayService : Service() {
     private fun refreshRecitationButton() {
         val on = AppState.recitationMode.value
         val blocked = AppState.memoryMode.value && !on
-        btnRecitation?.text = if (on) "结束背诵" else "背诵辅助"
+        btnRecitation?.text = when {
+            compactButtons && on -> "结束"
+            compactButtons -> "背诵"
+            on -> "结束背诵"
+            else -> "背诵辅助"
+        }
         btnRecitation?.setTextColor(when {
             blocked -> 0xFF8A93A6.toInt(); on -> 0xFFFFE082.toInt(); else -> 0xFFFFD34D.toInt()
         })
@@ -1126,14 +1503,20 @@ class OverlayService : Service() {
     private fun refreshMemoryButton() {
         val on = AppState.memoryMode.value
         val blocked = AppState.recitationMode.value && !on
-        btnMemory?.text = if (on) "结束记忆" else "开始记忆"
+        btnMemory?.text = when {
+            compactButtons && on -> "结束"
+            compactButtons -> "记忆"
+            on -> "结束记忆"
+            else -> "开始记忆"
+        }
+        // 记忆是主题色主强调：常态主题色、激活提亮 pressed + 段底/描边主题色。
         btnMemory?.setTextColor(when {
-            blocked -> 0xFF8A93A6.toInt(); on -> 0xFFA7F3F0.toInt(); else -> 0xFF6FE3E0.toInt()
+            blocked -> 0xFF8A93A6.toInt(); on -> accentPressed(); else -> accent()
         })
         btnMemory?.alpha = if (blocked) 0.45f else 1f
         capsuleBar?.setSegmentStyle(1,
-            fill = if (on) 0x336FE3E0 else null,
-            stroke = if (on) 0x996FE3E0.toInt() else null)
+            fill = if (on) ThemeAccent.withAlpha(accent(), 0x33) else null,
+            stroke = if (on) ThemeAccent.withAlpha(accent(), 0x99) else null)
         capsuleBar?.setSegmentDisabled(1, blocked)
     }
 
@@ -1142,26 +1525,34 @@ class OverlayService : Service() {
         val speech = runCatching { SpeechHub.manager }.getOrNull()
         val speaking = speech?.isSpeaking?.value == true
         val paused = speech?.isPaused?.value == true
-        // 旧版玻璃胶囊：朗读白字无段底，状态只变文案。
+        // 玻璃胶囊：朗读段主题色强调、无段底，状态只变文案（紧凑排版短文案）。
         capsuleBar?.setSegmentStyle(0, fill = null, stroke = null)
-        btn.setTextColor(0xFFFFFFFF.toInt())
+        btn.setTextColor(accent())
+        val compact = compactButtons
         when {
             AppState.recitationMode.value -> {
                 val pending = AppState.recitationDebug.value.pendingConfirm
-                btn.text = if (pending) "确认朗读" else "▶ 朗读"
+                btn.text = when {
+                    pending && compact -> "确认"
+                    pending -> "确认朗读"
+                    compact -> "▶"
+                    else -> "▶ 朗读"
+                }
                 setPlayIcon(btn, kind = if (speaking) 2 else 0)
             }
             AppState.memoryMode.value -> {
                 btn.text = when {
-                    savingText != null && savingWaitingAi -> "等待翻译…"
-                    savingText != null -> "保存中…"
+                    savingText != null && savingWaitingAi ->
+                        if (compact) "等待…" else "等待翻译…"
+                    savingText != null -> if (compact) "保存…" else "保存中…"
+                    compact -> "▶ 记"
                     else -> "▶ 朗读并记忆"
                 }
                 setPlayIcon(btn, kind = if (speaking) 2 else 0)
             }
-            speaking -> { btn.text = "❚❚ 暂停"; setPlayIcon(btn, kind = 2) }
-            paused -> { btn.text = "▶ 继续"; setPlayIcon(btn, kind = 1) }
-            else -> { btn.text = "▶ 朗读"; setPlayIcon(btn, kind = 0) }
+            speaking -> { btn.text = if (compact) "❚❚" else "❚❚ 暂停"; setPlayIcon(btn, kind = 2) }
+            paused -> { btn.text = if (compact) "▶" else "▶ 继续"; setPlayIcon(btn, kind = 1) }
+            else -> { btn.text = if (compact) "▶" else "▶ 朗读"; setPlayIcon(btn, kind = 0) }
         }
         // 播放中：均衡器动画（kind=2）+ 原文下 accent 进度细线；
         // 无 TTS 进度分数可得，细线作状态指示（不伪造百分比）。
@@ -1253,6 +1644,7 @@ class OverlayService : Service() {
                 panel.visibility = View.GONE
             }
             isPanelVisible = false
+            refreshKeepScreenOn()
             AppState.panelRectNorm = null
             refreshSkeleton(false)
             equalizerAnimator?.cancel(); equalizerAnimator = null
@@ -1286,6 +1678,7 @@ class OverlayService : Service() {
         panelGeneration++
         hiddenForCapture = false
         isPanelVisible = true
+        refreshKeepScreenOn()
         // 球即将隐藏：停旋转环无限动画；面板骨架/均衡器按当前状态恢复。
         stopRingRotation()
         refreshTexts()
@@ -1302,8 +1695,8 @@ class OverlayService : Service() {
         HighRefresh.requestSurfaceFrameRate(panel, HighRefresh.targetFps(this))
         // 从球位置缩放展开 220ms ease-out，球同步收缩消失（移除动画时时长 0）。
         val panelH = panel.height.takeIf { it > 0 } ?: dp(240)
-        val ballCx = (ballParams?.x ?: 0) + (ballView?.width?.takeIf { it > 0 } ?: dp(64)) / 2f
-        val ballCy = (ballParams?.y ?: 0) + (ballView?.height?.takeIf { it > 0 } ?: dp(64)) / 2f
+        val ballCx = (ballParams?.x ?: 0) + (ballView?.width?.takeIf { it > 0 } ?: dp(currentSettings.ballSizeDp + 12)) / 2f
+        val ballCy = (ballParams?.y ?: 0) + (ballView?.height?.takeIf { it > 0 } ?: dp(currentSettings.ballSizeDp + 12)) / 2f
         panel.pivotX = (ballCx - (panelParams?.x ?: 0)).coerceIn(0f, panelWidth().toFloat())
         panel.pivotY = (ballCy - (panelParams?.y ?: 0)).coerceIn(0f, panelH.toFloat())
         panel.visibility = View.VISIBLE
@@ -1353,24 +1746,27 @@ class OverlayService : Service() {
     }
 
     /**
-     * 展开期间约 1.8 秒检查一次：屏幕内容变化（切句）本身会触发新帧；
-     * 若超过约 1.6 秒没有新 OCR 结果（帧被节流丢弃或画面静止），
-     * 以面板 1px 微移强制触发一帧；捕获服务默认可见截屏+矩形排除，
-     * 仅无目标/手动时限频隐藏截帧，识别串行执行、不重叠、不闪烁。
+     * 展开期间按设置周期（ocrIntervalMs，默认 1.8 秒）检查一次：
+     * 屏幕内容变化（切句）本身会触发新帧；若接近一个周期没有新 OCR
+     * 结果（帧被节流丢弃或画面静止），以面板 1px 微移强制触发一帧；
+     * 捕获服务默认可见截屏+矩形排除，仅无目标/手动时限频隐藏截帧，
+     * 识别串行执行、不重叠、不闪烁。周期改动时 applySettings 重启本定时器。
      */
     private fun startRealtimeRecognize() {
         stopRealtimeRecognize()
+        val intervalMs = currentSettings.ocrIntervalMs.toLong()
+        val idleThresholdMs = (intervalMs - 200L).coerceAtLeast(400L)
         val runnable = object : Runnable {
             override fun run() {
                 if (!isPanelVisible || AppState.captureRevoked.value) return
                 publishPanelRect()
                 val idleMs = SystemClock.elapsedRealtime() - AppState.lastOcrAtMs
-                if (idleMs > REALTIME_IDLE_MS) nudgePanelForFrame()
-                mainHandler.postDelayed(this, REALTIME_INTERVAL_MS)
+                if (idleMs > idleThresholdMs) nudgePanelForFrame()
+                mainHandler.postDelayed(this, intervalMs)
             }
         }
         realtimeRunnable = runnable
-        mainHandler.postDelayed(runnable, REALTIME_INTERVAL_MS)
+        mainHandler.postDelayed(runnable, intervalMs)
     }
 
     private fun stopRealtimeRecognize() {
@@ -1392,7 +1788,7 @@ class OverlayService : Service() {
     /** 手动重新识别（↻小图标）：立即强制触发一帧，并允许这一次隐藏截帧（盖住也能识别）。 */
     private fun forceReRecognize() {
         if (!isPanelVisible) return
-        vStatusDot?.setBackgroundResource(R.drawable.dot_accent)
+        vStatusDot?.background = dotDrawable(accent())
         tvAiStatus?.text = "正在识别"
         publishPanelRect()
         // 下一帧绕过节流并走隐藏截帧（用户主动触发的一次闪烁可接受）；
@@ -1408,6 +1804,7 @@ class OverlayService : Service() {
         // 收起一开始就置不可见：收起动画期间点球能立即重新展开，
         // 不被「面板还算可见」吞掉点击；实时识别/排除矩形同步停。
         isPanelVisible = false
+        refreshKeepScreenOn()
         AppState.panelRectNorm = null
         val generation = ++panelGeneration
         hiddenForCapture = false
@@ -1425,8 +1822,8 @@ class OverlayService : Service() {
         ball.animate().cancel()
         // 收回球位置 180ms ease-in；球同步长回。
         val panelH = panel.height.takeIf { it > 0 } ?: dp(240)
-        val ballCx = (ballParams?.x ?: 0) + (ballView?.width?.takeIf { it > 0 } ?: dp(64)) / 2f
-        val ballCy = (ballParams?.y ?: 0) + (ballView?.height?.takeIf { it > 0 } ?: dp(64)) / 2f
+        val ballCx = (ballParams?.x ?: 0) + (ballView?.width?.takeIf { it > 0 } ?: dp(currentSettings.ballSizeDp + 12)) / 2f
+        val ballCy = (ballParams?.y ?: 0) + (ballView?.height?.takeIf { it > 0 } ?: dp(currentSettings.ballSizeDp + 12)) / 2f
         panel.pivotX = (ballCx - (panelParams?.x ?: 0)).coerceIn(0f, panelWidth().toFloat())
         panel.pivotY = (ballCy - (panelParams?.y ?: 0)).coerceIn(0f, panelH.toFloat())
         (panel as? GlassPanelLayout)?.let { if (!reducedMotion()) it.startSheen() }
@@ -1460,8 +1857,8 @@ class OverlayService : Service() {
     // ---------------- 悬浮球动画 ----------------
 
     /**
-     * 悬浮球状态环（颜色只表状态）：记忆 accent 实环+右上点；背诵 ice 实环；
-     * 识别中（AI 分析/翻译）accent 细环缓慢旋转；AI 启用右下 mint 点；空闲无环。
+     * 悬浮球状态环（颜色只表状态）：记忆主题色实环+右上点；背诵 ice 实环；
+     * 识别中（AI 分析/翻译）主题色细环缓慢旋转；AI 启用右下 mint 点；空闲无环。
      * isScanning 是录屏运行态而非单帧识别，故旋转环以 aiStatus 为准，
      * 避免常驻旋转。静止零动画（旋转仅识别中且未移除动画）。
      */
@@ -1474,7 +1871,7 @@ class OverlayService : Service() {
         when {
             AppState.memoryMode.value -> {
                 stopRingRotation()
-                ring.background = ringDrawable(token(R.color.accent), dp(2))
+                ring.background = ringDrawable(accent(), dp(2))
                 ring.rotation = 0f; ring.alpha = 1f; ring.visibility = View.VISIBLE
             }
             AppState.recitationMode.value -> {
@@ -1487,7 +1884,7 @@ class OverlayService : Service() {
                 ring.background = GradientDrawable().apply {
                     shape = GradientDrawable.OVAL
                     setColor(Color.TRANSPARENT)
-                    setStroke(dp(2), token(R.color.accent), dp(10).toFloat(), dp(7).toFloat())
+                    setStroke(dp(2), accent(), dp(10).toFloat(), dp(7).toFloat())
                 }
                 ring.alpha = 1f; ring.visibility = View.VISIBLE
                 if (ballView?.visibility != View.VISIBLE) {
@@ -1638,6 +2035,11 @@ class OverlayService : Service() {
                     onPress?.invoke(false)
                     if (dragging) saveBallPosition()
                     if (!dragging && event.actionMasked == MotionEvent.ACTION_UP) {
+                        if (currentSettings.hapticsEnabled) {
+                            view.performHapticFeedback(
+                                HapticFeedbackConstants.KEYBOARD_TAP
+                            )
+                        }
                         onClick?.invoke()
                     }
                     // 拖到哪停在哪：不吸附边缘，仅在拖动中做屏幕边界钳制。
@@ -1653,10 +2055,12 @@ class OverlayService : Service() {
         val p = ballParams ?: return
         val sw = screenWidth().coerceAtLeast(1)
         val sh = screenHeight().coerceAtLeast(1)
+        // 球根 = 球径 + 12dp 触摸边距，中心/排除半径随球大小同步。
+        val half = dp(currentSettings.ballSizeDp + 12) / 2
         AppState.ballNorm = floatArrayOf(
-            (p.x + dp(32)).toFloat() / sw,
-            (p.y + dp(32)).toFloat() / sh,
-            dp(32).toFloat() / sw
+            (p.x + half).toFloat() / sw,
+            (p.y + half).toFloat() / sh,
+            half.toFloat() / sw
         )
     }
 
@@ -1749,7 +2153,7 @@ class OverlayService : Service() {
         }
         fun bind(view: View) {
             if (view is Button || view is ImageButton) return
-            if (view.id == R.id.capsuleBar) return
+            if (view.id == R.id.capsuleBar || view.id == R.id.capsuleBar2) return
             if (view.id == R.id.contentScroll) {
                 view.setOnTouchListener(contentListener)
                 return // 内容子树不逐个挂，保内滚与展开/原文切换点击
@@ -1951,9 +2355,16 @@ class OverlayService : Service() {
             .onFailure { Log.w(TAG, "updateViewLayout failed", it) }
     }
 
-    /** 旧版矮胖面板：宽约 82% 屏宽（上限 400dp）。 */
-    private fun panelWidth(): Int =
-        min((screenWidth() * 0.82f).toInt(), dp(400)).coerceAtLeast(dp(300))
+    /**
+     * 面板宽 = 屏宽 × panelWidthFraction（默认 0.82）；上限随比例放宽
+     * （0.82 时 400dp，0.96 时约 468dp），下限 240dp、且不超出屏幕。
+     */
+    private fun panelWidth(): Int {
+        val fraction = currentSettings.panelWidthFraction
+        val cap = (dp(400) * fraction / 0.82f).toInt()
+        val maxW = (screenWidth() - dp(8)).coerceAtLeast(dp(240))
+        return min((screenWidth() * fraction).toInt(), cap).coerceIn(dp(240), maxW)
+    }
 
     private fun screenWidth(): Int = resources.displayMetrics.widthPixels
 
@@ -2036,8 +2447,7 @@ class OverlayService : Service() {
         private const val SAVE_DEDUPE_MS = 2000L
         /** V4.3 等待 AI 翻译自动保存的上限。 */
         private const val SAVE_WAIT_AI_MS = 25_000L
-        private const val REALTIME_INTERVAL_MS = 1800L
-        private const val REALTIME_IDLE_MS = 1600L
+        // 实时识别周期改由 AppSettings.ocrIntervalMs 驱动（默认 1800ms）。
 
         // MemoryItem.status 取值（见 SPEC memory 包），用字面量避免对实体类的耦合。
         private const val STATUS_DONE = "DONE"
@@ -2191,6 +2601,37 @@ class GlassPanelLayout @JvmOverloads constructor(
 
     private var highlightShiftPx = 0f
     private var rimGlow = 0f
+
+    /** 面板圆角 dp（默认 24 与原样一致；设置改动时裁剪/rim 同步）。 */
+    var cornerRadiusDp: Float = 24f
+        set(value) {
+            if (field == value) return
+            field = value
+            rebuildClipPath()
+            invalidate()
+        }
+
+    /** rim 光晕颜色（null = 原 accent 黄铜；悬浮窗按主题色设置）。 */
+    var rimColor: Int? = null
+        set(value) {
+            field = value
+            rimPaint.color = value ?: ContextCompat.getColor(context, R.color.accent)
+            invalidate()
+        }
+
+    /** 玻璃层不透明度倍率（默认 1 原样；只缩放各层 alpha，质感不变）。 */
+    var glassAlphaScale: Float = 1f
+        set(value) {
+            field = value.coerceIn(0f, 1f)
+            invalidate()
+        }
+
+    private fun rebuildClipPath() {
+        if (width == 0 || height == 0) return
+        val r = RectF(0f, 0f, width.toFloat(), height.toFloat())
+        clipPath.reset()
+        clipPath.addRoundRect(r, dpF(cornerRadiusDp), dpF(cornerRadiusDp), Path.Direction.CW)
+    }
     private var sheenProgress = -1f // <0 无扫光；0..1 扫光进行中
     private var sheenAnimator: ValueAnimator? = null
 
@@ -2243,9 +2684,7 @@ class GlassPanelLayout @JvmOverloads constructor(
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         if (w == 0 || h == 0) return
-        rect.set(0f, 0f, w.toFloat(), h.toFloat())
-        clipPath.reset()
-        clipPath.addRoundRect(rect, dpF(24f), dpF(24f), Path.Direction.CW)
+        rebuildClipPath()
         topGradient = LinearGradient(
             0f, 0f, 0f, h * 0.55f,
             intArrayOf(
@@ -2264,6 +2703,7 @@ class GlassPanelLayout @JvmOverloads constructor(
         canvas.clipPath(clipPath)
         // 顶部玻璃高光渐变
         topPaint.shader = topGradient
+        topPaint.alpha = (255f * glassAlphaScale).toInt()
         canvas.drawRect(0f, 0f, width.toFloat(), height * 0.55f, topPaint)
         topPaint.shader = null
         // 高光斑：随拖动速度横移（静止在顶部中央微亮）
@@ -2271,7 +2711,7 @@ class GlassPanelLayout @JvmOverloads constructor(
         val spotCx = (width / 2f + highlightShiftPx)
             .coerceIn(spotHalf, width - spotHalf)
         rect.set(spotCx - spotHalf, -height * 0.18f, spotCx + spotHalf, height * 0.30f)
-        spotPaint.alpha = 26 + (rimGlow * 44f).toInt()
+        spotPaint.alpha = ((26 + (rimGlow * 44f).toInt()) * glassAlphaScale).toInt()
         canvas.drawOval(rect, spotPaint)
         // 斜向扫光带
         if (sheenProgress in 0f..1f) {
@@ -2285,15 +2725,15 @@ class GlassPanelLayout @JvmOverloads constructor(
             sheenPath.lineTo(cx + bandW / 2, height.toFloat())
             sheenPath.close()
             val envelope = kotlin.math.sin(sheenProgress * Math.PI).toFloat()
-            sheenPaint.alpha = (envelope * 52f).toInt()
+            sheenPaint.alpha = (envelope * 52f * glassAlphaScale).toInt()
             canvas.drawPath(sheenPath, sheenPaint)
         }
         canvas.restore()
         // rimGlow 边缘发光（拖动速度越快越亮）
         if (rimGlow > 0.01f) {
             rect.set(dpF(0.75f), dpF(0.75f), width - dpF(0.75f), height - dpF(0.75f))
-            rimPaint.alpha = (rimGlow * 170f).toInt()
-            canvas.drawRoundRect(rect, dpF(24f), dpF(24f), rimPaint)
+            rimPaint.alpha = (rimGlow * 170f * glassAlphaScale).toInt()
+            canvas.drawRoundRect(rect, dpF(cornerRadiusDp), dpF(cornerRadiusDp), rimPaint)
         }
     }
 

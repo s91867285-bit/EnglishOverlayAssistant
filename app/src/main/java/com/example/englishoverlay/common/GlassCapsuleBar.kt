@@ -105,6 +105,26 @@ class GlassCapsuleBar @JvmOverloads constructor(
      */
     var onScrubInterrupted: (() -> Unit)? = null
 
+    /**
+     * 可选主题强调色（默认 null = 原样：透镜描边/按压/点按用 text_1、
+     * 光晕用白色，底部导航不设置、完全不受影响）。悬浮窗设置后，
+     * 透镜描边、边缘光晕、按压与点按扩散改用该色；透镜玻璃渐变填充、
+     * 高光斑与全部动效参数不变，只换颜色。
+     */
+    var accentColor: Int? = null
+        set(value) {
+            if (field == value) return
+            field = value
+            lensRimPaint.color = value ?: colText1
+            glowPaint.color = value ?: Color.WHITE
+            pressPaint.color = ColorUtils.setAlphaComponent(value ?: colText1, 30)
+            tapPaint.color = value ?: colText1
+            invalidate()
+        }
+
+    /** 滑动判定/跨段震动反馈开关（默认开，与原行为一致；悬浮窗按设置关）。 */
+    var hapticsEnabled: Boolean = true
+
     /** 当前弹簧是否在驱动 scrub 过渡（仅滑动松手/回退/回选中段收尾）。 */
     private var scrubSpringActive = false
     private var longPressFired = false
@@ -1227,7 +1247,7 @@ class GlassCapsuleBar @JvmOverloads constructor(
                     growFactor = 0.72f
                     lensWidth = interpolatedLensWidth(lensCenterX) * growFactor
                     hoverIndex = segmentIndexAt(event.x)
-                    performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    if (hapticsEnabled) performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                     // V5.7：滑动判定成立瞬间同步预览当前段（手指可能已
                     // 不在按下段），页面立即跟随，不等松手。
                     if (hoverIndex >= 0) onDragSegmentChanged?.invoke(hoverIndex)
@@ -1242,7 +1262,7 @@ class GlassCapsuleBar @JvmOverloads constructor(
                 val index = segmentIndexAt(event.x)
                 if (index >= 0 && index != hoverIndex) {
                     hoverIndex = index
-                    performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    if (hapticsEnabled) performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                     // V5.7：透镜中心进入新段的同一 MOVE 内同步预览回调，
                     // 调用方立即切页；回调须零分配/零 IO 以免拖慢滑动帧。
                     onDragSegmentChanged?.invoke(index)

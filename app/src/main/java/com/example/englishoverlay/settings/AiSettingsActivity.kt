@@ -5,7 +5,6 @@ import android.os.Bundle
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
-import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -32,8 +31,12 @@ import com.example.englishoverlay.ai.AIConfigStore
 import com.example.englishoverlay.ai.validateBaseUrl
 import com.example.englishoverlay.ai.AIProviderType
 import com.example.englishoverlay.ai.AIService
+import com.example.englishoverlay.common.AppSettings
+import com.example.englishoverlay.common.applyKeepScreenOnSetting
 import com.example.englishoverlay.common.AppState
+import com.example.englishoverlay.common.ThemeAccent
 import com.example.englishoverlay.common.applyStatusBarTopInset
+import com.example.englishoverlay.common.hapticIfEnabled
 import com.example.englishoverlay.ocr.OcrDebugActivity
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
@@ -57,11 +60,20 @@ class AiSettingsActivity : AppCompatActivity() {
             findViewById(android.R.id.content),
             showBackButton = true
         ) { finish() }
+        AppSettings.init(this)
+        ThemeAccent.applyToTree(
+            findViewById(android.R.id.content), AppSettings.current.accentColor
+        )
     }
 
     override fun onResume() {
         super.onResume()
+        applyKeepScreenOnSetting()
         controller?.onResume()
+        AppSettings.init(this)
+        ThemeAccent.applyToTree(
+            findViewById(android.R.id.content), AppSettings.current.accentColor
+        )
     }
 
     override fun onDestroy() {
@@ -108,7 +120,27 @@ class AiSettingsController(
      * 延迟回填的 Key 在此填入。幂等，重复调用不覆盖未保存修改。
      */
     fun onResume() {
-        if (destroyed || keyFilled) return
+        if (destroyed) return
+        // OCR 调试开关与设置页共用同一数据源，进页即同步（设置页可能改过）。
+        root.findViewById<SwitchCompat>(R.id.switchOcrDebug)?.let { switch ->
+            if (switch.isChecked != AppState.ocrDebugEnabled.value) {
+                // 直接赋值会触发监听并回写同一值，无副作用；震动只在用户拨动时由监听处理，
+                // 此处同步赋值同样会走监听震动一次，故先摘监听再恢复。
+                switch.setOnCheckedChangeListener(null)
+                switch.isChecked = AppState.ocrDebugEnabled.value
+                switch.setOnCheckedChangeListener { view, checked ->
+                    view.hapticIfEnabled()
+                    AppState.ocrDebugEnabled.value = checked
+                    activity.getSharedPreferences("debug", android.content.Context.MODE_PRIVATE)
+                        .edit().putBoolean("ocr_debug", checked).apply()
+                    if (!checked) {
+                        AppState.ocrDebugBitmap?.recycle()
+                        AppState.ocrDebugBitmap = null
+                    }
+                }
+            }
+        }
+        if (keyFilled) return
         keyFilled = true
         val stored = AIConfigStore(activity).load()
         initializing = true
@@ -212,7 +244,7 @@ class AiSettingsController(
         val switchOcrDebug = root.findViewById<SwitchCompat>(R.id.switchOcrDebug)
         switchOcrDebug.isChecked = AppState.ocrDebugEnabled.value
         switchOcrDebug.setOnCheckedChangeListener { view, checked ->
-            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+            view.hapticIfEnabled()
             AppState.ocrDebugEnabled.value = checked
             activity.getSharedPreferences("debug", android.content.Context.MODE_PRIVATE).edit()
                 .putBoolean("ocr_debug", checked).apply()
@@ -374,6 +406,9 @@ class AiSettingsController(
             .setNegativeButton("取消", null)
             .setPositiveButton("清除") { _, _ -> clearKey() }
             .show()
+        dialog.window?.decorView?.let {
+            ThemeAccent.applyToTree(it, AppSettings.current.accentColor)
+        }
         dialog.getButton(AlertDialog.BUTTON_POSITIVE)
             ?.setTextColor(ContextCompat.getColor(activity, R.color.danger))
         dialog.getButton(AlertDialog.BUTTON_NEGATIVE)
@@ -397,7 +432,7 @@ class AiSettingsController(
 
         switchAiEnabled.setOnCheckedChangeListener { view, _ ->
             if (!initializing) {
-                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                view.hapticIfEnabled()
                 updateDirtyHint()
             }
             updateStatusBadge()

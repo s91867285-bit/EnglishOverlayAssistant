@@ -27,3 +27,12 @@ fun View.applyStatusBarTopInset() {
     }
     ViewCompat.requestApplyInsets(this)
 }
+
+/** 按设置「屏幕常亮」给窗口加/清常亮标志（独立 Activity 在 onResume 调用）。 */
+fun android.app.Activity.applyKeepScreenOnSetting() {
+    if (AppSettings.current.keepScreenOn) {
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    } else {
+        window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+}

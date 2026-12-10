@@ -1,0 +1,221 @@
+package com.example.englishoverlay.common
+
+import android.content.Context
+import android.content.SharedPreferences
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+/**
+ * 全应用统一设置（不可变快照）。
+ *
+ * 颜色均为 ARGB Int；比例类字段为 Float（0.82 表示 82%）。
+ * 所有字段在写入与读出时都会按 [sanitized] 钳制到合法范围，
+ * 存储里出现越界/损坏值时也不会把非法值带进 UI。
+ */
+data class Settings(
+    /** 应用主题强调色，默认黄铜 #F5B94C。 */
+    val accentColor: Int = DEFAULT_ACCENT,
+    /** 悬浮窗是否跟随应用主题色。 */
+    val overlayFollowApp: Boolean = true,
+    /** 悬浮窗独立强调色（不跟随时使用）。 */
+    val overlayAccentColor: Int = DEFAULT_ACCENT,
+    /** 悬浮球直径 dp（40–72）。 */
+    val ballSizeDp: Int = 52,
+    /** 悬浮面板宽度占屏宽比例（0.65–0.96）。 */
+    val panelWidthFraction: Float = 0.82f,
+    /** 悬浮面板字号缩放（0.85–1.30）。 */
+    val panelFontScale: Float = 1.0f,
+    /** 悬浮面板按钮胶囊高度 dp（44–64）。 */
+    val capsuleHeightDp: Int = 52,
+    /** 面板按钮排版：0 单行六个 / 1 两行三列 / 2 紧凑单行。 */
+    val buttonLayout: Int = 0,
+    /** 原文译文顺序：0 英上中下 / 1 中上英下。 */
+    val textOrder: Int = 0,
+    /** 悬浮面板圆角 dp（8–36）。 */
+    val panelCornerDp: Int = 24,
+    /** 悬浮面板不透明度（0.60–1.00）。 */
+    val panelOpacity: Float = 1.0f,
+    /** 朗读语速倍率（0.50–2.00）。 */
+    val speechRate: Float = 1.0f,
+    /** 朗读音调倍率（0.50–2.00）。 */
+    val speechPitch: Float = 1.0f,
+    /** 识别到新内容后自动朗读。 */
+    val autoRead: Boolean = false,
+    /** 实时识别周期 ms（默认与现有实时识别周期一致：1800）。 */
+    val ocrIntervalMs: Int = 1800,
+    /** 触摸震动反馈。 */
+    val hapticsEnabled: Boolean = true,
+    /** 启动悬浮窗后自动展开面板。 */
+    val autoExpandPanel: Boolean = false,
+    /** 启动时默认进入记忆模式。 */
+    val defaultMemoryMode: Boolean = false,
+    /** 屏幕常亮：应用内窗口与悬浮窗面板展开时保持不熄。 */
+    val keepScreenOn: Boolean = false
+) {
+    /** 钳制全部字段到合法范围；颜色强制不透明。 */
+    fun sanitized(): Settings = copy(
+        accentColor = accentColor or OPAQUE,
+        overlayAccentColor = overlayAccentColor or OPAQUE,
+        ballSizeDp = ballSizeDp.coerceIn(40, 72),
+        panelWidthFraction = panelWidthFraction.coerceIn(0.65f, 0.96f),
+        panelFontScale = panelFontScale.coerceIn(0.85f, 1.30f),
+        capsuleHeightDp = capsuleHeightDp.coerceIn(44, 64),
+        buttonLayout = buttonLayout.coerceIn(0, 2),
+        textOrder = textOrder.coerceIn(0, 1),
+        panelCornerDp = panelCornerDp.coerceIn(8, 36),
+        panelOpacity = panelOpacity.coerceIn(0.60f, 1.0f),
+        speechRate = speechRate.coerceIn(0.5f, 2.0f),
+        speechPitch = speechPitch.coerceIn(0.5f, 2.0f),
+        ocrIntervalMs = ocrIntervalMs.coerceIn(500, 6000)
+    )
+
+    /** 悬浮窗实际生效的强调色：跟随时取应用色，否则取独立色。 */
+    val effectiveOverlayAccent: Int
+        get() = if (overlayFollowApp) accentColor else overlayAccentColor
+
+    companion object {
+        const val DEFAULT_ACCENT: Int = 0xFFF5B94C.toInt()
+        private const val OPAQUE: Int = 0xFF000000.toInt()
+        val DEFAULT = Settings()
+    }
+}
+
+/**
+ * 统一设置存储：SharedPreferences「app_settings」+ [StateFlow]。
+ *
+ * - [init] 幂等，可在 Application 与 Activity 重复调用；
+ * - [update] 在锁内完成「变换 → 钳制 → 持久化 → 发流」，并发调用不丢更新；
+ * - 未 init 时 [current] 返回默认值，[update] 只更新内存流不落盘
+ *   （正常路径 EnglishApp 启动即 init，不会走到这里）。
+ *
+ * OCR 调试开关不在此处：它已有单一数据源
+ * （SharedPreferences「debug」/「ocr_debug」+ [AppState.ocrDebugEnabled]），
+ * 设置页与 AI设置页共用那一份，避免双写不一致。
+ */
+object AppSettings {
+
+    private const val PREFS_NAME = "app_settings"
+
+    private val lock = Any()
+    private var prefs: SharedPreferences? = null
+
+    private val _settings = MutableStateFlow(Settings.DEFAULT)
+    val settings: StateFlow<Settings> = _settings.asStateFlow()
+
+    /** 当前设置快照（等价于 settings.value）。 */
+    val current: Settings get() = _settings.value
+
+    /** 幂等初始化：首次调用读盘，后续调用直接返回。 */
+    fun init(context: Context) {
+        synchronized(lock) {
+            if (prefs != null) return
+            val p = context.applicationContext
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            prefs = p
+            _settings.value = readFrom(p).sanitized()
+        }
+    }
+
+    /**
+     * 原子更新：[transform] 拿到当前快照返回新快照，
+     * 钳制后持久化并发出新值；与当前值相同时不写盘不发流。
+     */
+    fun update(transform: (Settings) -> Settings) {
+        synchronized(lock) {
+            val next = transform(_settings.value).sanitized()
+            if (next == _settings.value) return
+            prefs?.let { writeTo(it, next) }
+            _settings.value = next
+        }
+    }
+
+    /** 恢复全部默认（含应用主题色）。 */
+    fun resetAll() = update { Settings.DEFAULT }
+
+    /** 只恢复悬浮窗外观相关字段，应用主题/朗读识别设置保留。 */
+    fun resetOverlay() = update { current ->
+        val d = Settings.DEFAULT
+        current.copy(
+            overlayFollowApp = d.overlayFollowApp,
+            overlayAccentColor = d.overlayAccentColor,
+            ballSizeDp = d.ballSizeDp,
+            panelWidthFraction = d.panelWidthFraction,
+            panelFontScale = d.panelFontScale,
+            capsuleHeightDp = d.capsuleHeightDp,
+            buttonLayout = d.buttonLayout,
+            textOrder = d.textOrder,
+            panelCornerDp = d.panelCornerDp,
+            panelOpacity = d.panelOpacity
+        )
+    }
+
+    private fun readFrom(p: SharedPreferences): Settings {
+        val d = Settings.DEFAULT
+        return Settings(
+            accentColor = p.getInt(KEY_ACCENT, d.accentColor),
+            overlayFollowApp = p.getBoolean(KEY_OVERLAY_FOLLOW, d.overlayFollowApp),
+            overlayAccentColor = p.getInt(KEY_OVERLAY_ACCENT, d.overlayAccentColor),
+            ballSizeDp = p.getInt(KEY_BALL_SIZE, d.ballSizeDp),
+            panelWidthFraction = p.getFloat(KEY_PANEL_WIDTH, d.panelWidthFraction),
+            panelFontScale = p.getFloat(KEY_PANEL_FONT, d.panelFontScale),
+            capsuleHeightDp = p.getInt(KEY_CAPSULE_HEIGHT, d.capsuleHeightDp),
+            buttonLayout = p.getInt(KEY_BUTTON_LAYOUT, d.buttonLayout),
+            textOrder = p.getInt(KEY_TEXT_ORDER, d.textOrder),
+            panelCornerDp = p.getInt(KEY_PANEL_CORNER, d.panelCornerDp),
+            panelOpacity = p.getFloat(KEY_PANEL_OPACITY, d.panelOpacity),
+            speechRate = p.getFloat(KEY_SPEECH_RATE, d.speechRate),
+            speechPitch = p.getFloat(KEY_SPEECH_PITCH, d.speechPitch),
+            autoRead = p.getBoolean(KEY_AUTO_READ, d.autoRead),
+            ocrIntervalMs = p.getInt(KEY_OCR_INTERVAL, d.ocrIntervalMs),
+            hapticsEnabled = p.getBoolean(KEY_HAPTICS, d.hapticsEnabled),
+            autoExpandPanel = p.getBoolean(KEY_AUTO_EXPAND, d.autoExpandPanel),
+            defaultMemoryMode = p.getBoolean(KEY_DEFAULT_MEMORY, d.defaultMemoryMode),
+            keepScreenOn = p.getBoolean(KEY_KEEP_SCREEN_ON, d.keepScreenOn)
+        )
+    }
+
+    private fun writeTo(p: SharedPreferences, s: Settings) {
+        p.edit()
+            .putInt(KEY_ACCENT, s.accentColor)
+            .putBoolean(KEY_OVERLAY_FOLLOW, s.overlayFollowApp)
+            .putInt(KEY_OVERLAY_ACCENT, s.overlayAccentColor)
+            .putInt(KEY_BALL_SIZE, s.ballSizeDp)
+            .putFloat(KEY_PANEL_WIDTH, s.panelWidthFraction)
+            .putFloat(KEY_PANEL_FONT, s.panelFontScale)
+            .putInt(KEY_CAPSULE_HEIGHT, s.capsuleHeightDp)
+            .putInt(KEY_BUTTON_LAYOUT, s.buttonLayout)
+            .putInt(KEY_TEXT_ORDER, s.textOrder)
+            .putInt(KEY_PANEL_CORNER, s.panelCornerDp)
+            .putFloat(KEY_PANEL_OPACITY, s.panelOpacity)
+            .putFloat(KEY_SPEECH_RATE, s.speechRate)
+            .putFloat(KEY_SPEECH_PITCH, s.speechPitch)
+            .putBoolean(KEY_AUTO_READ, s.autoRead)
+            .putInt(KEY_OCR_INTERVAL, s.ocrIntervalMs)
+            .putBoolean(KEY_HAPTICS, s.hapticsEnabled)
+            .putBoolean(KEY_AUTO_EXPAND, s.autoExpandPanel)
+            .putBoolean(KEY_DEFAULT_MEMORY, s.defaultMemoryMode)
+            .putBoolean(KEY_KEEP_SCREEN_ON, s.keepScreenOn)
+            .apply()
+    }
+
+    private const val KEY_ACCENT = "accent_color"
+    private const val KEY_OVERLAY_FOLLOW = "overlay_follow_app"
+    private const val KEY_OVERLAY_ACCENT = "overlay_accent_color"
+    private const val KEY_BALL_SIZE = "ball_size_dp"
+    private const val KEY_PANEL_WIDTH = "panel_width_fraction"
+    private const val KEY_PANEL_FONT = "panel_font_scale"
+    private const val KEY_CAPSULE_HEIGHT = "capsule_height_dp"
+    private const val KEY_BUTTON_LAYOUT = "button_layout"
+    private const val KEY_TEXT_ORDER = "text_order"
+    private const val KEY_PANEL_CORNER = "panel_corner_dp"
+    private const val KEY_PANEL_OPACITY = "panel_opacity"
+    private const val KEY_SPEECH_RATE = "speech_rate"
+    private const val KEY_SPEECH_PITCH = "speech_pitch"
+    private const val KEY_AUTO_READ = "auto_read"
+    private const val KEY_OCR_INTERVAL = "ocr_interval_ms"
+    private const val KEY_HAPTICS = "haptics_enabled"
+    private const val KEY_AUTO_EXPAND = "auto_expand_panel"
+    private const val KEY_DEFAULT_MEMORY = "default_memory_mode"
+    private const val KEY_KEEP_SCREEN_ON = "keep_screen_on"
+}

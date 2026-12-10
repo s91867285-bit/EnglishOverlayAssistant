@@ -12,7 +12,10 @@ import android.widget.ImageView
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import com.example.englishoverlay.R
+import com.example.englishoverlay.common.AppSettings
+import com.example.englishoverlay.common.applyKeepScreenOnSetting
 import com.example.englishoverlay.common.AppState
+import com.example.englishoverlay.common.ThemeAccent
 
 /**
 * OCR 调试页（V2 新增）：展示最近一帧流水线全过程。
@@ -23,6 +26,8 @@ class OcrDebugActivity: AppCompatActivity() {
 override fun onCreate(savedInstanceState: Bundle?) {
 super.onCreate(savedInstanceState)
 setContentView(R.layout.activity_ocr_debug)
+AppSettings.init(this)
+ThemeAccent.applyToTree(findViewById(android.R.id.content), AppSettings.current.accentColor)
         applyLiquidGlassPress()
 findViewById<Button>(R.id.btnRefreshDebug).setOnClickListener { render()}
 render()
@@ -30,6 +35,7 @@ render()
 
 override fun onResume() {
 super.onResume()
+applyKeepScreenOnSetting()
 render()
 }
 

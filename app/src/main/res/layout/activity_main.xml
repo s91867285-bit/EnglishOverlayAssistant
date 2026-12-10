@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 深夜词典 · 主界面外壳（V5.6）：五页内嵌 + 底部悬浮玻璃胶囊导航
+<!-- 深夜词典 · 主界面外壳：六页内嵌 + 底部悬浮玻璃胶囊导航
      胶囊与悬浮窗同款 GlassCapsuleBar 真跟手透镜，常驻选中段。
-     段位：0主控 1记忆库 2工具 3AI设置 4说明 -->
+     段位：0主控 1记忆库 2工具 3AI设置 4说明 5设置 -->
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/rootFrame"
     android:layout_width="match_parent"
@@ -34,6 +34,11 @@
         layout="@layout/layout_page_guide"
         android:visibility="gone" />
 
+    <include
+        android:id="@+id/pageSettings"
+        layout="@layout/layout_page_settings"
+        android:visibility="gone" />
+
     <!-- 底部悬浮玻璃胶囊导航 -->
     <com.example.englishoverlay.common.GlassCapsuleBar
         android:id="@+id/navCapsule"
@@ -63,8 +68,8 @@
 
                 <ImageView
                     android:id="@+id/ivNavHome"
-                    android:layout_width="22dp"
-                    android:layout_height="22dp"
+                    android:layout_width="20dp"
+                    android:layout_height="20dp"
                     android:contentDescription="@null"
                     android:src="@drawable/ic_a_text"
                     android:tint="@color/accent" />
@@ -95,8 +100,8 @@
 
                 <ImageView
                     android:id="@+id/ivNavMemory"
-                    android:layout_width="22dp"
-                    android:layout_height="22dp"
+                    android:layout_width="20dp"
+                    android:layout_height="20dp"
                     android:contentDescription="@null"
                     android:src="@drawable/ic_book"
                     android:tint="@color/text_2" />
@@ -126,8 +131,8 @@
 
                 <ImageView
                     android:id="@+id/ivNavTools"
-                    android:layout_width="22dp"
-                    android:layout_height="22dp"
+                    android:layout_width="20dp"
+                    android:layout_height="20dp"
                     android:contentDescription="@null"
                     android:src="@drawable/ic_grid"
                     android:tint="@color/text_2" />
@@ -157,8 +162,8 @@
 
                 <ImageView
                     android:id="@+id/ivNavAi"
-                    android:layout_width="22dp"
-                    android:layout_height="22dp"
+                    android:layout_width="20dp"
+                    android:layout_height="20dp"
                     android:contentDescription="@null"
                     android:src="@drawable/ic_spark"
                     android:tint="@color/text_2" />
@@ -188,8 +193,8 @@
 
                 <ImageView
                     android:id="@+id/ivNavGuide"
-                    android:layout_width="22dp"
-                    android:layout_height="22dp"
+                    android:layout_width="20dp"
+                    android:layout_height="20dp"
                     android:contentDescription="@null"
                     android:src="@drawable/ic_message"
                     android:tint="@color/text_2" />
@@ -202,6 +207,37 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="2dp"
                     android:text="说明"
+                    android:textColor="@color/text_2"
+                    android:textSize="11sp" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/navSettings"
+                android:contentDescription="设置"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="1"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center"
+                android:orientation="vertical">
+
+                <ImageView
+                    android:id="@+id/ivNavSettings"
+                    android:layout_width="20dp"
+                    android:layout_height="20dp"
+                    android:contentDescription="@null"
+                    android:src="@drawable/ic_settings"
+                    android:tint="@color/text_2" />
+
+                <TextView
+                    android:id="@+id/tvNavSettings"
+                    android:maxLines="1"
+                    android:singleLine="true"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:text="设置"
                     android:textColor="@color/text_2"
                     android:textSize="11sp" />
             </LinearLayout>

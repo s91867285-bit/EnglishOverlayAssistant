@@ -1,6 +1,10 @@
 package com.example.englishoverlay.memory
 
+import com.example.englishoverlay.common.AppSettings
+import com.example.englishoverlay.common.applyKeepScreenOnSetting
+import com.example.englishoverlay.common.ThemeAccent
 import com.example.englishoverlay.common.applyStatusBarTopInset
+import com.example.englishoverlay.common.hapticIfEnabled
 import com.example.englishoverlay.common.attachLiquidPress
 
 import android.os.Bundle
@@ -9,7 +13,6 @@ import android.view.View
 import android.view.ViewGroup
 import android.text.Editable
 import android.text.TextWatcher
-import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.widget.Button
 import android.widget.EditText
@@ -52,11 +55,20 @@ class MemoryLibraryActivity : AppCompatActivity() {
             findViewById(android.R.id.content),
             showBackButton = true
         ) { finish() }
+        AppSettings.init(this)
+        ThemeAccent.applyToTree(
+            findViewById(android.R.id.content), AppSettings.current.accentColor
+        )
     }
 
     override fun onResume() {
         super.onResume()
+        applyKeepScreenOnSetting()
         controller?.onResume()
+        AppSettings.init(this)
+        ThemeAccent.applyToTree(
+            findViewById(android.R.id.content), AppSettings.current.accentColor
+        )
     }
 
     override fun onDestroy() {
@@ -412,6 +424,9 @@ class MemoryLibraryController(
             // 先占位，show 后接管点击：校验失败不关闭、不丢输入。
             .setPositiveButton("保存", null)
             .show()
+        dialog.window?.decorView?.let {
+            ThemeAccent.applyToTree(it, AppSettings.current.accentColor)
+        }
         dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setOnClickListener { button ->
             val english = etEnglish.text.toString().trim()
             val chinese = etChinese.text.toString().trim()
@@ -599,6 +614,9 @@ class MemoryLibraryController(
             .setNegativeButton("取消", null)
             .setPositiveButton("确定") { _, _ -> onOk() }
             .show()
+        dialog.window?.decorView?.let {
+            ThemeAccent.applyToTree(it, AppSettings.current.accentColor)
+        }
         dialog.getButton(AlertDialog.BUTTON_POSITIVE)
             ?.setTextColor(ContextCompat.getColor(activity, R.color.danger))
         dialog.getButton(AlertDialog.BUTTON_NEGATIVE)
@@ -792,7 +810,7 @@ class MemoryLibraryController(
                 }
                 btnPlay.attachPressScale()
                 btnPlay.setOnClickListener {
-                    it.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    it.hapticIfEnabled()
                     speakItem(item)
                 }
                 btnReprocess.visibility =
