@@ -7,7 +7,9 @@ import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.View
+import android.view.inputmethod.EditorInfo
 import android.widget.Button
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.SeekBar
@@ -31,7 +33,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 /**
- * 设置页控制器（底部胶囊内嵌页）：应用主题色 / 悬浮窗外观 / 朗读与识别 / 关于。
+ * 设置页控制器（底部胶囊内嵌页）：效果预览 / 颜色 / 外观 / 排版 / 朗读与识别 /
+ * 其他 / 操作，结构照「系统键盘美化」设置页（分组小标题、数值滑杆行、
+ * 开关行、色值输入框、恢复默认行），保留深夜词典深色。
  *
  * 全部控件真存取 [AppSettings]：改动即持久化并发流，本页订阅流回填 UI，
  * 外部改动（恢复默认等）也会同步过来。应用主题色改动通过 [onAccentChanged]
@@ -89,11 +93,21 @@ class SettingsPageController(
     private val llOverlayPresets: LinearLayout = root.findViewById(R.id.llOverlayPresets)
     private val switchOcrDebug: SwitchCompat =
         root.findViewById(R.id.switchSettingsOcrDebug)
+    private val etAccentHex: EditText = root.findViewById(R.id.etAccentHex)
+    private val etOverlayHex: EditText = root.findViewById(R.id.etOverlayHex)
+    private val btnApplyOverlayHex: Button = root.findViewById(R.id.btnApplyOverlayHex)
+    private val previewPanel: View = root.findViewById(R.id.previewPanel)
+    private val tvPreviewBall: TextView = root.findViewById(R.id.tvPreviewBall)
+    private val tvPreviewFirst: TextView = root.findViewById(R.id.tvPreviewFirst)
+    private val tvPreviewSecond: TextView = root.findViewById(R.id.tvPreviewSecond)
+    private val tvPreviewCapsule: TextView = root.findViewById(R.id.tvPreviewCapsule)
+    private val tvPreviewMeta: TextView = root.findViewById(R.id.tvPreviewMeta)
 
     init {
         setupAccentPresets()
         setupHueSlider()
         setupOverlayPresets()
+        setupHexInputs()
         setupSliders()
         setupSwitches()
         setupChips()
@@ -233,6 +247,143 @@ class SettingsPageController(
         if (AppSettings.current.accentColor == color) return
         AppSettings.update { it.copy(accentColor = color) }
         onAccentChanged(color)
+    }
+
+    // ------------------------------------------------------------------
+    // 色值十六进制输入（#RRGGBB）
+    // ------------------------------------------------------------------
+
+    private fun setupHexInputs() {
+        root.findViewById<Button>(R.id.btnApplyAccentHex).apply {
+            applyPressFeedback(cornerRadiusDp = 14f)
+            setOnClickListener { applyHexInput(etAccentHex) { applyAccent(it) } }
+        }
+        btnApplyOverlayHex.apply {
+            applyPressFeedback(cornerRadiusDp = 14f)
+            setOnClickListener {
+                if (AppSettings.current.overlayFollowApp) {
+                    toast("跟随应用主题时不可用，先关闭跟随")
+                    return@setOnClickListener
+                }
+                applyHexInput(etOverlayHex) { color ->
+                    AppSettings.update { it.copy(overlayAccentColor = color) }
+                }
+            }
+        }
+        etAccentHex.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_DONE) {
+                applyHexInput(etAccentHex) { applyAccent(it) }
+                true
+            } else false
+        }
+        etOverlayHex.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_DONE) {
+                if (AppSettings.current.overlayFollowApp) {
+                    toast("跟随应用主题时不可用，先关闭跟随")
+                } else {
+                    applyHexInput(etOverlayHex) { color ->
+                        AppSettings.update { it.copy(overlayAccentColor = color) }
+                    }
+                }
+                true
+            } else false
+        }
+    }
+
+    /** 解析 #RRGGBB（# 可省略）：合法则应用并回填规范写法，非法提示不崩。 */
+    private fun applyHexInput(input: EditText, apply: (Int) -> Unit) {
+        val raw = input.text?.toString()?.trim().orEmpty()
+        val hex = raw.removePrefix("#")
+        val color = if (hex.length == 6 && hex.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) {
+            runCatching { Color.parseColor("#$hex") }.getOrNull()
+        } else null
+        if (color == null) {
+            input.error = "请输入 #RRGGBB，如 #F5B94C"
+            toast("色值格式不对，请输入 #RRGGBB")
+            return
+        }
+        input.error = null
+        haptic(input)
+        apply(color or 0xFF000000.toInt())
+        input.setText(String.format(Locale.US, "#%06X", color and 0x00FFFFFF))
+        input.setSelection(input.text.length)
+        toast("已应用色值")
+    }
+
+    private fun hexText(color: Int): String =
+        String.format(Locale.US, "#%06X", color and 0x00FFFFFF)
+
+    // ------------------------------------------------------------------
+    // 效果预览（仅预览，随设置实时变，不可拨动）
+    // ------------------------------------------------------------------
+
+    private fun refreshPreview(settings: Settings) {
+        val density = activity.resources.displayMetrics.density
+        val overlayAccent = settings.effectiveOverlayAccent
+        // 面板示意：圆角/不透明度/描边色随悬浮窗设置；宽度按比例占预览卡。
+        previewPanel.background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = settings.panelCornerDp * density
+            val base = ContextCompat.getColor(activity, R.color.panel_solid)
+            setColor(
+                Color.argb(
+                    (settings.panelOpacity * 255).roundToInt(),
+                    Color.red(base), Color.green(base), Color.blue(base)
+                )
+            )
+            setStroke((1.5f * density).toInt().coerceAtLeast(1), overlayAccent)
+        }
+        val parent = previewPanel.parent as? View
+        parent?.post {
+            if (destroyed) return@post
+            val available = parent.width - parent.paddingLeft - parent.paddingRight
+            if (available > 0) {
+                val target = (available * settings.panelWidthFraction).roundToInt()
+                if (previewPanel.layoutParams.width != target) {
+                    previewPanel.layoutParams = previewPanel.layoutParams.apply {
+                        width = target
+                    }
+                }
+            }
+        }
+        // 原文译文顺序与字号缩放。
+        val enFirst = settings.textOrder == 0
+        tvPreviewFirst.text = if (enFirst) "Knowledge is power." else "知识就是力量。"
+        tvPreviewSecond.text = if (enFirst) "知识就是力量。" else "Knowledge is power."
+        tvPreviewFirst.textSize = 16f * settings.panelFontScale
+        tvPreviewSecond.textSize = 15f * settings.panelFontScale
+        // 胶囊示意：高度随胶囊高（预览按 0.75 缩放），文案随按钮排版。
+        tvPreviewCapsule.layoutParams = tvPreviewCapsule.layoutParams.apply {
+            height = (settings.capsuleHeightDp * 0.75f * density).roundToInt()
+        }
+        tvPreviewCapsule.text = when (settings.buttonLayout) {
+            1 -> "朗读 · 开始记忆 · 背诵辅助\n刷新 · 收起 · 关闭"
+            2 -> "朗读 · 记忆 · 背诵 · 刷新 · 收起 · 关闭"
+            else -> "朗读 · 开始记忆 · 背诵辅助 · 刷新 · 收起 · 关闭"
+        }
+        tvPreviewCapsule.background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = 999f * density
+            setColor(Color.argb(36, Color.red(overlayAccent), Color.green(overlayAccent), Color.blue(overlayAccent)))
+            setStroke((1f * density).toInt().coerceAtLeast(1), overlayAccent)
+        }
+        // 悬浮球示意：直径随球大小（预览按 0.8 缩放），状态环用悬浮窗强调色。
+        val ballPx = (settings.ballSizeDp * 0.8f * density).roundToInt()
+        tvPreviewBall.layoutParams = tvPreviewBall.layoutParams.apply {
+            width = ballPx
+            height = ballPx
+        }
+        tvPreviewBall.background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(ContextCompat.getColor(activity, R.color.surface_2))
+            setStroke((2f * density).toInt().coerceAtLeast(1), overlayAccent)
+        }
+        tvPreviewMeta.text = "悬浮球 ${settings.ballSizeDp}dp · 面板 " +
+            "${(settings.panelWidthFraction * 100).roundToInt()}% · 圆角 " +
+            "${settings.panelCornerDp}dp · 不透明 " +
+            "${(settings.panelOpacity * 100).roundToInt()}%\n" +
+            "应用色 ${hexText(settings.accentColor)} · 悬浮窗色 ${hexText(overlayAccent)}" +
+            if (settings.overlayFollowApp) "（跟随）" else "（独立）"
     }
 
     // ------------------------------------------------------------------
@@ -497,6 +648,20 @@ class SettingsPageController(
                 enabled = !settings.overlayFollowApp
             )
             llOverlayPresets.alpha = if (settings.overlayFollowApp) 0.35f else 1f
+            // 色值输入框回填当前色（正在编辑时不打扰）；跟随时悬浮窗色值禁用。
+            if (!etAccentHex.hasFocus()) {
+                val text = hexText(settings.accentColor)
+                if (etAccentHex.text.toString() != text) etAccentHex.setText(text)
+            }
+            if (!etOverlayHex.hasFocus()) {
+                val text = hexText(settings.overlayAccentColor)
+                if (etOverlayHex.text.toString() != text) etOverlayHex.setText(text)
+            }
+            etOverlayHex.isEnabled = !settings.overlayFollowApp
+            etOverlayHex.alpha = if (settings.overlayFollowApp) 0.35f else 1f
+            btnApplyOverlayHex.isEnabled = !settings.overlayFollowApp
+            btnApplyOverlayHex.alpha = if (settings.overlayFollowApp) 0.35f else 1f
+            refreshPreview(settings)
             // 色相滑杆与十六进制标签跟随当前强调色（含预设色）。
             val hsv = FloatArray(3)
             Color.colorToHSV(settings.accentColor, hsv)
