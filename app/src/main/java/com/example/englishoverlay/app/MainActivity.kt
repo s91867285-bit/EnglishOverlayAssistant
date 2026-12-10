@@ -3,7 +3,9 @@ package com.example.englishoverlay.app
 import android.Manifest
 import android.app.Activity
 import android.app.StatusBarManager
+import android.content.ClipboardManager
 import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Typeface
@@ -22,7 +24,9 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.LinearLayout
 import android.widget.ImageView
 import android.widget.TextView
 import android.widget.Toast
@@ -38,15 +42,18 @@ import com.example.englishoverlay.ai.AIService
 import com.example.englishoverlay.common.AppState
 import com.example.englishoverlay.common.HighRefresh
 import com.example.englishoverlay.common.applyPressFeedback
-import com.example.englishoverlay.memory.MemoryLibraryActivity
+import com.example.englishoverlay.common.GlassCapsuleBar
+import com.example.englishoverlay.memory.MemoryLibraryController
 import com.example.englishoverlay.memory.MemoryRepository
 import com.example.englishoverlay.ocr.ScreenCaptureService
 import com.example.englishoverlay.overlay.OverlayService
 import com.example.englishoverlay.overlay.OverlayTileService
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.snackbar.Snackbar
+import java.util.Calendar
 import java.util.function.Consumer
-import com.example.englishoverlay.settings.AiSettingsActivity
+import com.example.englishoverlay.settings.AiSettingsController
+import com.example.englishoverlay.translation.TranslationService
 import com.example.englishoverlay.speech.SpeechHub
 import kotlinx.coroutines.launch
 
@@ -57,6 +64,14 @@ class MainActivity : AppCompatActivity() {
     private var memorySessionCount: Int? = null
     private var memoryItemCount: Int? = null
     private var windowBottomInset = 0
+
+    // ---- V5.6 底部玻璃胶囊导航：0主控 1记忆库 2工具 3AI设置 4说明 ----
+    private var currentPage = PAGE_HOME
+    private var memoryController: MemoryLibraryController? = null
+    private var aiController: AiSettingsController? = null
+    private var quickSourceText = ""
+    private var quickTranslation = ""
+    private var quickAiUsed = false
 
     /** 用户已点启动、正在等某一步权限结果，拿到后继续走启动流程。 */
     private var pendingStart = false
@@ -113,16 +128,10 @@ class MainActivity : AppCompatActivity() {
             continueStartFlow()
         }
         btnStop.setOnClickListener { stopAll() }
-        // 功能行容器沿用原按钮 ID，点击逻辑不变。
-        findViewById<View>(R.id.btnMemoryLibrary).setOnClickListener {
-            startActivity(Intent(this, MemoryLibraryActivity::class.java))
-            applySharedAxisTransition()
-        }
-        findViewById<View>(R.id.btnAiSettings).setOnClickListener {
-            startActivity(Intent(this, AiSettingsActivity::class.java))
-            applySharedAxisTransition()
-        }
+        // V5.6：记忆库/AI设置改为底部胶囊内嵌页；控制中心入口在说明页。
         findViewById<View>(R.id.btnAddTile).setOnClickListener { showTileBottomSheet() }
+        setupNavCapsule()
+        setupToolsPage()
 
         // 权限格「去授权」：走原有授权入口，但不进入启动流程（pendingStart 保持 false）。
         findViewById<View>(R.id.btnOverlayPermAction).setOnClickListener {
@@ -143,8 +152,6 @@ class MainActivity : AppCompatActivity() {
         // 深夜词典按下反馈：scale 0.98 + 提亮，120ms（替代原玻璃风按压）。
         btnStart.applyPressFeedback(cornerRadiusDp = 14f)
         btnStop.applyPressFeedback(cornerRadiusDp = 14f)
-        findViewById<View>(R.id.btnMemoryLibrary).applyPressFeedback()
-        findViewById<View>(R.id.btnAiSettings).applyPressFeedback()
         findViewById<View>(R.id.btnAddTile).applyPressFeedback()
         findViewById<View>(R.id.rowUsageHeader).applyPressFeedback()
 
@@ -235,6 +242,232 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         refreshStatus()
+        // 内嵌页回到前台时刷新（记忆库 AI 可用性、AI 设置状态）。
+        if (currentPage == PAGE_MEMORY) memoryController?.onResume()
+        if (currentPage == PAGE_AI) aiController?.onResume()
+    }
+
+    override fun onDestroy() {
+        memoryController?.onDestroy()
+        aiController?.onDestroy()
+        super.onDestroy()
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        // 内嵌页按返回先回主控，再按才退出。
+        if (currentPage != PAGE_HOME) {
+            showPage(PAGE_HOME)
+        } else {
+            @Suppress("DEPRECATION")
+            super.onBackPressed()
+        }
+    }
+
+    // ---- V5.6 底部玻璃胶囊导航 ----
+
+    private fun pageView(index: Int): View = findViewById(
+        when (index) {
+            PAGE_MEMORY -> R.id.pageMemory
+            PAGE_TOOLS -> R.id.pageTools
+            PAGE_AI -> R.id.pageAi
+            PAGE_GUIDE -> R.id.pageGuide
+            else -> R.id.pageHome
+        }
+    )
+
+    private fun setupNavCapsule() {
+        val capsule = findViewById<GlassCapsuleBar>(R.id.navCapsule)
+        capsule.persistentSelection = true
+        val navIds = intArrayOf(
+            R.id.navHome, R.id.navMemory, R.id.navTools, R.id.navAi, R.id.navGuide
+        )
+        navIds.forEachIndexed { index, id ->
+            findViewById<View>(id).setOnClickListener { showPage(index) }
+        }
+        capsule.post { capsule.setSelectedIndex(PAGE_HOME, animate = false) }
+        updateNavColors(PAGE_HOME)
+    }
+
+    /** 切换内嵌页：淡入+轻位移过渡，胶囊透镜弹簧联动（触发即时，不等动画）。 */
+    private fun showPage(index: Int) {
+        if (index == currentPage) {
+            findViewById<GlassCapsuleBar>(R.id.navCapsule).setSelectedIndex(index)
+            return
+        }
+        // 记忆库/AI设置首次进入才 inflate 内嵌（懒加载，启动不拖慢）。
+        if (index == PAGE_MEMORY) ensureMemoryPage()
+        if (index == PAGE_AI) ensureAiPage()
+        val from = pageView(currentPage)
+        val to = pageView(index)
+        val direction = if (index > currentPage) 1f else -1f
+        currentPage = index
+        from.visibility = View.GONE
+        to.visibility = View.VISIBLE
+        val density = resources.displayMetrics.density
+        to.alpha = 0f
+        to.translationX = direction * 24f * density
+        to.animate().alpha(1f).translationX(0f).setDuration(220).start()
+        findViewById<GlassCapsuleBar>(R.id.navCapsule).setSelectedIndex(index)
+        updateNavColors(index)
+        if (index == PAGE_MEMORY) memoryController?.onResume()
+        if (index == PAGE_AI) aiController?.onResume()
+        refreshStatus()
+    }
+
+    private fun updateNavColors(selected: Int) {
+        val iconIds = intArrayOf(
+            R.id.ivNavHome, R.id.ivNavMemory, R.id.ivNavTools, R.id.ivNavAi, R.id.ivNavGuide
+        )
+        val labelIds = intArrayOf(
+            R.id.tvNavHome, R.id.tvNavMemory, R.id.tvNavTools, R.id.tvNavAi, R.id.tvNavGuide
+        )
+        iconIds.forEachIndexed { i, id ->
+            findViewById<ImageView>(id).setColorFilter(
+                ContextCompat.getColor(
+                    this, if (i == selected) R.color.accent else R.color.text_2
+                )
+            )
+        }
+        labelIds.forEachIndexed { i, id ->
+            findViewById<TextView>(id).setTextColor(
+                ContextCompat.getColor(
+                    this, if (i == selected) R.color.accent else R.color.text_2
+                )
+            )
+        }
+    }
+
+    /** 记忆库内嵌：inflate 原布局 + 控制器，返回键回主控。 */
+    private fun ensureMemoryPage() {
+        if (memoryController != null) return
+        val container = findViewById<FrameLayout>(R.id.pageMemory)
+        val root = layoutInflater.inflate(
+            R.layout.activity_memory_library, container, false
+        )
+        container.addView(root)
+        memoryController = MemoryLibraryController(this, root) { showPage(PAGE_HOME) }
+    }
+
+    /** AI 设置内嵌：inflate 原布局 + 控制器，返回键回主控。 */
+    private fun ensureAiPage() {
+        if (aiController != null) return
+        val container = findViewById<FrameLayout>(R.id.pageAi)
+        val root = layoutInflater.inflate(
+            R.layout.activity_ai_settings, container, false
+        )
+        container.addView(root)
+        aiController = AiSettingsController(this, root) { showPage(PAGE_HOME) }
+    }
+
+    // ---- V5.6 工具页：快速朗读/翻译/存记忆 + AI 连接测试 ----
+
+    private fun setupToolsPage() {
+        val et = findViewById<EditText>(R.id.etQuickText)
+        val tvResult = findViewById<TextView>(R.id.tvQuickResult)
+        val btnSave = findViewById<Button>(R.id.btnQuickSave)
+        findViewById<Button>(R.id.btnQuickPaste).setOnClickListener {
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            val text = clipboard?.primaryClip
+                ?.takeIf { it.itemCount > 0 }
+                ?.getItemAt(0)?.coerceToText(this)?.toString()?.trim().orEmpty()
+            if (text.isEmpty()) {
+                toast("剪贴板里没有文字")
+            } else {
+                et.setText(text)
+                et.setSelection(text.length)
+                toast("已粘贴剪贴板内容")
+            }
+        }
+        findViewById<Button>(R.id.btnQuickSpeak).setOnClickListener {
+            val text = et.text?.toString()?.trim().orEmpty()
+            if (text.isEmpty()) {
+                toast("先输入或粘贴英文")
+            } else {
+                SpeechHub.init(this)
+                SpeechHub.manager.speak(text)
+            }
+        }
+        findViewById<Button>(R.id.btnQuickStop).setOnClickListener {
+            runCatching { SpeechHub.manager.stop() }
+        }
+        findViewById<Button>(R.id.btnQuickTranslate).setOnClickListener {
+            val text = et.text?.toString()?.trim().orEmpty()
+            if (text.isEmpty()) {
+                toast("先输入或粘贴英文")
+                return@setOnClickListener
+            }
+            tvResult.visibility = View.VISIBLE
+            tvResult.text = "翻译中…"
+            btnSave.visibility = View.GONE
+            lifecycleScope.launch {
+                val processed = runCatching {
+                    TranslationService.process(listOf(text))
+                }.getOrNull()
+                quickSourceText = text
+                quickTranslation = processed?.translation?.trim().orEmpty()
+                quickAiUsed = processed?.aiUsed == true
+                tvResult.text = when {
+                    processed == null -> "翻译失败，请重试"
+                    quickTranslation.isEmpty() ->
+                        "本地词典没查到译文（配置 AI 后可整句翻译）"
+                    else -> quickTranslation +
+                        if (quickAiUsed) "\n\n· AI 翻译" else "\n\n· 本地词典粗译"
+                }
+                btnSave.visibility =
+                    if (quickTranslation.isNotEmpty()) View.VISIBLE else View.GONE
+            }
+        }
+        btnSave.setOnClickListener {
+            if (quickSourceText.isEmpty() || quickTranslation.isEmpty()) return@setOnClickListener
+            btnSave.isEnabled = false
+            lifecycleScope.launch {
+                val ok = runCatching {
+                    val sessionId = MemoryRepository.startSession()
+                    MemoryRepository.addItem(
+                        sessionId = sessionId,
+                        original = quickSourceText,
+                        corrected = quickSourceText,
+                        translation = quickTranslation,
+                        aiProcessed = quickAiUsed,
+                        status = "DONE"
+                    )
+                    MemoryRepository.endSession(sessionId)
+                }.isSuccess
+                btnSave.isEnabled = true
+                toast(if (ok) "已存入记忆库" else "存入失败，请重试")
+                if (ok) btnSave.visibility = View.GONE
+            }
+        }
+        findViewById<Button>(R.id.btnAiTest).setOnClickListener {
+            val status = findViewById<TextView>(R.id.tvAiTestStatus)
+            val config = runCatching { AIService.config() }.getOrNull()
+            when {
+                config == null -> status.text = "AI 配置读取失败"
+                !config.enabled -> {
+                    status.text = "AI 未启用，点下方胶囊「AI设置」开启"
+                }
+                config.apiKey.isBlank() -> {
+                    status.text = "未配置 API Key，点下方胶囊「AI设置」填写"
+                }
+                else -> {
+                    status.text = "正在测试 ${config.provider.displayName}…"
+                    lifecycleScope.launch {
+                        val result = AIService.testConnection(config)
+                        status.text = result.fold(
+                            onSuccess = { "连接正常 · ${config.provider.displayName} / ${config.model}" },
+                            onFailure = { "连接失败：${it.message ?: "未知错误"}" }
+                        )
+                    }
+                }
+            }
+        }
+        listOf(
+            R.id.btnQuickPaste, R.id.btnQuickSpeak, R.id.btnQuickStop,
+            R.id.btnQuickTranslate, R.id.btnQuickSave, R.id.btnAiTest
+        ).forEach {
+            findViewById<Button>(it).applyPressFeedback(cornerRadiusDp = 14f)
+        }
     }
 
     /**
@@ -355,6 +588,7 @@ class MainActivity : AppCompatActivity() {
                     MemoryRepository.allItemsFlow().collect { items ->
                         memoryItemCount = items.size
                         refreshMemorySubtitle()
+                        refreshStats(items)
                     }
                 }
             }
@@ -362,10 +596,25 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun refreshMemorySubtitle() {
+        // V5.6 功能行已整合进底部胶囊，副标题视图不存在时跳过。
         val sessions = memorySessionCount ?: return
         val items = memoryItemCount ?: return
-        findViewById<TextView>(R.id.tvMemoryLibrarySubtitle)?.text =
-            "$sessions 个会话 · $items 条记录"
+        findViewById<TextView>(R.id.tvStatSessions)?.text = sessions.toString()
+    }
+
+    /** 工具页学习概览：总数/今日新增/会话数/待补全（真实数据）。 */
+    private fun refreshStats(items: List<com.example.englishoverlay.memory.MemoryItem>) {
+        val startOfToday = Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        findViewById<TextView>(R.id.tvStatTotal)?.text = items.size.toString()
+        findViewById<TextView>(R.id.tvStatToday)?.text =
+            items.count { it.createdAt >= startOfToday }.toString()
+        findViewById<TextView>(R.id.tvStatPending)?.text =
+            items.count { it.status == "PENDING" }.toString()
     }
 
     private fun refreshStatus() {
@@ -468,12 +717,6 @@ class MainActivity : AppCompatActivity() {
             else -> "${aiConfig.provider.displayName} / " +
                 "${aiConfig.model.ifBlank { "未填模型" }} · $aiStatusText"
         }
-        val aiSubtitle = when {
-            aiConfig == null -> "状态未知"
-            !aiConfig.enabled -> "未启用 · 本地词典粗译"
-            aiConfig.apiKey.isBlank() -> "${aiConfig.provider.displayName} · 未配置 API Key"
-            else -> "${aiConfig.provider.displayName} · $aiStatusText"
-        }
         bindStatusCell(
             dotId = R.id.dotAi,
             valueId = R.id.tvAiValue,
@@ -487,7 +730,6 @@ class MainActivity : AppCompatActivity() {
             },
             value = aiValue
         )
-        findViewById<TextView>(R.id.tvAiSettingsSubtitle).text = aiSubtitle
     }
 
     /** AiStatus 枚举 → 中文；未知值原样显示。 */
@@ -565,10 +807,23 @@ class MainActivity : AppCompatActivity() {
         val content = findViewById<View>(R.id.contentRoot)
         val baseTop = content.paddingTop
         val baseBottom = content.paddingBottom
-        ViewCompat.setOnApplyWindowInsetsListener(content) { view, insets ->
+        val root = findViewById<View>(R.id.rootFrame)
+        ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
             windowBottomInset = bars.bottom
-            view.updatePadding(top = baseTop + bars.top, bottom = baseBottom + bars.bottom)
+            content.updatePadding(top = baseTop + bars.top, bottom = baseBottom)
+            // 胶囊悬浮于手势条之上；内嵌页底部留白避开胶囊。
+            val density = resources.displayMetrics.density
+            val capsule = findViewById<View>(R.id.navCapsule)
+            (capsule.layoutParams as? FrameLayout.LayoutParams)?.let { params ->
+                params.bottomMargin = (14f * density).toInt() + bars.bottom
+                capsule.layoutParams = params
+            }
+            val pageBottomPad = (92f * density).toInt() + bars.bottom
+            findViewById<View>(R.id.pageMemory)
+                .updatePadding(bottom = pageBottomPad)
+            findViewById<View>(R.id.pageAi)
+                .updatePadding(bottom = pageBottomPad)
             insets
         }
     }
@@ -619,7 +874,7 @@ class MainActivity : AppCompatActivity() {
 
     /** 底部胶囊 Snackbar：surface_2 底 + outline 描边，替代手动添加磁贴的长 Toast。 */
     private fun showCapsuleSnackbar(message: String) {
-        val root = findViewById<View>(R.id.rootScroll)
+        val root = findViewById<View>(R.id.rootFrame)
         val snackbar = Snackbar.make(root, message, 6000)
         val density = resources.displayMetrics.density
         val capsule = GradientDrawable().apply {
@@ -650,6 +905,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     companion object {
+        private const val PAGE_HOME = 0
+        private const val PAGE_MEMORY = 1
+        private const val PAGE_TOOLS = 2
+        private const val PAGE_AI = 3
+        private const val PAGE_GUIDE = 4
         private const val PREFS_MAIN_UI = "main_ui"
         private const val KEY_USAGE_EXPANDED = "usage_expanded"
 

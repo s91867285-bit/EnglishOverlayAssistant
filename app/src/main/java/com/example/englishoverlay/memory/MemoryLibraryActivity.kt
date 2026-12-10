@@ -1,6 +1,6 @@
 package com.example.englishoverlay.memory
 
-import com.example.englishoverlay.common.applyLiquidGlassPress
+import com.example.englishoverlay.common.attachLiquidPress
 
 import android.os.Bundle
 import android.view.LayoutInflater
@@ -32,7 +32,46 @@ import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.launch
 
+/**
+ * 薄壳：独立打开时 setContentView 原布局并创建 [MemoryLibraryController]，
+ * 行为与改造前一致；主界面内嵌时直接 inflate 同一布局创建控制器即可。
+ */
 class MemoryLibraryActivity : AppCompatActivity() {
+
+    private var controller: MemoryLibraryController? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_memory_library)
+        controller = MemoryLibraryController(
+            this,
+            findViewById(android.R.id.content)
+        ) { finish() }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        controller?.onResume()
+    }
+
+    override fun onDestroy() {
+        controller?.onDestroy()
+        controller = null
+        super.onDestroy()
+    }
+}
+
+/**
+ * 记忆库控制器（可内嵌）：构造时完成原 MemoryLibraryActivity.onCreate 的全部初始化。
+ * @param activity 宿主 Activity（上下文 / lifecycleScope 来源）
+ * @param root 已 inflate 的 activity_memory_library 根视图（或其祖先容器）
+ * @param onBack 返回动作（独立打开时为 finish()，内嵌时由主界面切回）
+ */
+class MemoryLibraryController(
+    private val activity: AppCompatActivity,
+    private val root: View,
+    private val onBack: () -> Unit
+) {
 
     private lateinit var rvSessions: RecyclerView
     private lateinit var tvEmpty: TextView
@@ -49,30 +88,29 @@ class MemoryLibraryActivity : AppCompatActivity() {
     private var expansionInitialized = false
     private var busy = false
     private var searchQuery = ""
-    /** AI 是否可用（补全 pending 前提），onCreate/onResume 刷新。 */
+    /** AI 是否可用（补全 pending 前提），构造/onResume 刷新。 */
     private var aiAvailable = false
     private var autoCheckInFlight = false
 
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        setContentView(R.layout.activity_memory_library)
-        applyLiquidGlassPress()
+    init {
+        // 原 applyLiquidGlassPress()：遍历 root 内所有 Button 挂按压反馈。
+        attachLiquidPressToButtons(root)
 
-        rvSessions = findViewById(R.id.rvSessions)
-        tvEmpty = findViewById(R.id.tvEmpty)
-        llEmpty = findViewById(R.id.llEmpty)
-        tvEmptySteps = findViewById(R.id.tvEmptySteps)
-        findViewById<ImageButton>(R.id.btnBackLibrary).apply {
+        rvSessions = root.findViewById(R.id.rvSessions)
+        tvEmpty = root.findViewById(R.id.tvEmpty)
+        llEmpty = root.findViewById(R.id.llEmpty)
+        tvEmptySteps = root.findViewById(R.id.tvEmptySteps)
+        root.findViewById<ImageButton>(R.id.btnBackLibrary).apply {
             attachPressScale()
-            setOnClickListener { finish() }
+            setOnClickListener { onBack() }
         }
-        tvLibraryStatus = findViewById(R.id.tvLibraryStatus)
-        btnReprocessPending = findViewById(R.id.btnReprocessPending)
+        tvLibraryStatus = root.findViewById(R.id.tvLibraryStatus)
+        btnReprocessPending = root.findViewById(R.id.btnReprocessPending)
 
-        rvSessions.layoutManager = LinearLayoutManager(this)
+        rvSessions.layoutManager = LinearLayoutManager(activity)
         rvSessions.adapter = adapter
 
-        findViewById<Button>(R.id.btnClearAll).setOnClickListener {
+        root.findViewById<Button>(R.id.btnClearAll).setOnClickListener {
             if (sessions.isEmpty()) {
                 toast("记忆库已经是空的")
             } else {
@@ -81,7 +119,7 @@ class MemoryLibraryActivity : AppCompatActivity() {
                     "全部清空",
                     "将删除 ${sessions.size} 个会话、共 $total 条记录，且无法恢复。确定清空？"
                 ) {
-                    lifecycleScope.launch {
+                    activity.lifecycleScope.launch {
                         runCatching { MemoryRepository.clearAll() }
                             .onSuccess { toast("已清空记忆库") }
                             .onFailure { toast("清空失败：${it.message}") }
@@ -90,7 +128,7 @@ class MemoryLibraryActivity : AppCompatActivity() {
             }
         }
         btnReprocessPending.setOnClickListener { reprocessAllPending() }
-        findViewById<EditText>(R.id.etSearch).addTextChangedListener(object : TextWatcher {
+        root.findViewById<EditText>(R.id.etSearch).addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = Unit
             override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = Unit
             override fun afterTextChanged(s: Editable?) {
@@ -99,7 +137,7 @@ class MemoryLibraryActivity : AppCompatActivity() {
             }
         })
 
-        lifecycleScope.launch {
+        activity.lifecycleScope.launch {
             MemoryRepository.sessions().collect { list ->
                 sessions = list
                 if (!expansionInitialized && list.isNotEmpty()) {
@@ -110,7 +148,7 @@ class MemoryLibraryActivity : AppCompatActivity() {
                 rebuild()
             }
         }
-        lifecycleScope.launch {
+        activity.lifecycleScope.launch {
             MemoryRepository.allItemsFlow().collect { items ->
                 itemsBySession = items.groupBy { it.sessionId }
                     .mapValues { (_, v) -> v.sortedBy { it.createdAt } }
@@ -163,8 +201,8 @@ class MemoryLibraryActivity : AppCompatActivity() {
                 }
     }
 
-    override fun onResume() {
-        super.onResume()
+    /** 原 Activity onResume：刷新 AI 可用性、重建列表、自动补全 pending。内嵌时由宿主在切到本页时调用。 */
+    fun onResume() {
         refreshAiAvailable()
         rebuild()
         // 从 AI 设置页启用回来，自动补全待处理记录。
@@ -182,7 +220,7 @@ class MemoryLibraryActivity : AppCompatActivity() {
     private fun autoReprocessPending() {
         if (busy || !aiAvailable || autoCheckInFlight) return
         autoCheckInFlight = true
-        lifecycleScope.launch {
+        activity.lifecycleScope.launch {
             try {
                 val pending = runCatching { MemoryRepository.pendingItems() }
                     .getOrDefault(emptyList())
@@ -205,7 +243,7 @@ class MemoryLibraryActivity : AppCompatActivity() {
             "删除整组",
             "将删除该会话及其全部条目，且无法恢复。确定删除？"
         ) {
-            lifecycleScope.launch {
+            activity.lifecycleScope.launch {
                 runCatching { MemoryRepository.deleteSession(session.id) }
                     .onSuccess { toast("已删除该组") }
                     .onFailure { toast("删除失败：${it.message}") }
@@ -215,15 +253,15 @@ class MemoryLibraryActivity : AppCompatActivity() {
 
     /** 修改中英文对应：保存后背诵检索立即按新内容匹配/朗读。 */
     private fun editItem(item: MemoryItem) {
-        val dp = resources.displayMetrics.density
-        fun dialogInput(hintText: String, value: String) = EditText(this).apply {
+        val dp = activity.resources.displayMetrics.density
+        fun dialogInput(hintText: String, value: String) = EditText(activity).apply {
             hint = hintText
             setText(value)
             background = ContextCompat.getDrawable(
-                this@MemoryLibraryActivity, R.drawable.bg_input_selector
+                activity, R.drawable.bg_input_selector
             )
-            setTextColor(ContextCompat.getColor(this@MemoryLibraryActivity, R.color.text_1))
-            setHintTextColor(ContextCompat.getColor(this@MemoryLibraryActivity, R.color.text_3))
+            setTextColor(ContextCompat.getColor(activity, R.color.text_1))
+            setHintTextColor(ContextCompat.getColor(activity, R.color.text_3))
             textSize = 15f
             setPadding((14 * dp).toInt(), (12 * dp).toInt(), (14 * dp).toInt(), (12 * dp).toInt())
             layoutParams = LinearLayout.LayoutParams(
@@ -231,7 +269,7 @@ class MemoryLibraryActivity : AppCompatActivity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = (10 * dp).toInt() }
         }
-        val container = LinearLayout(this).apply {
+        val container = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             setPadding((24 * dp).toInt(), (8 * dp).toInt(), (24 * dp).toInt(), (4 * dp).toInt())
         }
@@ -241,7 +279,7 @@ class MemoryLibraryActivity : AppCompatActivity() {
         container.addView(etEnglish)
         container.addView(etChinese)
         container.addView(etAlias)
-        AlertDialog.Builder(this)
+        AlertDialog.Builder(activity)
             .setTitle("修改中英文对应")
             .setView(container)
             .setNegativeButton("取消", null)
@@ -253,7 +291,7 @@ class MemoryLibraryActivity : AppCompatActivity() {
                     toast("英文和中文都不能为空")
                     return@setPositiveButton
                 }
-                lifecycleScope.launch {
+                activity.lifecycleScope.launch {
                     runCatching {
                         MemoryRepository.updateItemPair(item.id, english, chinese, alias)
                     }
@@ -266,7 +304,7 @@ class MemoryLibraryActivity : AppCompatActivity() {
 
     private fun deleteItem(item: MemoryItem) {
         confirm("删除此条", "确定删除这条记忆？") {
-            lifecycleScope.launch {
+            activity.lifecycleScope.launch {
                 runCatching { MemoryRepository.deleteItem(item.id) }
                     .onSuccess { toast("已删除") }
                     .onFailure { toast("删除失败：${it.message}") }
@@ -287,7 +325,7 @@ class MemoryLibraryActivity : AppCompatActivity() {
         if (busy) return
         busy = true
         tvLibraryStatus.text = "AI 整理中…（原文不会被改动）"
-        lifecycleScope.launch {
+        activity.lifecycleScope.launch {
             val texts = items.map { it.correctedText.ifBlank { it.originalText } }
             val summary = runCatching { TranslationService.organize(texts) }.getOrNull()
             busy = false
@@ -313,7 +351,7 @@ class MemoryLibraryActivity : AppCompatActivity() {
         }
         busy = true
         tvLibraryStatus.text = "补翻译中…"
-        lifecycleScope.launch {
+        activity.lifecycleScope.launch {
             val ok = processOne(item)
             busy = false
             toast(if (ok) "补全完成" else "补全失败，可稍后再试或手动修改补中文")
@@ -325,7 +363,7 @@ class MemoryLibraryActivity : AppCompatActivity() {
         if (busy) return
         busy = true
         btnReprocessPending.isEnabled = false
-        lifecycleScope.launch {
+        activity.lifecycleScope.launch {
             val pending = runCatching { MemoryRepository.pendingItems() }
                 .getOrElse {
                     busy = false
@@ -389,16 +427,16 @@ class MemoryLibraryActivity : AppCompatActivity() {
     }
 
     private fun confirm(title: String, message: String, onOk: () -> Unit) {
-        val dialog = AlertDialog.Builder(this)
+        val dialog = AlertDialog.Builder(activity)
             .setTitle(title)
             .setMessage(message)
             .setNegativeButton("取消", null)
             .setPositiveButton("确定") { _, _ -> onOk() }
             .show()
         dialog.getButton(AlertDialog.BUTTON_POSITIVE)
-            ?.setTextColor(ContextCompat.getColor(this, R.color.danger))
+            ?.setTextColor(ContextCompat.getColor(activity, R.color.danger))
         dialog.getButton(AlertDialog.BUTTON_NEGATIVE)
-            ?.setTextColor(ContextCompat.getColor(this, R.color.text_2))
+            ?.setTextColor(ContextCompat.getColor(activity, R.color.text_2))
     }
 
     /** 按下轻缩 0.98、松手回弹，不消费触摸（点击照常触发）。 */
@@ -417,18 +455,26 @@ class MemoryLibraryActivity : AppCompatActivity() {
     private fun speakItem(item: MemoryItem) {
         val text = item.correctedText.ifBlank { item.originalText }.trim()
         if (text.isEmpty()) return
-        val manager = speech ?: SpeechManager(applicationContext).also { speech = it }
+        val manager = speech ?: SpeechManager(activity.applicationContext).also { speech = it }
         manager.speak(text)
     }
 
-    override fun onDestroy() {
+    /** 原 Activity onDestroy：停 TTS。内嵌时由宿主在销毁/移除本页时调用。 */
+    fun onDestroy() {
         speech?.shutdown()
         speech = null
-        super.onDestroy()
+    }
+
+    /** 与原 Activity.applyLiquidGlassPress 相同语义：只给 Button 挂 attachLiquidPress。 */
+    private fun attachLiquidPressToButtons(view: View) {
+        if (view is Button) view.attachLiquidPress()
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) attachLiquidPressToButtons(view.getChildAt(i))
+        }
     }
 
     private fun toast(message: String) {
-        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+        Toast.makeText(activity, message, Toast.LENGTH_LONG).show()
     }
 
     // ---- RecyclerView ----

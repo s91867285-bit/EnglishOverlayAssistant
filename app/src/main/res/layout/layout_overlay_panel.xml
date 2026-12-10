@@ -258,7 +258,7 @@
         </LinearLayout>
     </com.example.englishoverlay.overlay.MaxHeightScrollView>
 
-    <com.example.englishoverlay.overlay.GlassCapsuleBar
+    <com.example.englishoverlay.common.GlassCapsuleBar
         android:id="@+id/capsuleBar"
         android:layout_width="match_parent"
         android:layout_height="52dp"
@@ -372,5 +372,5 @@
                 android:textColor="#FF9EBB"
                 android:textSize="14sp" />
         </LinearLayout>
-    </com.example.englishoverlay.overlay.GlassCapsuleBar>
+    </com.example.englishoverlay.common.GlassCapsuleBar>
 </com.example.englishoverlay.overlay.GlassPanelLayout>
