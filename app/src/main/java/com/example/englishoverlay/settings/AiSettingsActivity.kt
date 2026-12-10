@@ -32,6 +32,7 @@ import com.example.englishoverlay.ai.AIConfigStore
 import com.example.englishoverlay.ai.AIProviderType
 import com.example.englishoverlay.ai.AIService
 import com.example.englishoverlay.common.AppState
+import com.example.englishoverlay.common.applyStatusBarTopInset
 import com.example.englishoverlay.ocr.OcrDebugActivity
 import java.util.Locale
 import kotlinx.coroutines.launch
@@ -47,6 +48,8 @@ class AiSettingsActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_ai_settings)
+        // 独立打开时标题避开状态栏；内嵌时由主界面给容器加同一 inset，不叠加。
+        findViewById<View>(android.R.id.content).applyStatusBarTopInset()
         controller = AiSettingsController(
             this,
             findViewById(android.R.id.content)

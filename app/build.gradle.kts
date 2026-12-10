@@ -2,7 +2,7 @@ plugins { id("com.android.application"); id("org.jetbrains.kotlin.android"); id(
 android {
  namespace = "com.example.englishoverlay"
  compileSdk = 35
- defaultConfig { applicationId = "com.example.englishoverlay"; minSdk = 23; targetSdk = 35; versionCode = 21; versionName = "21.0-v5.7" }
+ defaultConfig { applicationId = "com.example.englishoverlay"; minSdk = 23; targetSdk = 35; versionCode = 22; versionName = "22.0-v5.8" }
  buildFeatures { viewBinding = true }
  compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
  kotlinOptions { jvmTarget = "17" }

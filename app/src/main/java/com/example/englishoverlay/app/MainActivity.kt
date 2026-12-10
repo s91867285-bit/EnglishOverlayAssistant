@@ -912,28 +912,47 @@ class MainActivity : AppCompatActivity() {
 
     // ---- 视觉小工具 ----
 
-    /** 状态栏/手势条 inset：内容不被遮挡。 */
+    /**
+     * 状态栏/手势条 inset：五页统一避开系统栏，内容不被遮挡。
+     * V5.8：此前只有主控页 contentRoot 加了状态栏高度，记忆库/AI设置内嵌页
+     * 仅有布局自带的 12dp 顶部 padding，标题大字与状态栏时间重合；
+     * 工具/说明页同样未加。现在在根容器统一分发：三页内容根与记忆库/AI
+     * 容器都加上动态获取的 systemBars.top（各自原有 padding 作基准，
+     * 重复分发不累加）。记忆库/AI 容器在此加、其布局内部 12dp 保留，
+     * 独立 Activity 打开时由各自薄壳对 content 容器加同一 inset，
+     * 两条路径只走一条，不会出现双倍顶部空白。
+     */
     private fun applyWindowInsets() {
         val content = findViewById<View>(R.id.contentRoot)
-        val baseTop = content.paddingTop
         val baseBottom = content.paddingBottom
+        // 五页顶部目标与各自基准 padding（布局原值，捕获一次防累加）。
+        val topTargets = listOf(
+            content,
+            findViewById<View>(R.id.toolsContentRoot),
+            findViewById<View>(R.id.guideContentRoot),
+            findViewById<View>(R.id.pageMemory),
+            findViewById<View>(R.id.pageAi)
+        ).map { it to it.paddingTop }
+        val pageMemory = findViewById<View>(R.id.pageMemory)
+        val pageAi = findViewById<View>(R.id.pageAi)
+        val capsule = findViewById<View>(R.id.navCapsule)
         val root = findViewById<View>(R.id.rootFrame)
         ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
             windowBottomInset = bars.bottom
-            content.updatePadding(top = baseTop + bars.top, bottom = baseBottom)
+            topTargets.forEach { (view, baseTop) ->
+                view.updatePadding(top = baseTop + bars.top)
+            }
+            content.updatePadding(bottom = baseBottom)
             // 胶囊悬浮于手势条之上；内嵌页底部留白避开胶囊。
             val density = resources.displayMetrics.density
-            val capsule = findViewById<View>(R.id.navCapsule)
             (capsule.layoutParams as? FrameLayout.LayoutParams)?.let { params ->
                 params.bottomMargin = (14f * density).toInt() + bars.bottom
                 capsule.layoutParams = params
             }
             val pageBottomPad = (92f * density).toInt() + bars.bottom
-            findViewById<View>(R.id.pageMemory)
-                .updatePadding(bottom = pageBottomPad)
-            findViewById<View>(R.id.pageAi)
-                .updatePadding(bottom = pageBottomPad)
+            pageMemory.updatePadding(bottom = pageBottomPad)
+            pageAi.updatePadding(bottom = pageBottomPad)
             insets
         }
     }

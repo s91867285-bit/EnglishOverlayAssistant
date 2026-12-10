@@ -1,5 +1,6 @@
 package com.example.englishoverlay.memory
 
+import com.example.englishoverlay.common.applyStatusBarTopInset
 import com.example.englishoverlay.common.attachLiquidPress
 
 import android.os.Bundle
@@ -43,6 +44,8 @@ class MemoryLibraryActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_memory_library)
+        // 独立打开时标题避开状态栏；内嵌时由主界面给容器加同一 inset，不叠加。
+        findViewById<View>(android.R.id.content).applyStatusBarTopInset()
         controller = MemoryLibraryController(
             this,
             findViewById(android.R.id.content)
