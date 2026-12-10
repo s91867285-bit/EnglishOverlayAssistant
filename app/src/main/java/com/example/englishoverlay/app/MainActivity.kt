@@ -472,6 +472,26 @@ class MainActivity : AppCompatActivity() {
         navCapsule.onDragReverted = { revertDragPage() }
         navCapsule.onDragSettleFinished = { index -> onScrubSettleFinished(index) }
         navCapsule.onScrubInterrupted = { onScrubInterrupted() }
+        // V6.9 真折射：胶囊透镜采样其下方页面内容。只画六页（不画
+        // 胶囊自身防递归），clip 限定透镜区域靠快速剔除控成本；
+        // scrub 过渡中页面 alpha/translationX 手动复现，与屏幕一致。
+        val bgBaseColor = ContextCompat.getColor(this, R.color.bg_base)
+        navCapsule.backdropCapture = { canvas, clipLeft, clipTop, clipRight, clipBottom ->
+            canvas.clipRect(clipLeft, clipTop, clipRight, clipBottom)
+            canvas.drawColor(bgBaseColor)
+            canvas.translate(-navCapsule.left.toFloat(), -navCapsule.top.toFloat())
+            for (page in pageViews) {
+                if (page.visibility != View.VISIBLE) continue
+                val saved = canvas.save()
+                canvas.translate(page.translationX, page.translationY)
+                if (page.alpha < 0.999f) {
+                    canvas.saveLayerAlpha(
+                        null, (page.alpha * 255f).toInt().coerceIn(0, 255))
+                }
+                page.draw(canvas)
+                canvas.restoreToCount(saved)
+            }
+        }
         val navIds = intArrayOf(
             R.id.navHome, R.id.navMemory, R.id.navTools,
             R.id.navAi, R.id.navGuide, R.id.navSettings

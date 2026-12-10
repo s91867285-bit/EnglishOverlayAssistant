@@ -52,6 +52,7 @@ import androidx.core.graphics.ColorUtils
 import com.example.englishoverlay.R
 import com.example.englishoverlay.app.CaptureAuthActivity
 import com.example.englishoverlay.common.AiStatus
+import com.example.englishoverlay.common.LiquidGlassTuning
 import com.example.englishoverlay.common.AppSettings
 import com.example.englishoverlay.common.AppState
 import com.example.englishoverlay.common.Settings as SettingsData
@@ -2733,6 +2734,31 @@ class GlassPanelLayout @JvmOverloads constructor(
             canvas.drawPath(sheenPath, sheenPaint)
         }
         canvas.restore()
+        // V6.9 面板边缘色散模拟：悬浮窗拿不到其它 App 背景像素，
+        // 无法真折射；以细白边 + 红/蓝错位内描边模拟色散彩边
+        // （红外蓝内，与胶囊 shader 同向），静止常驻、零额外重绘。
+        val savedRimColor = rimPaint.color
+        val savedRimWidth = rimPaint.strokeWidth
+        rimPaint.strokeWidth = dpF(LiquidGlassTuning.RIM_WIDTH_DP)
+        rimPaint.color = Color.WHITE
+        rimPaint.alpha = (96f * glassAlphaScale).toInt()
+        rect.set(dpF(0.75f), dpF(0.75f), width - dpF(0.75f), height - dpF(0.75f))
+        canvas.drawRoundRect(rect, dpF(cornerRadiusDp), dpF(cornerRadiusDp), rimPaint)
+        rimPaint.strokeWidth = dpF(1f)
+        rimPaint.color = 0xFFFF8A7A.toInt()
+        rimPaint.alpha = (44f * glassAlphaScale).toInt()
+        rect.set(dpF(2.4f), dpF(2.4f), width - dpF(2.4f), height - dpF(2.4f))
+        canvas.drawRoundRect(
+            rect, dpF(cornerRadiusDp - 1.65f).coerceAtLeast(0f),
+            dpF(cornerRadiusDp - 1.65f).coerceAtLeast(0f), rimPaint)
+        rimPaint.color = 0xFF7AB8FF.toInt()
+        rimPaint.alpha = (44f * glassAlphaScale).toInt()
+        rect.set(dpF(3.8f), dpF(3.8f), width - dpF(3.8f), height - dpF(3.8f))
+        canvas.drawRoundRect(
+            rect, dpF(cornerRadiusDp - 3.05f).coerceAtLeast(0f),
+            dpF(cornerRadiusDp - 3.05f).coerceAtLeast(0f), rimPaint)
+        rimPaint.color = savedRimColor
+        rimPaint.strokeWidth = savedRimWidth
         // rimGlow 边缘发光（拖动速度越快越亮）
         if (rimGlow > 0.01f) {
             rect.set(dpF(0.75f), dpF(0.75f), width - dpF(0.75f), height - dpF(0.75f))

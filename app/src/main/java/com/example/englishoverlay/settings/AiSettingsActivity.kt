@@ -368,7 +368,7 @@ class AiSettingsController(
             AIConfigStore(activity).load().apiKey.isBlank()
         }
         // 未配置态用当前主题色（不用资源黄铜，换主题后刷新徽章不露黄铜）。
-        val (label, dot, color): Triple<String, Int, Int> = when {
+        val (label, dot, color) = when {
             keyBlank ->
                 Triple("未配置 Key", R.drawable.dot_accent, ThemeAccent.current.accent)
             switchAiEnabled.isChecked ->

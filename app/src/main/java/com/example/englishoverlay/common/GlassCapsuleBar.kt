@@ -1,6 +1,7 @@
 package com.example.englishoverlay.common
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
@@ -43,6 +44,14 @@ import kotlin.math.abs
  * 常驻，滑出/取消/互斥置灰段松手弹簧回当前选中段；按下待判定期间
  * 透镜保持在选中段，开始滑动后真跟手照旧。关闭时行为与原悬浮窗
  * 操作栏完全一致（透镜只在滑动/弹簧期间出现，落定后淡出）。
+ *
+ * V6.9 液态玻璃 2.0：透镜填充升级为 RuntimeShader SDF 折射 +
+ * RGB 色散 + 细白边（API 33+，见 [LiquidGlassRefraction]）。
+ * 设置 [backdropCapture] 时采样胶囊下方真实页面内容做真折射
+ * （应用内底部导航）；未设置时对程序化玻璃渐变做折射模拟
+ * （悬浮窗拿不到其它 App 像素，不假装真折射）。API <33、
+ * 低性能降级（lowFx）或 shader 失败回退原 Canvas 玻璃绘制。
+ * 吸附弹簧按视频校准 k=300/ζ=0.5，按压形变非等比 ζx=0.6/ζy=0.7。
  */
 class GlassCapsuleBar @JvmOverloads constructor(
     context: Context,
@@ -125,6 +134,41 @@ class GlassCapsuleBar @JvmOverloads constructor(
     /** 滑动判定/跨段震动反馈开关（默认开，与原行为一致；悬浮窗按设置关）。 */
     var hapticsEnabled: Boolean = true
 
+    /**
+     * 真折射背景采样回调（默认 null = 程序化渐变模拟，悬浮窗用）。
+     * 应用内设置后，透镜绘制前把胶囊下方页面内容画进背景位图：
+     * 参数为目标 Canvas（位图与胶囊同尺寸同坐标）与需采样区域
+     * （胶囊坐标系，含折射余量）。回调须零分配意识、只画背景层，
+     * 不得画胶囊自身（防递归）。采样只在动画帧/背景失效时发生，
+     * 静止零采样零重绘。页面内容大改（切页落定等）后调用
+     * [invalidateBackdrop] 刷新一帧。
+     */
+    var backdropCapture: ((Canvas, Float, Float, Float, Float) -> Unit)? = null
+        set(value) {
+            field = value
+            backdropDirty = true
+            invalidate()
+        }
+
+    /** 折射渲染器（API 33+ 可用；不可用时 drawLens 返回 false 回退）。 */
+    private val refraction = LiquidGlassRefraction(density)
+
+    /** 背景位图（与胶囊同尺寸，复用；尺寸变化重建）。 */
+    private var backdropBitmap: Bitmap? = null
+    private val backdropCanvas = Canvas()
+
+    /** 模拟用程序化渐变位图（无 backdropCapture 时，尺寸变化重建）。 */
+    private var proceduralBitmap: Bitmap? = null
+
+    /** 背景位图已失效，下次透镜绘制前重新采样一帧。 */
+    private var backdropDirty = true
+
+    /** 通知背景内容已变化（如切页落定），下帧透镜重新采样背景。 */
+    fun invalidateBackdrop() {
+        backdropDirty = true
+        if (lensAlpha > 0.01f) invalidateLens()
+    }
+
     /** 当前弹簧是否在驱动 scrub 过渡（仅滑动松手/回退/回选中段收尾）。 */
     private var scrubSpringActive = false
     private var longPressFired = false
@@ -152,8 +196,9 @@ class GlassCapsuleBar @JvmOverloads constructor(
     private var lensStretch = 1f
     private var highlightShift = 0f
 
-    /** 按下收缩反馈：触摸中趋向 0.97，松开回弹 1.0（帧循环平滑）。 */
+    /** 按下收缩反馈：滑动中弹簧趋向 0.94，松开过冲回弹 1.0（V6.9 k=300/ζ=0.5）。 */
     private var pressScale = 1f
+    private var pressScaleVelocity = 0f
 
     /** 按下长出因子：0.72 -> 1.0，滑块在手指处弹性长出。 */
     private var growFactor = 1f
@@ -167,7 +212,12 @@ class GlassCapsuleBar @JvmOverloads constructor(
     private var sliding = false
     private var pressIndex = -1       // 待判定按压段
     private var pressGlow = 0f        // 按压高光强度 0..1（平滑）
-    private var pressSegScale = 1f    // 被按段收缩（文字/图标强调）
+    // 被按段收缩（文字/图标强调）：V6.9 非等比弹簧形变 ζx=0.6/ζy=0.7
+    private var pressSegScale = 1f
+    private var pressSegScaleY = 1f
+    private var pressSegVelocityX = 0f
+    private var pressSegVelocityY = 0f
+    private val springOut = FloatArray(2)
     private var tapActive = false     // 点按扩散动画进行中
     private var tapIndex = -1
     private var tapProgress = 0f      // 0..1，约 340ms
@@ -365,6 +415,9 @@ class GlassCapsuleBar @JvmOverloads constructor(
     private fun resetBarPressScale() = applyBarPressScale(1f)
 
     init {
+        // 低性能降级初始判定（60Hz 设备/移除动画）：透镜回退 Canvas
+        // 玻璃、不跑折射 shader 与背景采样；DOWN 时再刷新一次。
+        lowFx = reducedMotion() || targetFps <= 60f
         setWillNotDraw(false)
         isClickable = true
         isFocusable = false
@@ -392,6 +445,9 @@ class GlassCapsuleBar @JvmOverloads constructor(
         )
         clipPath.reset()
         clipPath.addRoundRect(capsuleRect, h / 2f, h / 2f, Path.Direction.CW)
+        // 尺寸变化：背景/程序化位图失效，下次绘制按新尺寸重建采样
+        backdropDirty = true
+        proceduralBitmap = null
     }
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
@@ -530,12 +586,47 @@ class GlassCapsuleBar @JvmOverloads constructor(
     }
 
     /** 被按/被点段的文字图标缩放（变换不影响布局），变化小则不重复设置。 */
-    private fun applySegmentScale(index: Int, scale: Float) {
+    private fun applySegmentScale(index: Int, scale: Float) =
+        applySegmentScale(index, scale, scale)
+
+    /** 非等比缩放（V6.9 液态形变：横纵弹簧阻尼不同，节奏错开）。 */
+    private fun applySegmentScale(index: Int, scaleX: Float, scaleY: Float) {
         val v = segmentViews.getOrNull(index) ?: return
-        if (abs(v.scaleX - scale) > 0.0005f) {
-            v.scaleX = scale
-            v.scaleY = scale
-        }
+        if (abs(v.scaleX - scaleX) > 0.0005f) v.scaleX = scaleX
+        if (abs(v.scaleY - scaleY) > 0.0005f) v.scaleY = scaleY
+    }
+
+    /**
+     * 被按段非等比弹簧一步：scaleX ζ=0.6、scaleY ζ=0.7、k=300
+     * （视频开关/滑块形变参数），趋向 [target] 并应用到段视图。
+     */
+    private fun stepPressSegSpring(index: Int, target: Float, dtSec: Float) {
+        LiquidGlassMath.springStep(
+            pressSegScale, pressSegVelocityX, target,
+            LiquidGlassTuning.SPRING_STIFFNESS, LiquidGlassTuning.DEFORM_DAMPING_X,
+            dtSec, springOut
+        )
+        pressSegScale = springOut[0]
+        pressSegVelocityX = springOut[1]
+        LiquidGlassMath.springStep(
+            pressSegScaleY, pressSegVelocityY, target,
+            LiquidGlassTuning.SPRING_STIFFNESS, LiquidGlassTuning.DEFORM_DAMPING_Y,
+            dtSec, springOut
+        )
+        pressSegScaleY = springOut[0]
+        pressSegVelocityY = springOut[1]
+        applySegmentScale(index, pressSegScale, pressSegScaleY)
+    }
+
+    /** 透镜按压缩放弹簧一步：k=300、ζ=0.5（视频按钮按下参数）。 */
+    private fun stepPressScaleSpring(target: Float, dtSec: Float) {
+        LiquidGlassMath.springStep(
+            pressScale, pressScaleVelocity, target,
+            LiquidGlassTuning.SPRING_STIFFNESS, LiquidGlassTuning.SPRING_DAMPING_RATIO,
+            dtSec, springOut
+        )
+        pressScale = springOut[0]
+        pressScaleVelocity = springOut[1]
     }
 
     private fun resetSegmentScales() {
@@ -546,9 +637,59 @@ class GlassCapsuleBar @JvmOverloads constructor(
             }
         }
         pressSegScale = 1f
+        pressSegScaleY = 1f
+        pressSegVelocityX = 0f
+        pressSegVelocityY = 0f
     }
 
     // ---------------- 绘制（零分配） ----------------
+
+    /**
+     * 准备折射采样位图：有 [backdropCapture] 时采样胶囊下方真实
+     * 页面（真折射，只在动画帧或背景失效时采样，静止复用上一帧）；
+     * 无回调时用程序化玻璃渐变（模拟）。位图与胶囊同尺寸复用，
+     * 尺寸变化才重建。失败返回 null，调用方回退 Canvas 玻璃。
+     */
+    private fun prepareBackdropBitmap(): Bitmap? {
+        if (width == 0 || height == 0) return null
+        val capture = backdropCapture
+        if (capture == null) {
+            var bitmap = proceduralBitmap
+            if (bitmap == null || bitmap.width != width || bitmap.height != height) {
+                bitmap = LiquidGlassRefraction.createProceduralBackdrop(width, height)
+                proceduralBitmap = bitmap
+            }
+            return bitmap
+        }
+        var bitmap = backdropBitmap
+        if (bitmap == null || bitmap.width != width || bitmap.height != height) {
+            bitmap = runCatching {
+                Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            }.getOrNull() ?: return null
+            backdropBitmap = bitmap
+            backdropDirty = true
+        }
+        if (frameLoopRunning || backdropDirty) {
+            // 只采样透镜区域 + 折射/色散余量，页面大层级靠 clip 快速剔除
+            val margin = dpF(
+                LiquidGlassTuning.REFRACTION_DP + LiquidGlassTuning.DISPERSION_DP + 2f)
+            backdropCanvas.setBitmap(bitmap)
+            val saved = backdropCanvas.save()
+            runCatching {
+                capture(
+                    backdropCanvas,
+                    (lensRect.left - margin).coerceAtLeast(0f),
+                    (lensRect.top - margin).coerceAtLeast(0f),
+                    (lensRect.right + margin).coerceAtMost(width.toFloat()),
+                    (lensRect.bottom + margin).coerceAtMost(height.toFloat())
+                )
+            }
+            backdropCanvas.restoreToCount(saved)
+            backdropCanvas.setBitmap(null)
+            backdropDirty = false
+        }
+        return bitmap
+    }
 
     override fun onDraw(canvas: Canvas) {
         val frameStartNanos = if (animationHint.isActive) System.nanoTime() else 0L
@@ -655,17 +796,31 @@ class GlassCapsuleBar @JvmOverloads constructor(
             if (glowPaint.alpha > 0) {
                 canvas.drawRoundRect(lensRect, lensH / 2f, lensH / 2f, glowPaint)
             }
-            lensGradient?.let { gradient ->
-                gradientMatrix.setScale(1f, lensH)
-                gradientMatrix.postTranslate(lensRect.left, lensTop)
-                gradient.setLocalMatrix(gradientMatrix)
-                lensPaint.shader = gradient
+            // V6.9 折射透镜：SDF 折射+色散+细白边 shader 填充；
+            // API<33/lowFx/shader 失败回退原渐变玻璃填充。
+            var refractionDrawn = false
+            if (!lowFx && refraction.isAvailable) {
+                val backdrop = prepareBackdropBitmap()
+                if (backdrop != null) {
+                    refractionDrawn = refraction.drawLens(
+                        canvas, lensRect, lensH / 2f, a, Color.WHITE, backdrop)
+                }
             }
-            lensPaint.alpha = (a * 255f).toInt()
-            canvas.drawRoundRect(lensRect, lensH / 2f, lensH / 2f, lensPaint)
-            lensPaint.shader = null
-            // 高光斑：透镜上部椭圆亮斑，横移 = highlightShift（随速度大幅移动）
-            highlightPaint.alpha = if (lowFx) 0 else (a * 84f).toInt()
+            if (!refractionDrawn) {
+                lensGradient?.let { gradient ->
+                    gradientMatrix.setScale(1f, lensH)
+                    gradientMatrix.postTranslate(lensRect.left, lensTop)
+                    gradient.setLocalMatrix(gradientMatrix)
+                    lensPaint.shader = gradient
+                }
+                lensPaint.alpha = (a * 255f).toInt()
+                canvas.drawRoundRect(lensRect, lensH / 2f, lensH / 2f, lensPaint)
+                lensPaint.shader = null
+            }
+            // 高光斑：透镜上部椭圆亮斑，横移 = highlightShift（随速度大幅移动）；
+            // shader 已含顶部高光，折射路径下斑光减半避免过曝。
+            highlightPaint.alpha = if (lowFx) 0 else
+                (a * if (refractionDrawn) 42f else 84f).toInt()
             val spotHalf = lensRect.width() * 0.30f
             val spotCx = (lensRect.centerX() + highlightShift)
                 .coerceIn(lensRect.left + spotHalf, lensRect.right - spotHalf)
@@ -674,16 +829,19 @@ class GlassCapsuleBar @JvmOverloads constructor(
                 spotCx + spotHalf, lensTop + lensH * 0.42f
             )
             canvas.drawOval(segRect, highlightPaint)
-            lensRimPaint.alpha = (a * 235f).toInt()
+            // 外圈细描边：shader 路径已有 1.5dp 白边，描边减淡只留主题色；
+            // 回退路径保持原 235 强度。
+            lensRimPaint.alpha = (a * if (refractionDrawn) 120f else 235f).toInt()
             canvas.drawRoundRect(lensRect, lensH / 2f, lensH / 2f, lensRimPaint)
             if (!lowFx) {
-                // 边缘折射：顶部亮弧 + 底部焦散弧（椭圆弧线，随透镜形变）
+                // 边缘折射弧：顶部亮弧 + 底部焦散弧（随透镜形变）；
+                // shader 路径下色散已在像素级完成，弧光减半作速度反馈。
                 val arcInset = dpF(1.5f)
                 segRect.set(lensRect.left + arcInset, lensRect.top + arcInset,
                     lensRect.right - arcInset, lensRect.bottom - arcInset)
-                lensRimPaint.alpha = (a * 170f).toInt()
+                lensRimPaint.alpha = (a * if (refractionDrawn) 85f else 170f).toInt()
                 canvas.drawArc(segRect, 195f, 150f, false, lensRimPaint)
-                lensRimPaint.alpha = (a * 80f).toInt()
+                lensRimPaint.alpha = (a * if (refractionDrawn) 40f else 80f).toInt()
                 canvas.drawArc(segRect, 25f, 130f, false, lensRimPaint)
             }
         }
@@ -718,7 +876,9 @@ class GlassCapsuleBar @JvmOverloads constructor(
         lensStretch = 1f
         highlightShift = 0f
         pressScale = 1f
+        pressScaleVelocity = 0f
         growFactor = 1f
+        backdropDirty = true
         invalidateLens()
     }
 
@@ -854,8 +1014,8 @@ class GlassCapsuleBar @JvmOverloads constructor(
             // 滑块不长出、不移动；上一轮残留滑块快速淡出。
             // 常驻模式例外：透镜保持在选中段可见不淡出（DOWN 已定位）。
             pressGlow = smooth(pressGlow, 1f, 20f)
-            pressSegScale = smooth(pressSegScale, 0.94f, 20f)
-            applySegmentScale(pressIndex, pressSegScale)
+            // V6.9 非等比弹簧形变：横 ζ=0.6 / 纵 ζ=0.7 趋向 0.94
+            stepPressSegSpring(pressIndex, 0.94f, dtSec)
             // V5.7 点按/待判定：胶囊整体轻微收缩（触摸反馈）
             applyBarPressScale(smooth(barPressScale, 0.99f, 18f))
             if (!persistentSelection && lensAlpha > 0.01f) {
@@ -867,13 +1027,19 @@ class GlassCapsuleBar @JvmOverloads constructor(
             // 置灰段长按提示未触发前不收敛停帧（需等满 500ms 触发一次）。
             val longPressPending = isDisabled(pressIndex) && !longPressFired
             if (!longPressPending &&
-                pressGlow > 0.998f && pressSegScale < 0.941f &&
+                pressGlow > 0.998f &&
+                abs(pressSegScale - 0.94f) < 0.002f &&
+                abs(pressSegScaleY - 0.94f) < 0.002f &&
+                abs(pressSegVelocityX) < 0.02f && abs(pressSegVelocityY) < 0.02f &&
                 barPressScale < 0.9905f &&
                 (persistentSelection || lensAlpha <= 0.01f)
             ) {
                 pressGlow = 1f
                 pressSegScale = 0.94f
-                applySegmentScale(pressIndex, pressSegScale)
+                pressSegScaleY = 0.94f
+                pressSegVelocityX = 0f
+                pressSegVelocityY = 0f
+                applySegmentScale(pressIndex, pressSegScale, pressSegScaleY)
                 applyBarPressScale(0.99f)
                 if (!persistentSelection) lensAlpha = 0f
                 invalidateSegment(pressIndex)
@@ -890,10 +1056,9 @@ class GlassCapsuleBar @JvmOverloads constructor(
             // 滑动中：按压反馈退场，段缩放回 1，滑块真跟手（V4.4）
             applyBarPressScale(smooth(barPressScale, 0.995f, 14f))
             pressGlow = smooth(pressGlow, 0f, 20f)
-            pressSegScale = smooth(pressSegScale, 1f, 20f)
-            applySegmentScale(pressIndex, pressSegScale)
+            stepPressSegSpring(pressIndex, 1f, dtSec)
             lensAlpha = smooth(lensAlpha, 1f, 22f)
-            pressScale = smooth(pressScale, 0.94f, 18f) // V4.6 按压缩小
+            stepPressScaleSpring(0.94f, dtSec) // V6.9 按压弹簧 k=300/ζ=0.5
             growFactor = smooth(growFactor, 1f, 16f)
             // 拉伸/高光向当前手指速度目标平滑；手指停住时速度归零自然恢复
             lensStretch = smooth(lensStretch, stretchForVelocity(fingerVelocityX), 14f)
@@ -907,16 +1072,23 @@ class GlassCapsuleBar @JvmOverloads constructor(
             // 下一个 MOVE 在 onTouchEvent 里唤醒，透镜位置本就由 MOVE 决定。
             if (abs(fingerVelocityX) < 1f &&
                 pressGlow <= 0.002f && abs(pressSegScale - 1f) < 0.002f &&
+                abs(pressSegScaleY - 1f) < 0.002f &&
+                abs(pressSegVelocityX) < 0.02f && abs(pressSegVelocityY) < 0.02f &&
                 lensAlpha > 0.998f && abs(pressScale - 0.94f) < 0.002f &&
+                abs(pressScaleVelocity) < 0.02f &&
                 abs(growFactor - 1f) < 0.002f &&
                 abs(lensStretch - 1f) < 0.002f && abs(highlightShift) < 0.5f &&
                 abs(barPressScale - 0.995f) < 0.001f
             ) {
                 pressGlow = 0f
                 pressSegScale = 1f
-                applySegmentScale(pressIndex, pressSegScale)
+                pressSegScaleY = 1f
+                pressSegVelocityX = 0f
+                pressSegVelocityY = 0f
+                applySegmentScale(pressIndex, pressSegScale, pressSegScaleY)
                 lensAlpha = 1f
                 pressScale = 0.94f
+                pressScaleVelocity = 0f
                 growFactor = 1f
                 lensStretch = 1f
                 highlightShift = 0f
@@ -932,7 +1104,7 @@ class GlassCapsuleBar @JvmOverloads constructor(
             return
         }
 
-        pressScale = smooth(pressScale, 1f, 16f)
+        stepPressScaleSpring(1f, dtSec) // 松手弹簧过冲回弹
         growFactor = smooth(growFactor, 1f, 16f)
         // 松手胶囊收缩回弹（点按过冲在 stepTapAnimation 内接管）
         if (!tapActive) applyBarPressScale(smooth(barPressScale, 1f, 16f))
@@ -1026,6 +1198,7 @@ class GlassCapsuleBar @JvmOverloads constructor(
     private fun stepTapAnimation(dtSec: Float) {
         tapProgress += dtSec / 0.34f
         val p = tapProgress.coerceIn(0f, 1f)
+        // V6.9 非等比回弹：横向过冲 1.035、纵向过冲 1.02，节奏错开
         pressSegScale = if (p < 0.4f) {
             val t = p / 0.4f
             0.94f + (1.035f - 0.94f) * (1f - (1f - t) * (1f - t))
@@ -1033,7 +1206,16 @@ class GlassCapsuleBar @JvmOverloads constructor(
             val t = (p - 0.4f) / 0.6f
             1.035f + (1f - 1.035f) * t * t
         }
-        applySegmentScale(tapIndex, pressSegScale)
+        pressSegScaleY = if (p < 0.4f) {
+            val t = p / 0.4f
+            0.94f + (1.02f - 0.94f) * (1f - (1f - t) * (1f - t))
+        } else {
+            val t = (p - 0.4f) / 0.6f
+            1.02f + (1f - 1.02f) * t * t
+        }
+        pressSegVelocityX = 0f
+        pressSegVelocityY = 0f
+        applySegmentScale(tapIndex, pressSegScale, pressSegScaleY)
         // V5.7 胶囊整体过冲回弹：0.99 收缩 -> 1.006 过冲 -> 1.0
         applyBarPressScale(
             if (p < 0.4f) {
@@ -1063,12 +1245,15 @@ class GlassCapsuleBar @JvmOverloads constructor(
 
     /**
      * 弹簧吸附一帧：a = k*(target-x) - c*v，半隐式欧拉积分。
-     * k=484（omega=22rad/s），阻尼比 0.72 -> c=31.7，轻微过冲的液态回弹。
+     * V6.9 按视频校准 k=300（omega≈17.3rad/s）、阻尼比 ζ=0.5
+     * -> c=2ζ√k≈17.3。较旧 k=484/ζ=0.72 落定略慢、过冲更明显，
+     * 液态感更强；松手即时触发不受影响（触发先于弹簧）。
      * 落定：常驻模式透镜 lensAlpha=1 常驻显示不淡出；否则保持一小段时间再淡出。
      */
     private fun stepSpring(dtSec: Float) {
-        val stiffness = 484f
-        val damping = 31.7f
+        val stiffness = LiquidGlassTuning.SPRING_STIFFNESS
+        val damping = LiquidGlassMath.dampingCoefficient(
+            stiffness, LiquidGlassTuning.SPRING_DAMPING_RATIO)
         val accel = stiffness * (springTargetX - lensCenterX) - damping * springVelocity
         springVelocity += accel * dtSec
         lensCenterX += springVelocity * dtSec
@@ -1087,6 +1272,7 @@ class GlassCapsuleBar @JvmOverloads constructor(
             lensCenterX = springTargetX
             lensWidth = springTargetWidth
             springVelocity = 0f
+            backdropDirty = true // 落定后背景采样刷新一帧（页面已切完）
             if (persistentSelection) {
                 fadeActive = false
                 lensAlpha = 1f
