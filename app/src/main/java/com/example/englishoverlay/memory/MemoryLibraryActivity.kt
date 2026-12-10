@@ -48,7 +48,8 @@ class MemoryLibraryActivity : AppCompatActivity() {
         findViewById<View>(android.R.id.content).applyStatusBarTopInset()
         controller = MemoryLibraryController(
             this,
-            findViewById(android.R.id.content)
+            findViewById(android.R.id.content),
+            showBackButton = true
         ) { finish() }
     }
 
@@ -68,11 +69,14 @@ class MemoryLibraryActivity : AppCompatActivity() {
  * 记忆库控制器（可内嵌）：构造时完成原 MemoryLibraryActivity.onCreate 的全部初始化。
  * @param activity 宿主 Activity（上下文 / lifecycleScope 来源）
  * @param root 已 inflate 的 activity_memory_library 根视图（或其祖先容器）
+ * @param showBackButton 是否显示返回箭头：内嵌同级 Tab 时 false（大标题与主控/工具/说明同级，
+ * 系统返回键由主界面处理回主控）；独立 Activity 打开时 true（二级页）。
  * @param onBack 返回动作（独立打开时为 finish()，内嵌时由主界面切回）
  */
 class MemoryLibraryController(
     private val activity: AppCompatActivity,
     private val root: View,
+    private val showBackButton: Boolean = false,
     private val onBack: () -> Unit
 ) {
 
@@ -83,6 +87,10 @@ class MemoryLibraryController(
     private var speech: SpeechManager? = null
     private lateinit var tvLibraryStatus: TextView
     private lateinit var btnReprocessPending: Button
+    private lateinit var btnClearAll: Button
+    /** 最近一次 rebuild 的记录/待补全数，驱动顶部操作按钮可用状态。 */
+    private var lastTotalItems = 0
+    private var lastPendingCount = 0
     private val adapter = SessionAdapter()
 
     private var sessions: List<MemorySession> = emptyList()
@@ -111,16 +119,28 @@ class MemoryLibraryController(
         llEmpty = root.findViewById(R.id.llEmpty)
         tvEmptySteps = root.findViewById(R.id.tvEmptySteps)
         root.findViewById<ImageButton>(R.id.btnBackLibrary).apply {
+            visibility = if (showBackButton) View.VISIBLE else View.GONE
             attachPressScale()
             setOnClickListener { onBack() }
         }
+        // 内嵌时标题贴齐左边缘与其它 Tab 大标题同位置；独立打开时与返回箭头留 2dp 间距。
+        root.findViewById<View>(R.id.llLibraryTitle).let { title ->
+            (title.layoutParams as? ViewGroup.MarginLayoutParams)?.let { lp ->
+                lp.marginStart =
+                    if (showBackButton) (2 * activity.resources.displayMetrics.density).toInt() else 0
+                title.layoutParams = lp
+            }
+        }
         tvLibraryStatus = root.findViewById(R.id.tvLibraryStatus)
         btnReprocessPending = root.findViewById(R.id.btnReprocessPending)
+        btnClearAll = root.findViewById(R.id.btnClearAll)
+        // 数据未加载前先禁用，避免空状态下危险操作可点；首轮 rebuild 后按真实数据刷新。
+        refreshActionStates()
 
         rvSessions.layoutManager = LinearLayoutManager(activity)
         rvSessions.adapter = adapter
 
-        root.findViewById<Button>(R.id.btnClearAll).setOnClickListener {
+        btnClearAll.setOnClickListener {
             if (sessions.isEmpty()) {
                 toast("记忆库已经是空的")
             } else {
@@ -218,6 +238,9 @@ class MemoryLibraryController(
         val totalItems = itemsBySession.values.sumOf { it.size }
         val pending = itemsBySession.values.flatten()
             .count { it.status != MemoryItem.STATUS_DONE || it.translation.isBlank() }
+        lastTotalItems = totalItems
+        lastPendingCount = pending
+        refreshActionStates()
         tvLibraryStatus.text =
             "共 ${sessions.size} 个会话、$totalItems 条记录" +
                 if (pending > 0) {
@@ -227,6 +250,21 @@ class MemoryLibraryController(
                 } else {
                     ""
                 }
+    }
+
+    /**
+     * 顶部操作按钮可用状态随数据实时更新：无待补全时「补全待处理」置灰不可点，
+     * 无任何记录时「全部清空」置灰不可点；忙碌（补全/整理中）时两者都禁用防并发。
+     * 样式无禁用态配色，用 alpha 置灰表达。
+     */
+    private fun refreshActionStates() {
+        if (!::btnReprocessPending.isInitialized || !::btnClearAll.isInitialized) return
+        val canReprocess = !busy && lastPendingCount > 0
+        btnReprocessPending.isEnabled = canReprocess
+        btnReprocessPending.alpha = if (canReprocess) 1f else 0.35f
+        val canClear = !busy && lastTotalItems > 0
+        btnClearAll.isEnabled = canClear
+        btnClearAll.alpha = if (canClear) 1f else 0.35f
     }
 
     /** 原 Activity onResume：刷新 AI 可用性、重建列表、自动补全 pending。内嵌时由宿主在切到本页时调用。 */
@@ -353,11 +391,13 @@ class MemoryLibraryController(
         }
         if (busy) return
         busy = true
+        refreshActionStates()
         tvLibraryStatus.text = "AI 整理中…（原文不会被改动）"
         activity.lifecycleScope.launch {
             val texts = items.map { it.correctedText.ifBlank { it.originalText } }
             val summary = runCatching { TranslationService.organize(texts) }.getOrNull()
             busy = false
+            refreshActionStates()
             if (summary.isNullOrBlank()) {
                 toast("整理失败：AI 未启用、未配置 Key 或网络异常。原文未被改动。")
                 rebuild()
@@ -379,10 +419,12 @@ class MemoryLibraryController(
             return
         }
         busy = true
+        refreshActionStates()
         tvLibraryStatus.text = "补翻译中…"
         activity.lifecycleScope.launch {
             val ok = processOne(item)
             busy = false
+            refreshActionStates()
             toast(if (ok) "补全完成" else "补全失败，可稍后再试或手动修改补中文")
             rebuild()
         }
@@ -391,18 +433,19 @@ class MemoryLibraryController(
     private fun reprocessAllPending(auto: Boolean = false) {
         if (busy) return
         busy = true
-        btnReprocessPending.isEnabled = false
+        refreshActionStates()
         activity.lifecycleScope.launch {
             val pending = runCatching { MemoryRepository.pendingItems() }
                 .getOrElse {
                     busy = false
-                    btnReprocessPending.isEnabled = true
+                    refreshActionStates()
                     toast("读取待补全条目失败：${it.message}")
                     return@launch
                 }
             if (pending.isEmpty()) {
                 busy = false
-                btnReprocessPending.isEnabled = true
+                lastPendingCount = 0
+                refreshActionStates()
                 if (!auto) toast("没有待补全条目")
                 return@launch
             }
@@ -413,7 +456,7 @@ class MemoryLibraryController(
                 if (processOne(item)) done++
             }
             busy = false
-            btnReprocessPending.isEnabled = true
+            refreshActionStates()
             toast("补全完成：成功 $done/${pending.size} 条")
             rebuild()
         }

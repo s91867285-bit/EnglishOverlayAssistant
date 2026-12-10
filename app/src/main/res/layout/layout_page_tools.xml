@@ -66,6 +66,8 @@
 
                     <TextView
                         android:id="@+id/tvStatTotal"
+                        android:maxLines="1"
+                        android:singleLine="true"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:fontFamily="sans-serif-medium"
@@ -77,6 +79,8 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="2dp"
+                        android:maxLines="1"
+                        android:singleLine="true"
                         android:text="记忆总数"
                         android:textColor="@color/text_2"
                         android:textSize="12sp" />
@@ -91,6 +95,8 @@
 
                     <TextView
                         android:id="@+id/tvStatToday"
+                        android:maxLines="1"
+                        android:singleLine="true"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:fontFamily="sans-serif-medium"
@@ -102,6 +108,8 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="2dp"
+                        android:maxLines="1"
+                        android:singleLine="true"
                         android:text="今日新增"
                         android:textColor="@color/text_2"
                         android:textSize="12sp" />
@@ -116,6 +124,8 @@
 
                     <TextView
                         android:id="@+id/tvStatSessions"
+                        android:maxLines="1"
+                        android:singleLine="true"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:fontFamily="sans-serif-medium"
@@ -127,6 +137,8 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="2dp"
+                        android:maxLines="1"
+                        android:singleLine="true"
                         android:text="会话数"
                         android:textColor="@color/text_2"
                         android:textSize="12sp" />
@@ -141,6 +153,8 @@
 
                     <TextView
                         android:id="@+id/tvStatPending"
+                        android:maxLines="1"
+                        android:singleLine="true"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:fontFamily="sans-serif-medium"
@@ -152,6 +166,8 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="2dp"
+                        android:maxLines="1"
+                        android:singleLine="true"
                         android:text="待补全"
                         android:textColor="@color/text_2"
                         android:textSize="12sp" />

@@ -52,7 +52,8 @@ class AiSettingsActivity : AppCompatActivity() {
         findViewById<View>(android.R.id.content).applyStatusBarTopInset()
         controller = AiSettingsController(
             this,
-            findViewById(android.R.id.content)
+            findViewById(android.R.id.content),
+            showBackButton = true
         ) { finish() }
     }
 
@@ -74,11 +75,14 @@ class AiSettingsActivity : AppCompatActivity() {
  * 方便宿主无条件转发；表单状态随 root 视图存活，宿主保留 root 即可保留未保存输入。
  * @param activity 宿主 Activity（上下文 / lifecycleScope 来源）
  * @param root 已 inflate 的 activity_ai_settings 根视图（或其祖先容器）
+ * @param showBackButton 是否显示返回箭头：内嵌同级 Tab 时 false（大标题与主控/工具/说明同级，
+ * 系统返回键由主界面处理回主控）；独立 Activity 打开时 true（二级页）。
  * @param onBack 返回动作（独立打开时为 finish()，内嵌时由主界面切回）
  */
 class AiSettingsController(
     private val activity: AppCompatActivity,
     private val root: View,
+    private val showBackButton: Boolean = false,
     private val onBack: () -> Unit
 ) {
 
@@ -103,6 +107,7 @@ class AiSettingsController(
     private lateinit var tvTemperature: TextView
     private lateinit var switchAiEnabled: SwitchCompat
     private lateinit var btnTestConnection: Button
+    private lateinit var btnClearKey: Button
     private lateinit var tvAiTestResult: TextView
     private lateinit var tvCurrentModel: TextView
     private lateinit var tvAiStatus: TextView
@@ -128,6 +133,7 @@ class AiSettingsController(
         tvTemperature = root.findViewById(R.id.tvTemperature)
         switchAiEnabled = root.findViewById(R.id.switchAiEnabled)
         btnTestConnection = root.findViewById(R.id.btnTestConnection)
+        btnClearKey = root.findViewById(R.id.btnClearKey)
         tvAiTestResult = root.findViewById(R.id.tvAiTestResult)
         tvCurrentModel = root.findViewById(R.id.tvCurrentModel)
         tvAiStatus = root.findViewById(R.id.tvAiStatus)
@@ -183,7 +189,7 @@ class AiSettingsController(
         }
         btnTestConnection.setOnClickListener { testConnection() }
         root.findViewById<Button>(R.id.btnSaveAi).setOnClickListener { save() }
-        root.findViewById<Button>(R.id.btnClearKey).setOnClickListener { confirmClearKey() }
+        btnClearKey.setOnClickListener { confirmClearKey() }
 
         loadIntoForm(AIConfigStore(activity).load())
     }
@@ -204,6 +210,15 @@ class AiSettingsController(
         updateCurrentModel(config)
         initializing = false
         updateStatusBadge()
+        updateClearKeyState()
+    }
+
+    /** 无 API Key 时「清除密钥」置灰不可点，避免空状态下弹无意义确认框。 */
+    private fun updateClearKeyState() {
+        if (!::btnClearKey.isInitialized || !::etApiKey.isInitialized) return
+        val hasKey = etApiKey.text.toString().isNotBlank()
+        btnClearKey.isEnabled = hasKey
+        btnClearKey.alpha = if (hasKey) 1f else 0.35f
     }
 
     /** 切换服务商时自动填充默认 URL/模型；自定义保留当前填写内容供编辑。 */
@@ -282,7 +297,18 @@ class AiSettingsController(
 
     /** 纯视觉接线：返回、整行开关、Key 显隐、折叠区、风险说明、底部栏 inset、按压反馈。 */
     private fun setupChrome() {
-        root.findViewById<ImageButton>(R.id.btnBackAi).setOnClickListener { onBack() }
+        root.findViewById<ImageButton>(R.id.btnBackAi).apply {
+            visibility = if (showBackButton) View.VISIBLE else View.GONE
+            setOnClickListener { onBack() }
+        }
+        // 内嵌时标题贴齐左边缘与其它 Tab 大标题同位置；独立打开时与返回箭头留 2dp 间距。
+        root.findViewById<View>(R.id.llAiTitle).let { title ->
+            (title.layoutParams as? ViewGroup.MarginLayoutParams)?.let { lp ->
+                lp.marginStart =
+                    if (showBackButton) (2 * activity.resources.displayMetrics.density).toInt() else 0
+                title.layoutParams = lp
+            }
+        }
 
         switchAiEnabled.setOnCheckedChangeListener { view, _ ->
             if (!initializing) {
@@ -301,7 +327,10 @@ class AiSettingsController(
         etApiKey.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = Unit
             override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = Unit
-            override fun afterTextChanged(s: Editable?) = updateStatusBadge()
+            override fun afterTextChanged(s: Editable?) {
+                updateStatusBadge()
+                updateClearKeyState()
+            }
         })
 
         val btnEye = root.findViewById<ImageButton>(R.id.btnToggleKeyVisibility)

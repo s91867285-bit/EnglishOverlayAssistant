@@ -18,7 +18,9 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.text.Editable
 import android.text.SpannableString
+import android.text.TextWatcher
 import android.text.Spanned
 import android.text.style.ForegroundColorSpan
 import android.text.style.StyleSpan
@@ -82,8 +84,28 @@ class MainActivity : AppCompatActivity() {
     private var navIdleColor = 0
     private var navColoredIndex = -1
 
-    /** 滑动预览开始前的页面（滑出松手回退用）；-1 表示不在滑动预览中。 */
+    /**
+     * 滑动 scrub 开始前的页面（滑出松手回退目标）；-1 表示不在
+     * 滑动/收尾中。松手确认/回退后保留到收尾完成才清零，
+     * 期间页面由透镜弹簧 scrub 驱动，showPage 只确认不重复过渡。
+     */
     private var dragStartPage = -1
+
+    /** scrub 收尾目标段（松手确认/回退后）；-1 表示未在收尾。 */
+    private var scrubSettleTarget = -1
+
+    /** 收尾起始连续位置：收尾 scrub 钳制在起始与目标之间，弹簧过冲不闪到下一页。 */
+    private var scrubSettleFromPos = 0f
+
+    /** 上一帧 scrub 连续位置（方向判定/收尾起始用）。 */
+    private var lastScrubPos = 0f
+
+    /** 上一帧 scrub 涉及的页对（变化时才做页对切换/取消动画，帧内零分配）。 */
+    private var lastScrubLow = -1
+    private var lastScrubHigh = -1
+
+    /** 页面过渡位移基准（px，setup 时缓存，scrub 帧不查资源）。 */
+    private var pageShiftPx = 0f
 
     /**
      * V5.9 页面过渡代次：每次新切页/滑动预览/销毁都递增，旧动画的
@@ -281,6 +303,8 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         // 先让所有在飞过渡回调过期，再取消动画，防销毁后回调改写视图。
         pageTransitionGeneration++
+        dragStartPage = -1
+        scrubSettleTarget = -1
         pageRefreshHandler.removeCallbacks(pageRefreshRunnable)
         if (::pageViews.isInitialized) {
             pageViews.forEach { it.animate().cancel() }
@@ -347,11 +371,16 @@ class MainActivity : AppCompatActivity() {
         )
         navAccentColor = ContextCompat.getColor(this, R.color.accent)
         navIdleColor = ContextCompat.getColor(this, R.color.text_2)
+        pageShiftPx = 28f * resources.displayMetrics.density
         navCapsule.persistentSelection = true
-        // V5.7：滑动中透镜进入哪段，页面在同一 MOVE 内立即切到哪页；
-        // 滑出松手/取消同步回退到拖动前页面。点按不走预览回调。
-        navCapsule.onDragSegmentChanged = { index -> previewPage(index) }
+        // V6.0：滑动 scrub——手指连续位置同步驱动页面交叉过渡，
+        // 滑到哪过渡到哪；松手后透镜弹簧继续 scrub 收尾到目标页；
+        // 滑出松手/取消回退到拖动前页面；收尾被新按下打断时保留
+        // 当前过渡画面由新触摸接管。点按不走 scrub，走 V5.9 过渡。
+        navCapsule.onDragScrub = { position -> scrubPage(position) }
         navCapsule.onDragReverted = { revertDragPage() }
+        navCapsule.onDragSettleFinished = { index -> onScrubSettleFinished(index) }
+        navCapsule.onScrubInterrupted = { onScrubInterrupted() }
         val navIds = intArrayOf(
             R.id.navHome, R.id.navMemory, R.id.navTools, R.id.navAi, R.id.navGuide
         )
@@ -367,7 +396,7 @@ class MainActivity : AppCompatActivity() {
      * V5.7 五页预加载：主控/工具/说明已随主布局 inflate；记忆库/AI设置
      * 在首帧后主线程空闲时预 inflate 并初始化控制器，不阻塞首屏，
      * 首次滑到只切可见性、无 inflate 卡顿。用户极快滑动时 showPage/
-     * previewPage 内的 ensure 兜底同步补建（只发生一次）。
+     * scrubPage 内的 ensure 兜底同步补建（只发生一次）。
      */
     private fun preloadEmbeddedPages() {
         navCapsule.post {
@@ -382,37 +411,129 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * 滑动预览切页（MOVE 内同步调用）：只做可见性切换，零动画/零 IO/
-     * 零数据刷新，快速来回滑动页面实时跟随不闪烁；数据刷新防抖延后。
-     * 不调用 setSelectedIndex——透镜正被手指真跟手接管，弹簧会打架。
+     * V6.0 滑动 scrub 过渡（MOVE/收尾弹簧帧内同步调用）：
+     * 连续位置 p（如 1.7）在相邻两页间按进度交叉过渡——左页
+     * alpha=1-f 向左轻移，右页 alpha=f 自右轻入，微缩放同步，
+     * 手指滑到哪过渡到哪，实时跟随零延迟；跨多段快速滑动页对
+     * 逐对切换连续过渡不闪烁。只动 alpha/translation/scale 硬件
+     * 加速属性，页对不变时帧内只写两页变换，零分配/零 IO；
+     * 数据刷新防抖不进滑动帧。收尾阶段位置钳制在起始与目标
+     * 之间，透镜弹簧过冲不把页面闪到下一页。
      */
-    private fun previewPage(index: Int) {
-        if (!::pageViews.isInitialized || index !in pageViews.indices) return
+    private fun scrubPage(position: Float) {
+        if (!::pageViews.isInitialized) return
         if (dragStartPage < 0) dragStartPage = currentPage
-        switchPageVisibility(index)
-        schedulePageDataRefresh()
-    }
-
-    /** 滑出松手/滑动取消：页面与导航色同步回退到拖动前，透镜由胶囊弹簧回选中段。 */
-    private fun revertDragPage() {
-        val target = dragStartPage
-        dragStartPage = -1
-        pageRefreshHandler.removeCallbacks(pageRefreshRunnable)
-        if (::pageViews.isInitialized && target in pageViews.indices) {
-            switchPageVisibility(target)
+        var p = position.coerceIn(0f, pageViews.lastIndex.toFloat())
+        if (scrubSettleTarget >= 0) {
+            val lo = minOf(scrubSettleFromPos, scrubSettleTarget.toFloat())
+            val hi = maxOf(scrubSettleFromPos, scrubSettleTarget.toFloat())
+            p = p.coerceIn(lo, hi)
+        }
+        val low = p.toInt().coerceIn(0, pageViews.lastIndex)
+        val high = minOf(low + 1, pageViews.lastIndex)
+        val f = if (high == low) 0f else p - low
+        if (low != lastScrubLow || high != lastScrubHigh) {
+            // 页对变化：过期在飞点按过渡、取消全部页面动画，
+            // 只保留当前页对可见，其余隐藏归位；新页对按需补建。
+            pageTransitionGeneration++
+            if (low == PAGE_MEMORY || high == PAGE_MEMORY) ensureMemoryPage()
+            if (low == PAGE_AI || high == PAGE_AI) ensureAiPage()
+            pageViews.forEachIndexed { i, view ->
+                view.animate().cancel()
+                if (i != low && i != high) {
+                    view.visibility = View.GONE
+                    resetPageTransform(view)
+                }
+            }
+            lastScrubLow = low
+            lastScrubHigh = high
+        }
+        val lowView = pageViews[low]
+        if (f <= 0.001f || high == low) {
+            // 精确落在段上：单页完整显示。
+            lowView.visibility = View.VISIBLE
+            resetPageTransform(lowView)
+            if (high != low) {
+                pageViews[high].visibility = View.GONE
+                resetPageTransform(pageViews[high])
+            }
+        } else {
+            val highView = pageViews[high]
+            lowView.visibility = View.VISIBLE
+            highView.visibility = View.VISIBLE
+            lowView.alpha = 1f - f
+            lowView.translationX = -f * pageShiftPx
+            val lowScale = 1f - 0.004f * f
+            lowView.scaleX = lowScale
+            lowView.scaleY = lowScale
+            highView.alpha = f
+            highView.translationX = (1f - f) * pageShiftPx
+            val highScale = 0.992f + 0.008f * f
+            highView.scaleX = highScale
+            highView.scaleY = highScale
+            // 运动方向的前页抬升：右滑右页在上，左滑左页在上。
+            val density = pageShiftPx / 28f
+            if (p >= lastScrubPos) {
+                highView.translationZ = 2f * density
+                lowView.translationZ = 1f * density
+            } else {
+                lowView.translationZ = 2f * density
+                highView.translationZ = 1f * density
+            }
+        }
+        lastScrubPos = p
+        val nearest = (p + 0.5f).toInt().coerceIn(0, pageViews.lastIndex)
+        if (nearest != currentPage) {
+            currentPage = nearest
+            updateNavColors(nearest)
+            schedulePageDataRefresh()
         }
     }
 
     /**
-     * 纯可见性切页（滑动实时预览）：先递增代次让在飞点按过渡回调过期，
-     * 再取消全部页面动画并隐藏非目标页，目标页立即完整显示，零延迟跟手。
+     * 滑出松手/滑动取消/置灰段松手：标记收尾目标为拖动前页面，
+     * 页面由透镜弹簧 scrub 平滑回退（不瞬切），落定后
+     * [onScrubSettleFinished] 精确落定。数据刷新取消，落定后再刷。
      */
-    private fun switchPageVisibility(index: Int) {
-        if (index !in pageViews.indices || index == currentPage) return
+    private fun revertDragPage() {
+        if (dragStartPage < 0) return
+        scrubSettleTarget = dragStartPage
+        scrubSettleFromPos = lastScrubPos
+        pageRefreshHandler.removeCallbacks(pageRefreshRunnable)
+    }
+
+    /** scrub 收尾落定：清状态并精确落定目标页（单页完整显示）。 */
+    private fun onScrubSettleFinished(index: Int) {
+        dragStartPage = -1
+        scrubSettleTarget = -1
+        lastScrubLow = -1
+        lastScrubHigh = -1
+        if (::pageViews.isInitialized && index in pageViews.indices) {
+            applyExactPage(index)
+            schedulePageDataRefresh(PAGE_TAP_REFRESH_DEBOUNCE_MS)
+        }
+    }
+
+    /**
+     * scrub 收尾被新按下打断：清收尾状态，保留当前过渡画面；
+     * 后续滑动 scrub 从当前进度接管，点按走 V5.9 过渡从当前
+     * alpha/位移接管，均不跳变不残留半透明。
+     */
+    private fun onScrubInterrupted() {
+        dragStartPage = -1
+        scrubSettleTarget = -1
+        lastScrubLow = -1
+        lastScrubHigh = -1
+    }
+
+    /** 精确落定单页：取消全部动画，目标页完整显示，其余隐藏归位。 */
+    private fun applyExactPage(index: Int) {
+        if (index !in pageViews.indices) return
         if (index == PAGE_MEMORY) ensureMemoryPage()
         if (index == PAGE_AI) ensureAiPage()
         pageTransitionGeneration++
         currentPage = index
+        lastScrubPos = index.toFloat()
         pageViews.forEachIndexed { i, view ->
             view.animate().cancel()
             if (i == index) {
@@ -458,37 +579,45 @@ class MainActivity : AppCompatActivity() {
      */
     private fun showPage(index: Int) {
         if (!::pageViews.isInitialized || index !in pageViews.indices) return
-        dragStartPage = -1
-        if (index == currentPage) {
+        if (dragStartPage >= 0 && index == navCapsule.selectedIndex) {
+            // V6.0 滑动松手确认：页面正由透镜弹簧 scrub 收尾到目标页，
+            // 这里只标记收尾目标/导航色/数据刷新，不重启过渡动画，
+            // 与透镜吸附同进度自然补完剩余进度。
+            scrubSettleTarget = index
+            scrubSettleFromPos = lastScrubPos
+            updateNavColors(index)
+            schedulePageDataRefresh(PAGE_TAP_REFRESH_DEBOUNCE_MS)
+            return
+        }
+        if (index == currentPage &&
+            pageViews.none { it.visibility == View.VISIBLE && it !== pageViews[index] }
+        ) {
+            // 点按当前段且无残留过渡页：只确认，不重复过渡。
             navCapsule.setSelectedIndex(index)
             schedulePageDataRefresh(PAGE_TAP_REFRESH_DEBOUNCE_MS)
             return
         }
+        // 程序化/返回键切换（非松手确认）：清 scrub 状态走点按过渡，
+        // setSelectedIndex 同时取消胶囊 scrub 弹簧驱动不打架。
+        dragStartPage = -1
+        scrubSettleTarget = -1
         if (index == PAGE_MEMORY) ensureMemoryPage()
         if (index == PAGE_AI) ensureAiPage()
         val fromIndex = currentPage
-        val from = pageViews[fromIndex]
         val to = pageViews[index]
         val direction = if (index > fromIndex) 1f else -1f
         // 先递增代次再取消动画：被取消动画的 endAction 即使被系统
         // 回调也会因代次过期直接返回，不会隐藏刚切到的新页面。
         val generation = ++pageTransitionGeneration
         currentPage = index
-        pageViews.forEachIndexed { i, view ->
-            view.animate().cancel()
-            if (i != fromIndex && i != index) {
-                view.visibility = View.GONE
-                resetPageTransform(view)
-            }
-        }
+        lastScrubLow = -1
+        lastScrubHigh = -1
+        pageViews.forEach { it.animate().cancel() }
         updateNavColors(index)
         navCapsule.setSelectedIndex(index)
         schedulePageDataRefresh(PAGE_TAP_REFRESH_DEBOUNCE_MS)
         if (reducedMotion()) {
-            from.visibility = View.GONE
-            resetPageTransform(from)
-            resetPageTransform(to)
-            to.visibility = View.VISIBLE
+            applyExactPage(index)
             return
         }
         val density = resources.displayMetrics.density
@@ -499,27 +628,35 @@ class MainActivity : AppCompatActivity() {
         val toStartAlpha = if (toWasVisible) to.alpha.coerceIn(0f, 1f) else 0f
         val toStartTx = if (toWasVisible) to.translationX else direction * 28f * density
         val toStartScale = if (toWasVisible) to.scaleX.coerceIn(0.98f, 1f) else 0.992f
-        from.visibility = View.VISIBLE
-        from.translationZ = 1f * density
+        // 其余可见页（正常点按只有旧页；scrub 收尾被打断后点按
+        // 可能有两页半透明共存）全部交叉淡出，不瞬隐不跳变。
+        pageViews.forEachIndexed { i, view ->
+            if (i == index) return@forEachIndexed
+            if (view.visibility != View.VISIBLE) {
+                resetPageTransform(view)
+                return@forEachIndexed
+            }
+            view.translationZ = 1f * density
+            view.animate()
+                .alpha(0f)
+                .translationX(-direction * 18f * density)
+                .scaleX(0.996f).scaleY(0.996f)
+                .setDuration(260L)
+                .setInterpolator(interpolator)
+                .withEndAction {
+                    if (generation == pageTransitionGeneration && !isDestroyed) {
+                        view.visibility = View.GONE
+                        resetPageTransform(view)
+                    }
+                }
+                .start()
+        }
         to.visibility = View.VISIBLE
         to.alpha = toStartAlpha
         to.translationX = toStartTx
         to.scaleX = toStartScale
         to.scaleY = toStartScale
         to.translationZ = 2f * density
-        from.animate()
-            .alpha(0f)
-            .translationX(-direction * 18f * density)
-            .scaleX(0.996f).scaleY(0.996f)
-            .setDuration(260L)
-            .setInterpolator(interpolator)
-            .withEndAction {
-                if (generation == pageTransitionGeneration && !isDestroyed) {
-                    from.visibility = View.GONE
-                    resetPageTransform(from)
-                }
-            }
-            .start()
         to.animate()
             .alpha(1f)
             .translationX(0f)
@@ -568,7 +705,7 @@ class MainActivity : AppCompatActivity() {
                 R.layout.activity_memory_library, container, false
             )
             container.addView(root)
-            memoryController = MemoryLibraryController(this, root) { showPage(PAGE_HOME) }
+            memoryController = MemoryLibraryController(this, root, showBackButton = false) { showPage(PAGE_HOME) }
         }.onFailure {
             memoryController = null
             findViewById<FrameLayout>(R.id.pageMemory).removeAllViews()
@@ -588,7 +725,7 @@ class MainActivity : AppCompatActivity() {
                 R.layout.activity_ai_settings, container, false
             )
             container.addView(root)
-            aiController = AiSettingsController(this, root) { showPage(PAGE_HOME) }
+            aiController = AiSettingsController(this, root, showBackButton = false) { showPage(PAGE_HOME) }
         }.onFailure {
             aiController = null
             findViewById<FrameLayout>(R.id.pageAi).removeAllViews()
@@ -603,6 +740,25 @@ class MainActivity : AppCompatActivity() {
         val et = findViewById<EditText>(R.id.etQuickText)
         val tvResult = findViewById<TextView>(R.id.tvQuickResult)
         val btnSave = findViewById<Button>(R.id.btnQuickSave)
+        val btnSpeak = findViewById<Button>(R.id.btnQuickSpeak)
+        val btnTranslate = findViewById<Button>(R.id.btnQuickTranslate)
+        // 空输入时朗读/翻译置灰不可点；输入变化实时刷新，改字后旧译文的存记忆入口隐藏防存错配对。
+        fun refreshQuickActions() {
+            val hasText = et.text?.toString()?.trim().orEmpty().isNotEmpty()
+            btnSpeak.isEnabled = hasText
+            btnSpeak.alpha = if (hasText) 1f else 0.35f
+            btnTranslate.isEnabled = hasText
+            btnTranslate.alpha = if (hasText) 1f else 0.35f
+            if (et.text?.toString()?.trim().orEmpty() != quickSourceText) {
+                btnSave.visibility = View.GONE
+            }
+        }
+        et.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = Unit
+            override fun afterTextChanged(s: Editable?) = refreshQuickActions()
+        })
+        refreshQuickActions()
         findViewById<Button>(R.id.btnQuickPaste).setOnClickListener {
             val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
             val text = clipboard?.primaryClip
@@ -616,7 +772,7 @@ class MainActivity : AppCompatActivity() {
                 toast("已粘贴剪贴板内容")
             }
         }
-        findViewById<Button>(R.id.btnQuickSpeak).setOnClickListener {
+        btnSpeak.setOnClickListener {
             val text = et.text?.toString()?.trim().orEmpty()
             if (text.isEmpty()) {
                 toast("先输入或粘贴英文")
@@ -628,7 +784,7 @@ class MainActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btnQuickStop).setOnClickListener {
             runCatching { SpeechHub.manager.stop() }
         }
-        findViewById<Button>(R.id.btnQuickTranslate).setOnClickListener {
+        btnTranslate.setOnClickListener {
             val text = et.text?.toString()?.trim().orEmpty()
             if (text.isEmpty()) {
                 toast("先输入或粘贴英文")
@@ -1004,6 +1160,8 @@ class MainActivity : AppCompatActivity() {
             value = if (granted) "已授予" else "未授予"
         )
         findViewById<View>(actionId).visibility = if (granted) View.GONE else View.VISIBLE
+        // 一行布局：未授予时「去授权」已表明状态，隐藏状态值避免挤压标题单字断行
+        findViewById<View>(valueId).visibility = if (granted) View.VISIBLE else View.GONE
     }
 
     // ---- 使用说明折叠（首次默认展开，之后记住选择；首次之后默认折叠） ----

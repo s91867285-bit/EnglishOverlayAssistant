@@ -74,6 +74,8 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:fontFamily="sans-serif-medium"
+                        android:maxLines="1"
+                        android:singleLine="true"
                         android:text="添加到控制中心"
                         android:textColor="@color/text_1"
                         android:textSize="16sp" />
@@ -82,6 +84,8 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="2dp"
+                        android:maxLines="1"
+                        android:singleLine="true"
                         android:text="一键开关悬浮窗"
                         android:textColor="@color/text_2"
                         android:textSize="13sp" />
@@ -122,7 +126,9 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:fontFamily="sans-serif-medium"
-                android:text="使用说明"
+                android:maxLines="1"
+                        android:singleLine="true"
+                        android:text="使用说明"
                 android:textColor="@color/text_1"
                 android:textSize="16sp" />
 

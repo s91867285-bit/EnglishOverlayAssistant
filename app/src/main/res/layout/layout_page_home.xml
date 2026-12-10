@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- 深夜词典 · 主控页（V5.6 底部胶囊导航内嵌页） -->
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
     android:id="@+id/rootScroll"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
@@ -117,9 +118,9 @@
                 android:gravity="center_vertical"
                 android:minHeight="64dp"
                 android:orientation="horizontal"
-                android:paddingStart="14dp"
+                android:paddingStart="12dp"
                 android:paddingTop="12dp"
-                android:paddingEnd="10dp"
+                android:paddingEnd="8dp"
                 android:paddingBottom="12dp">
 
                 <View
@@ -131,40 +132,58 @@
                 <LinearLayout
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
-                    android:layout_marginStart="10dp"
+                    android:layout_marginStart="8dp"
                     android:layout_weight="1"
-                    android:orientation="vertical">
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
 
-                    <TextView
-                        android:layout_width="wrap_content"
+                    <androidx.appcompat.widget.AppCompatTextView
+                        android:layout_width="0dp"
+                        android:layout_weight="1.15"
                         android:layout_height="wrap_content"
                         android:text="悬浮窗权限"
+                        android:maxLines="1"
+                        android:singleLine="true"
+                        app:autoSizeMaxTextSize="13sp"
+                        app:autoSizeMinTextSize="9sp"
+                        app:autoSizeStepGranularity="1sp"
+                        app:autoSizeTextType="uniform"
                         android:textColor="@color/text_2"
                         android:textSize="13sp" />
 
-                    <TextView
+                    <androidx.appcompat.widget.AppCompatTextView
                         android:id="@+id/tvOverlayPermValue"
-                        android:layout_width="wrap_content"
+                        android:layout_width="0dp"
+                        android:layout_weight="1"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="2dp"
+                        android:layout_marginStart="6dp"
+                        android:ellipsize="end"
+                        android:maxLines="1"
+                        android:singleLine="true"
+                        app:autoSizeMaxTextSize="15sp"
+                        app:autoSizeMinTextSize="9sp"
+                        app:autoSizeStepGranularity="1sp"
+                        app:autoSizeTextType="uniform"
                         android:fontFamily="sans-serif-medium"
                         android:text="未授予"
                         android:textColor="@color/text_1"
                         android:textSize="15sp" />
                 </LinearLayout>
 
-                <TextView
+                <androidx.appcompat.widget.AppCompatTextView
                     android:id="@+id/btnOverlayPermAction"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:clickable="true"
                     android:focusable="true"
                     android:fontFamily="sans-serif-medium"
-                    android:paddingStart="6dp"
+                    android:paddingStart="4dp"
                     android:paddingTop="8dp"
                     android:paddingEnd="4dp"
                     android:paddingBottom="8dp"
                     android:text="去授权"
+                    android:maxLines="1"
+                    android:singleLine="true"
                     android:textColor="@color/accent"
                     android:textSize="13sp"
                     android:visibility="gone" />
@@ -180,9 +199,9 @@
                 android:gravity="center_vertical"
                 android:minHeight="64dp"
                 android:orientation="horizontal"
-                android:paddingStart="14dp"
+                android:paddingStart="12dp"
                 android:paddingTop="12dp"
-                android:paddingEnd="10dp"
+                android:paddingEnd="8dp"
                 android:paddingBottom="12dp">
 
                 <View
@@ -194,40 +213,58 @@
                 <LinearLayout
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
-                    android:layout_marginStart="10dp"
+                    android:layout_marginStart="8dp"
                     android:layout_weight="1"
-                    android:orientation="vertical">
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
 
-                    <TextView
-                        android:layout_width="wrap_content"
+                    <androidx.appcompat.widget.AppCompatTextView
+                        android:layout_width="0dp"
+                        android:layout_weight="1.15"
                         android:layout_height="wrap_content"
                         android:text="通知权限"
+                        android:maxLines="1"
+                        android:singleLine="true"
+                        app:autoSizeMaxTextSize="13sp"
+                        app:autoSizeMinTextSize="9sp"
+                        app:autoSizeStepGranularity="1sp"
+                        app:autoSizeTextType="uniform"
                         android:textColor="@color/text_2"
                         android:textSize="13sp" />
 
-                    <TextView
+                    <androidx.appcompat.widget.AppCompatTextView
                         android:id="@+id/tvNotificationPermValue"
-                        android:layout_width="wrap_content"
+                        android:layout_width="0dp"
+                        android:layout_weight="1"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="2dp"
+                        android:layout_marginStart="6dp"
+                        android:ellipsize="end"
+                        android:maxLines="1"
+                        android:singleLine="true"
+                        app:autoSizeMaxTextSize="15sp"
+                        app:autoSizeMinTextSize="9sp"
+                        app:autoSizeStepGranularity="1sp"
+                        app:autoSizeTextType="uniform"
                         android:fontFamily="sans-serif-medium"
                         android:text="未授予"
                         android:textColor="@color/text_1"
                         android:textSize="15sp" />
                 </LinearLayout>
 
-                <TextView
+                <androidx.appcompat.widget.AppCompatTextView
                     android:id="@+id/btnNotificationPermAction"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:clickable="true"
                     android:focusable="true"
                     android:fontFamily="sans-serif-medium"
-                    android:paddingStart="6dp"
+                    android:paddingStart="4dp"
                     android:paddingTop="8dp"
                     android:paddingEnd="4dp"
                     android:paddingBottom="8dp"
                     android:text="去授权"
+                    android:maxLines="1"
+                    android:singleLine="true"
                     android:textColor="@color/accent"
                     android:textSize="13sp"
                     android:visibility="gone" />
@@ -250,9 +287,9 @@
                 android:gravity="center_vertical"
                 android:minHeight="64dp"
                 android:orientation="horizontal"
-                android:paddingStart="14dp"
+                android:paddingStart="12dp"
                 android:paddingTop="12dp"
-                android:paddingEnd="14dp"
+                android:paddingEnd="12dp"
                 android:paddingBottom="12dp">
 
                 <View
@@ -264,22 +301,38 @@
                 <LinearLayout
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
-                    android:layout_marginStart="10dp"
+                    android:layout_marginStart="8dp"
                     android:layout_weight="1"
-                    android:orientation="vertical">
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
 
-                    <TextView
-                        android:layout_width="wrap_content"
+                    <androidx.appcompat.widget.AppCompatTextView
+                        android:layout_width="0dp"
+                        android:layout_weight="1.15"
                         android:layout_height="wrap_content"
                         android:text="屏幕识别"
+                        android:maxLines="1"
+                        android:singleLine="true"
+                        app:autoSizeMaxTextSize="13sp"
+                        app:autoSizeMinTextSize="9sp"
+                        app:autoSizeStepGranularity="1sp"
+                        app:autoSizeTextType="uniform"
                         android:textColor="@color/text_2"
                         android:textSize="13sp" />
 
-                    <TextView
+                    <androidx.appcompat.widget.AppCompatTextView
                         android:id="@+id/tvScanningValue"
-                        android:layout_width="wrap_content"
+                        android:layout_width="0dp"
+                        android:layout_weight="1"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="2dp"
+                        android:layout_marginStart="6dp"
+                        android:ellipsize="end"
+                        android:maxLines="1"
+                        android:singleLine="true"
+                        app:autoSizeMaxTextSize="15sp"
+                        app:autoSizeMinTextSize="9sp"
+                        app:autoSizeStepGranularity="1sp"
+                        app:autoSizeTextType="uniform"
                         android:fontFamily="sans-serif-medium"
                         android:text="未运行"
                         android:textColor="@color/text_1"
@@ -297,9 +350,9 @@
                 android:gravity="center_vertical"
                 android:minHeight="64dp"
                 android:orientation="horizontal"
-                android:paddingStart="14dp"
+                android:paddingStart="12dp"
                 android:paddingTop="12dp"
-                android:paddingEnd="14dp"
+                android:paddingEnd="12dp"
                 android:paddingBottom="12dp">
 
                 <View
@@ -311,22 +364,38 @@
                 <LinearLayout
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
-                    android:layout_marginStart="10dp"
+                    android:layout_marginStart="8dp"
                     android:layout_weight="1"
-                    android:orientation="vertical">
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
 
-                    <TextView
-                        android:layout_width="wrap_content"
+                    <androidx.appcompat.widget.AppCompatTextView
+                        android:layout_width="0dp"
+                        android:layout_weight="1.15"
                         android:layout_height="wrap_content"
                         android:text="记忆模式"
+                        android:maxLines="1"
+                        android:singleLine="true"
+                        app:autoSizeMaxTextSize="13sp"
+                        app:autoSizeMinTextSize="9sp"
+                        app:autoSizeStepGranularity="1sp"
+                        app:autoSizeTextType="uniform"
                         android:textColor="@color/text_2"
                         android:textSize="13sp" />
 
-                    <TextView
+                    <androidx.appcompat.widget.AppCompatTextView
                         android:id="@+id/tvMemoryModeValue"
-                        android:layout_width="wrap_content"
+                        android:layout_width="0dp"
+                        android:layout_weight="1"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="2dp"
+                        android:layout_marginStart="6dp"
+                        android:ellipsize="end"
+                        android:maxLines="1"
+                        android:singleLine="true"
+                        app:autoSizeMaxTextSize="15sp"
+                        app:autoSizeMinTextSize="9sp"
+                        app:autoSizeStepGranularity="1sp"
+                        app:autoSizeTextType="uniform"
                         android:fontFamily="sans-serif-medium"
                         android:text="未开启"
                         android:textColor="@color/text_1"
@@ -351,9 +420,9 @@
                 android:gravity="center_vertical"
                 android:minHeight="64dp"
                 android:orientation="horizontal"
-                android:paddingStart="14dp"
+                android:paddingStart="12dp"
                 android:paddingTop="12dp"
-                android:paddingEnd="14dp"
+                android:paddingEnd="12dp"
                 android:paddingBottom="12dp">
 
                 <View
@@ -365,22 +434,38 @@
                 <LinearLayout
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
-                    android:layout_marginStart="10dp"
+                    android:layout_marginStart="8dp"
                     android:layout_weight="1"
-                    android:orientation="vertical">
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
 
-                    <TextView
-                        android:layout_width="wrap_content"
+                    <androidx.appcompat.widget.AppCompatTextView
+                        android:layout_width="0dp"
+                        android:layout_weight="1.15"
                         android:layout_height="wrap_content"
                         android:text="背诵辅助"
+                        android:maxLines="1"
+                        android:singleLine="true"
+                        app:autoSizeMaxTextSize="13sp"
+                        app:autoSizeMinTextSize="9sp"
+                        app:autoSizeStepGranularity="1sp"
+                        app:autoSizeTextType="uniform"
                         android:textColor="@color/text_2"
                         android:textSize="13sp" />
 
-                    <TextView
+                    <androidx.appcompat.widget.AppCompatTextView
                         android:id="@+id/tvRecitationModeValue"
-                        android:layout_width="wrap_content"
+                        android:layout_width="0dp"
+                        android:layout_weight="1"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="2dp"
+                        android:layout_marginStart="6dp"
+                        android:ellipsize="end"
+                        android:maxLines="1"
+                        android:singleLine="true"
+                        app:autoSizeMaxTextSize="15sp"
+                        app:autoSizeMinTextSize="9sp"
+                        app:autoSizeStepGranularity="1sp"
+                        app:autoSizeTextType="uniform"
                         android:fontFamily="sans-serif-medium"
                         android:text="未开启"
                         android:textColor="@color/text_1"
@@ -406,9 +491,9 @@
             android:gravity="center_vertical"
             android:minHeight="64dp"
             android:orientation="horizontal"
-            android:paddingStart="14dp"
+            android:paddingStart="12dp"
             android:paddingTop="12dp"
-            android:paddingEnd="14dp"
+            android:paddingEnd="12dp"
             android:paddingBottom="12dp">
 
             <View
@@ -424,16 +509,24 @@
                 android:layout_weight="1"
                 android:orientation="vertical">
 
-                <TextView
-                    android:layout_width="wrap_content"
+                <androidx.appcompat.widget.AppCompatTextView
+                    android:layout_width="0dp"
+                        android:layout_weight="1.15"
                     android:layout_height="wrap_content"
                     android:text="AI"
+                        android:maxLines="1"
+                        android:singleLine="true"
+                        app:autoSizeMaxTextSize="13sp"
+                        app:autoSizeMinTextSize="9sp"
+                        app:autoSizeStepGranularity="1sp"
+                        app:autoSizeTextType="uniform"
                     android:textColor="@color/text_2"
                     android:textSize="13sp" />
 
-                <TextView
+                <androidx.appcompat.widget.AppCompatTextView
                     android:id="@+id/tvAiValue"
-                    android:layout_width="wrap_content"
+                    android:layout_width="0dp"
+                        android:layout_weight="1"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="2dp"
                     android:fontFamily="sans-serif-medium"

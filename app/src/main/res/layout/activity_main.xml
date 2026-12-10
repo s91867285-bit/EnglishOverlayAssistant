@@ -70,6 +70,8 @@
 
                 <TextView
                     android:id="@+id/tvNavHome"
+                    android:maxLines="1"
+                    android:singleLine="true"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="2dp"
@@ -99,6 +101,8 @@
 
                 <TextView
                     android:id="@+id/tvNavMemory"
+                    android:maxLines="1"
+                    android:singleLine="true"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="2dp"
@@ -127,6 +131,8 @@
 
                 <TextView
                     android:id="@+id/tvNavTools"
+                    android:maxLines="1"
+                    android:singleLine="true"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="2dp"
@@ -155,6 +161,8 @@
 
                 <TextView
                     android:id="@+id/tvNavAi"
+                    android:maxLines="1"
+                    android:singleLine="true"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="2dp"
@@ -183,6 +191,8 @@
 
                 <TextView
                     android:id="@+id/tvNavGuide"
+                    android:maxLines="1"
+                    android:singleLine="true"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="2dp"

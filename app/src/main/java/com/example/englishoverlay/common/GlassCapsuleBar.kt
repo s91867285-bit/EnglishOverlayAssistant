@@ -81,6 +81,32 @@ class GlassCapsuleBar @JvmOverloads constructor(
 
     /** 滑动预览被取消（滑出松手/置灰段松手/ACTION_CANCEL）时回调，见 [onDragSegmentChanged]。 */
     var onDragReverted: (() -> Unit)? = null
+
+    /**
+     * V6.0 滑动 scrub 过渡回调（默认 null，悬浮窗不设置、行为完全不变）：
+     * 拖动中每个 MOVE、以及松手后透镜弹簧收尾的每一帧，同步回调透镜
+     * 中心映射出的连续分段位置（如 1.7 = 第 1、2 段之间 70% 处），
+     * 调用方按进度交叉过渡页面，手指滑到哪过渡到哪，零延迟跟随。
+     * 回调须零分配/零 IO，以免拖慢滑动帧。
+     */
+    var onDragScrub: ((Float) -> Unit)? = null
+
+    /**
+     * V6.0 scrub 收尾完成回调：松手确认/回退/取消后透镜弹簧落定
+     * （或移除动画直接定位）时，先以目标段整数位置回调 [onDragScrub]
+     * 再回调本函数，参数为落定段下标，调用方据此精确落定页面。
+     */
+    var onDragSettleFinished: ((Int) -> Unit)? = null
+
+    /**
+     * V6.0 scrub 收尾被新按下打断回调：弹簧收尾途中用户再次按下，
+     * 透镜停在当前位置由新触摸接管，调用方清除收尾状态、保留当前
+     * 过渡画面，后续点按/滑动从此处平滑接管不跳变。
+     */
+    var onScrubInterrupted: (() -> Unit)? = null
+
+    /** 当前弹簧是否在驱动 scrub 过渡（仅滑动松手/回退/回选中段收尾）。 */
+    private var scrubSpringActive = false
     private var longPressFired = false
 
     /** 低性能/移除动画降级：跳过发光与高光斑叠层，只保留透镜本体+描边。 */
@@ -219,6 +245,8 @@ class GlassCapsuleBar @JvmOverloads constructor(
      * 只记录选中段，之后开启常驻模式会定位到该段。
      */
     fun setSelectedIndex(index: Int, animate: Boolean = true) {
+        // 程序化/点按切换接管透镜：取消 scrub 收尾驱动，页面走点按过渡。
+        scrubSpringActive = false
         val previous = selectedIndex
         selectedIndex = clampedIndex(index)
         if (!persistentSelection) return
@@ -420,6 +448,29 @@ class GlassCapsuleBar @JvmOverloads constructor(
     private fun segmentCenter(index: Int): Float {
         val v = segmentViews.getOrNull(index) ?: return width / 2f
         return (v.left + v.right) / 2f
+    }
+
+    /**
+     * 透镜中心 x 映射为连续分段位置：相邻段中心之间线性插值，
+     * 端段中心之外钳制到 0 / lastIndex。段宽不等时同样连续无跳变。
+     */
+    private fun fractionalSegmentPosition(centerX: Float): Float {
+        val segs = segmentViews
+        if (segs.isEmpty()) return 0f
+        if (segs.size == 1) return 0f
+        val firstCenter = segmentCenter(0)
+        val lastCenter = segmentCenter(segs.lastIndex)
+        if (centerX <= firstCenter) return 0f
+        if (centerX >= lastCenter) return segs.lastIndex.toFloat()
+        for (i in 0 until segs.lastIndex) {
+            val c0 = segmentCenter(i)
+            val c1 = segmentCenter(i + 1)
+            if (centerX in c0..c1) {
+                val t = if (c1 > c0) (centerX - c0) / (c1 - c0) else 0f
+                return i + t
+            }
+        }
+        return segmentIndexAt(centerX).coerceAtLeast(0).toFloat()
     }
 
     private fun segmentLensWidth(index: Int): Float {
@@ -652,7 +703,7 @@ class GlassCapsuleBar @JvmOverloads constructor(
     }
 
     /** 弹簧滑到目标段（初速度钳制 ±2600px/s）；落定后常驻或淡出由帧循环按模式决定。 */
-    private fun startSpringTo(index: Int, initialVelocity: Float) {
+    private fun startSpringTo(index: Int, initialVelocity: Float, scrubDrive: Boolean = false) {
         springTargetX = segmentCenter(index)
         springTargetWidth = segmentLensWidth(index)
         // V5.9 快速连续点按打断弹簧时保留已有速度（取绝对值较大者），
@@ -665,6 +716,9 @@ class GlassCapsuleBar @JvmOverloads constructor(
         }
         springVelocity = chosen.coerceIn(-2600f, 2600f)
         springActive = true
+        // 只有滑动松手/回退/回选中段的收尾弹簧驱动页面 scrub；
+        // 点按/程序化切换的透镜弹簧不驱动，页面走点按过渡动画。
+        scrubSpringActive = scrubDrive && onDragScrub != null
         fadeActive = false
         beginAnimationHints()
         startFrameLoop()
@@ -683,8 +737,14 @@ class GlassCapsuleBar @JvmOverloads constructor(
         }
         if (reducedMotion() || lensAlpha <= 0.01f) {
             snapLensTo(selectedIndex)
+            // 移除动画/透镜不可见直接落定：同步 scrub 到精确段并通知完成，
+            // 页面不残留半透明过渡（长按/置灰段松手等路径）。
+            if (onDragScrub != null) {
+                onDragScrub?.invoke(selectedIndex.toFloat())
+                onDragSettleFinished?.invoke(selectedIndex)
+            }
         } else {
-            startSpringTo(selectedIndex, 0f)
+            startSpringTo(selectedIndex, 0f, scrubDrive = true)
         }
     }
 
@@ -954,6 +1014,10 @@ class GlassCapsuleBar @JvmOverloads constructor(
         highlightShift = smoothTowards(highlightShift, shiftForVelocity(springVelocity), 14f, dtSec)
         val settled = abs(springTargetX - lensCenterX) < dpF(0.5f) &&
             abs(springVelocity) < dpF(30f)
+        if (scrubSpringActive && !settled) {
+            // 收尾弹簧每一帧同步驱动页面过渡，与透镜吸附同进度。
+            onDragScrub?.invoke(fractionalSegmentPosition(lensCenterX))
+        }
         if (settled) {
             springActive = false
             lensCenterX = springTargetX
@@ -964,6 +1028,11 @@ class GlassCapsuleBar @JvmOverloads constructor(
                 lensAlpha = 1f
                 lensStretch = 1f
                 highlightShift = 0f
+                if (scrubSpringActive) {
+                    scrubSpringActive = false
+                    onDragScrub?.invoke(selectedIndex.toFloat())
+                    onDragSettleFinished?.invoke(selectedIndex)
+                }
             } else {
                 fadeActive = true
                 fadeHoldUntilMs = SystemClock.elapsedRealtime() + 140L
@@ -985,7 +1054,10 @@ class GlassCapsuleBar @JvmOverloads constructor(
      * 常驻模式：触发段成为新选中段、透镜落定常驻不淡出；不触发
      * （滑出/取消/互斥置灰段）透镜弹簧回当前选中段常驻。
      */
-    private fun releaseWithSpring(targetIndex: Int, initialVelocity: Float, triggerIndex: Int) {
+    private fun releaseWithSpring(
+        targetIndex: Int, initialVelocity: Float, triggerIndex: Int,
+        scrubDrive: Boolean = false
+    ) {
         if (reducedMotion()) {
             // 移除动画：松手即时触发不变；常驻模式透镜直接定位常驻，
             // 否则滑块直接消失不播弹簧。
@@ -994,6 +1066,12 @@ class GlassCapsuleBar @JvmOverloads constructor(
                 if (hasLayout()) snapLensTo(selectedIndex) else {
                     pendingSelectionSnap = true
                     springActive = false; fadeActive = false
+                }
+                if (scrubDrive && onDragScrub != null) {
+                    // 移除动画直接落定：先 scrub 到精确段并通知完成，
+                    // 再触发确认，页面与选中段一致不残留半透明。
+                    onDragScrub?.invoke(selectedIndex.toFloat())
+                    onDragSettleFinished?.invoke(selectedIndex)
                 }
             } else {
                 lensAlpha = 0f; springActive = false; fadeActive = false
@@ -1013,7 +1091,7 @@ class GlassCapsuleBar @JvmOverloads constructor(
         if (!isAttachedToWindow) return // 触发收起/关闭已摘除面板，不再启动画
         val effectiveTarget = if (persistentSelection) selectedIndex else targetIndex
         if (effectiveTarget >= 0) {
-            startSpringTo(effectiveTarget, initialVelocity)
+            startSpringTo(effectiveTarget, initialVelocity, scrubDrive = scrubDrive)
         } else {
             springTargetX = lensCenterX
             springTargetWidth = lensWidth
@@ -1043,6 +1121,12 @@ class GlassCapsuleBar @JvmOverloads constructor(
                 // V5.7 点按动画期间再按下打断接管：记住是否有动画在飞，
                 // 透镜保持当前位置不瞬移到选中段，后续点按/滑动从此处接管。
                 val wasAnimating = springActive || tapActive
+                if (scrubSpringActive) {
+                    // scrub 收尾被新按下打断：透镜停在当前位置，
+                    // 页面保留当前过渡画面由新触摸接管。
+                    scrubSpringActive = false
+                    onScrubInterrupted?.invoke()
+                }
                 springActive = false
                 fadeActive = false
                 tapActive = false
@@ -1100,6 +1184,7 @@ class GlassCapsuleBar @JvmOverloads constructor(
                     // V5.7：滑动判定成立瞬间同步预览当前段（手指可能已
                     // 不在按下段），页面立即跟随，不等松手。
                     if (hoverIndex >= 0) onDragSegmentChanged?.invoke(hoverIndex)
+                    onDragScrub?.invoke(fractionalSegmentPosition(lensCenterX))
                     invalidateLens()
                     return true
                 }
@@ -1115,6 +1200,9 @@ class GlassCapsuleBar @JvmOverloads constructor(
                     // 调用方立即切页；回调须零分配/零 IO 以免拖慢滑动帧。
                     onDragSegmentChanged?.invoke(index)
                 }
+                // V6.0：每个 MOVE 同步 scrub 连续位置，页面过渡
+                // 跟随手指进度（段内移动也有效），不等跨段/松手。
+                onDragScrub?.invoke(fractionalSegmentPosition(lensCenterX))
                 invalidateLens()
                 return true
             }
@@ -1204,12 +1292,16 @@ class GlassCapsuleBar @JvmOverloads constructor(
                     return true
                 }
                 sliding = false
+                // 松手瞬间先同步 scrub 到释放点进度，收尾弹簧从此处连续接管。
+                onDragScrub?.invoke(
+                    fractionalSegmentPosition(clampLensCenter(event.x))
+                )
                 if (!inside) {
                     // 滑出胶囊松手：不触发，弹簧回最近段中心后淡出（常驻模式回选中段常驻）。
                     // V5.7：先同步回退滑动预览（页面/选中段回拖动前），再弹簧。
                     onDragReverted?.invoke()
                     val nearest = segmentIndexAt(lensCenterX)
-                    releaseWithSpring(nearest, velocityX, triggerIndex = -1)
+                    releaseWithSpring(nearest, velocityX, triggerIndex = -1, scrubDrive = true)
                 } else {
                     // 滑动：松手瞬间立即触发手指/滑块当前所在区域的按钮，
                     // 不等弹簧吸附、不需停留确认；弹簧带初速度回弹到同一段。
@@ -1219,9 +1311,9 @@ class GlassCapsuleBar @JvmOverloads constructor(
                         // V5.7：置灰段不确认，滑动预览回退到拖动前。
                         onDragReverted?.invoke()
                         onDisabledSegment?.invoke(index)
-                        releaseWithSpring(index, velocityX, triggerIndex = -1)
+                        releaseWithSpring(index, velocityX, triggerIndex = -1, scrubDrive = true)
                     } else {
-                        releaseWithSpring(index, velocityX, triggerIndex = index)
+                        releaseWithSpring(index, velocityX, triggerIndex = index, scrubDrive = true)
                     }
                 }
                 performClick()
@@ -1238,7 +1330,9 @@ class GlassCapsuleBar @JvmOverloads constructor(
                     // 滑动取消不触发，弹簧回最近段后淡出（常驻模式回选中段常驻）。
                     // V5.7：先同步回退滑动预览（页面回拖动前）。
                     onDragReverted?.invoke()
-                    releaseWithSpring(segmentIndexAt(lensCenterX), 0f, triggerIndex = -1)
+                    releaseWithSpring(
+                        segmentIndexAt(lensCenterX), 0f, triggerIndex = -1, scrubDrive = true
+                    )
                 } else {
                     // 待判定取消：不触发，按压反馈衰减，透镜回选中段
                     settleLensToSelected()
@@ -1269,6 +1363,7 @@ class GlassCapsuleBar @JvmOverloads constructor(
         velocityTracker?.recycle()
         velocityTracker = null
         springActive = false
+        scrubSpringActive = false
         fadeActive = false
         sliding = false
         tapActive = false
