@@ -95,6 +95,13 @@ class MemoryLibraryController(
     private var aiAvailable = false
     private var autoCheckInFlight = false
 
+    /** V5.9 销毁后禁止 rebuild/onResume/Toast，避免快速切页+退出时回调改写已销毁视图。 */
+    private var destroyed = false
+
+    /** V5.9 rebuild 合并：重入时只标记待重建，当前轮结束后补跑一次。 */
+    private var rebuilding = false
+    private var rebuildPending = false
+
     init {
         // 原 applyLiquidGlassPress()：遍历 root 内所有 Button 挂按压反馈。
         attachLiquidPressToButtons(root)
@@ -164,6 +171,24 @@ class MemoryLibraryController(
     }
 
     private fun rebuild() {
+        if (destroyed || !::rvSessions.isInitialized) return
+        if (rebuilding) {
+            rebuildPending = true
+            return
+        }
+        rebuilding = true
+        try {
+            rebuildNow()
+        } finally {
+            rebuilding = false
+        }
+        if (rebuildPending && !destroyed) {
+            rebuildPending = false
+            rebuild()
+        }
+    }
+
+    private fun rebuildNow() {
         val rows = mutableListOf<Row>()
         val query = searchQuery.lowercase()
         for (session in sessions) {
@@ -206,6 +231,7 @@ class MemoryLibraryController(
 
     /** 原 Activity onResume：刷新 AI 可用性、重建列表、自动补全 pending。内嵌时由宿主在切到本页时调用。 */
     fun onResume() {
+        if (destroyed) return
         refreshAiAvailable()
         rebuild()
         // 从 AI 设置页启用回来，自动补全待处理记录。
@@ -221,7 +247,7 @@ class MemoryLibraryController(
 
     /** 有待补全且 AI 可用才自动跑；AI 未启用时靠顶部提示引导，不静默失败。 */
     private fun autoReprocessPending() {
-        if (busy || !aiAvailable || autoCheckInFlight) return
+        if (destroyed || busy || !aiAvailable || autoCheckInFlight) return
         autoCheckInFlight = true
         activity.lifecycleScope.launch {
             try {
@@ -462,8 +488,11 @@ class MemoryLibraryController(
         manager.speak(text)
     }
 
-    /** 原 Activity onDestroy：停 TTS。内嵌时由宿主在销毁/移除本页时调用。 */
+    /** 原 Activity onDestroy：停 TTS。幂等，重复调用安全。 */
     fun onDestroy() {
+        if (destroyed) return
+        destroyed = true
+        rebuildPending = false
         speech?.shutdown()
         speech = null
     }
@@ -477,6 +506,7 @@ class MemoryLibraryController(
     }
 
     private fun toast(message: String) {
+        if (destroyed || activity.isDestroyed) return
         Toast.makeText(activity, message, Toast.LENGTH_LONG).show()
     }
 
@@ -498,11 +528,22 @@ class MemoryLibraryController(
 
         fun submit(newRows: List<Row>) {
             rows = newRows
-            notifyDataSetChanged()
+            // V5.9：快速切页时可见性翻转与 Flow 刷新可能撞上
+            // RecyclerView 布局计算期，此时 notify 会抛
+            // IllegalStateException（Cannot call this method while
+            // RecyclerView is computing a layout）。延后到布局结束再通知，
+            // rows 已先更新，延后通知不丢数据。
+            if (::rvSessions.isInitialized && rvSessions.isComputingLayout) {
+                rvSessions.post {
+                    if (!destroyed) notifyDataSetChanged()
+                }
+            } else {
+                notifyDataSetChanged()
+            }
         }
 
         override fun getItemViewType(position: Int): Int =
-            if (rows[position] is Row.Header) VIEW_HEADER else VIEW_ITEM
+            if (rows.getOrNull(position) is Row.Header) VIEW_HEADER else VIEW_ITEM
 
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
             val inflater = LayoutInflater.from(parent.context)
@@ -514,7 +555,8 @@ class MemoryLibraryController(
         }
 
         override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
-            when (val row = rows[position]) {
+            // 数据在快速刷新中收缩时旧 position 可能越界，守卫跳过。
+            when (val row = rows.getOrNull(position) ?: return) {
                 is Row.Header -> (holder as HeaderHolder).bind(row)
                 is Row.Item -> (holder as ItemHolder).bind(row.item)
             }

@@ -152,9 +152,25 @@ class GlassCapsuleBar @JvmOverloads constructor(
 
     // Choreographer 帧循环：只在触摸/弹簧/淡出期间运行，静止零重绘。
     private var frameLoopRunning = false
+
+    /**
+     * V5.9 帧回调防重复投递：同一 FrameCallback 同时只允许一份在
+     * Choreographer 队列中。快速点按打断/重启帧循环时，若旧回调
+     * 尚未执行又投一份，会出现双帧步进（动画变速/抖动）；
+     * postFrame() 统一入口凭此标志去重，回调入口先清标志。
+     */
+    private var frameCallbackPosted = false
     private var lastFrameTimeNanos = 0L
     private val frameCallback = Choreographer.FrameCallback { frameTimeNanos ->
+        frameCallbackPosted = false
         onAnimationFrame(frameTimeNanos)
+    }
+
+    /** 帧循环统一投递入口：已有一份在队列中则不重复投。 */
+    private fun postFrame() {
+        if (!frameLoopRunning || frameCallbackPosted) return
+        frameCallbackPosted = true
+        Choreographer.getInstance().postFrameCallback(frameCallback)
     }
 
     /** 是否正在触摸滑动或播放滑块动画（面板展开动画结束清票判断用）。 */
@@ -225,15 +241,19 @@ class GlassCapsuleBar @JvmOverloads constructor(
     }
 
     private fun startFrameLoop() {
-        if (frameLoopRunning) return
+        if (frameLoopRunning) {
+            postFrame()
+            return
+        }
         frameLoopRunning = true
         lastFrameTimeNanos = 0L
-        Choreographer.getInstance().postFrameCallback(frameCallback)
+        postFrame()
     }
 
     private fun stopFrameLoop() {
-        if (!frameLoopRunning) return
+        if (!frameLoopRunning && !frameCallbackPosted) return
         frameLoopRunning = false
+        frameCallbackPosted = false
         Choreographer.getInstance().removeFrameCallback(frameCallback)
         // 静止状态胶囊缩放归位（触摸中不抢，由触摸分支平滑接管）
         if (!touching) resetBarPressScale()
@@ -635,7 +655,15 @@ class GlassCapsuleBar @JvmOverloads constructor(
     private fun startSpringTo(index: Int, initialVelocity: Float) {
         springTargetX = segmentCenter(index)
         springTargetWidth = segmentLensWidth(index)
-        springVelocity = initialVelocity.coerceIn(-2600f, 2600f)
+        // V5.9 快速连续点按打断弹簧时保留已有速度（取绝对值较大者），
+        // 透镜不因每次点按速度清零而顿挫；方向由新目标弹簧力纠正。
+        val kept = if (springActive) springVelocity else 0f
+        val chosen = if (kotlin.math.abs(initialVelocity) >= kotlin.math.abs(kept)) {
+            initialVelocity
+        } else {
+            kept
+        }
+        springVelocity = chosen.coerceIn(-2600f, 2600f)
         springActive = true
         fadeActive = false
         beginAnimationHints()
@@ -716,6 +744,11 @@ class GlassCapsuleBar @JvmOverloads constructor(
      */
     private fun onAnimationFrame(frameTimeNanos: Long) {
         if (!frameLoopRunning) return
+        if (!isAttachedToWindow) {
+            // 已 detach（触发收起/关闭摘除）后残留回调：停循环不空转。
+            frameLoopRunning = false
+            return
+        }
         val dtSec = if (lastFrameTimeNanos == 0L) {
             1f / targetFps.coerceAtLeast(30f)
         } else {
@@ -750,7 +783,7 @@ class GlassCapsuleBar @JvmOverloads constructor(
                 invalidateLens()
             }
             invalidateSegment(pressIndex)
-            Choreographer.getInstance().postFrameCallback(frameCallback)
+            postFrame()
             return
         }
 
@@ -771,7 +804,7 @@ class GlassCapsuleBar @JvmOverloads constructor(
             lensWidth = interpolatedLensWidth(lensCenterX) * growFactor
             invalidateLens()
             if (pressGlow > 0.01f) invalidateSegment(pressIndex)
-            Choreographer.getInstance().postFrameCallback(frameCallback)
+            postFrame()
             return
         }
 
@@ -795,7 +828,7 @@ class GlassCapsuleBar @JvmOverloads constructor(
                 endAnimationHints()
                 return
             }
-            Choreographer.getInstance().postFrameCallback(frameCallback)
+            postFrame()
             return
         }
 
@@ -808,7 +841,7 @@ class GlassCapsuleBar @JvmOverloads constructor(
                 endAnimationHints()
                 return
             }
-            Choreographer.getInstance().postFrameCallback(frameCallback)
+            postFrame()
             return
         }
 
@@ -827,7 +860,7 @@ class GlassCapsuleBar @JvmOverloads constructor(
                     endAnimationHints()
                     return
                 }
-                Choreographer.getInstance().postFrameCallback(frameCallback)
+                postFrame()
                 return
             }
             if (SystemClock.elapsedRealtime() >= fadeHoldUntilMs) {
@@ -847,17 +880,17 @@ class GlassCapsuleBar @JvmOverloads constructor(
                     endAnimationHints()
                     return
                 }
-                Choreographer.getInstance().postFrameCallback(frameCallback)
+                postFrame()
                 return
             }
             invalidateLens()
-            Choreographer.getInstance().postFrameCallback(frameCallback)
+            postFrame()
             return
         }
 
         // 无触摸无弹簧无淡出无点按：按压高光衰减完才停循环（静止零重绘）
         if (pressGlow > 0.01f) {
-            Choreographer.getInstance().postFrameCallback(frameCallback)
+            postFrame()
             return
         }
         resetSegmentScales()

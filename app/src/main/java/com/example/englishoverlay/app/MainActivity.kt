@@ -25,6 +25,7 @@ import android.text.style.StyleSpan
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.animation.PathInterpolator
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -83,6 +84,15 @@ class MainActivity : AppCompatActivity() {
 
     /** 滑动预览开始前的页面（滑出松手回退用）；-1 表示不在滑动预览中。 */
     private var dragStartPage = -1
+
+    /**
+     * V5.9 页面过渡代次：每次新切页/滑动预览/销毁都递增，旧动画的
+     * endAction 凭代次判断是否已过期，过期回调绝不隐藏/改写新页面。
+     * 快速乱序点按时最后一次为准立即生效，旧过渡被打断接管。
+     */
+    private var pageTransitionGeneration = 0
+    private var creatingMemoryPage = false
+    private var creatingAiPage = false
 
     /**
      * 页面数据刷新防抖：滑动预览只切可见性，记忆库 onResume/状态刷新
@@ -269,10 +279,33 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        // 先让所有在飞过渡回调过期，再取消动画，防销毁后回调改写视图。
+        pageTransitionGeneration++
         pageRefreshHandler.removeCallbacks(pageRefreshRunnable)
+        if (::pageViews.isInitialized) {
+            pageViews.forEach { it.animate().cancel() }
+        }
         memoryController?.onDestroy()
+        memoryController = null
         aiController?.onDestroy()
+        aiController = null
         super.onDestroy()
+    }
+
+    /** 系统移除动画（动画时长缩放为 0）时切页直接落定，不播过渡。 */
+    private fun reducedMotion(): Boolean = runCatching {
+        Settings.Global.getFloat(
+            contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f
+        ) == 0f
+    }.getOrDefault(false)
+
+    /** 页面变换归位：不透明、无位移、无缩放、无抬升。 */
+    private fun resetPageTransform(view: View) {
+        view.alpha = 1f
+        view.translationX = 0f
+        view.scaleX = 1f
+        view.scaleY = 1f
+        view.translationZ = 0f
     }
 
     @Deprecated("Deprecated in Java")
@@ -354,6 +387,7 @@ class MainActivity : AppCompatActivity() {
      * 不调用 setSelectedIndex——透镜正被手指真跟手接管，弹簧会打架。
      */
     private fun previewPage(index: Int) {
+        if (!::pageViews.isInitialized || index !in pageViews.indices) return
         if (dragStartPage < 0) dragStartPage = currentPage
         switchPageVisibility(index)
         schedulePageDataRefresh()
@@ -364,74 +398,145 @@ class MainActivity : AppCompatActivity() {
         val target = dragStartPage
         dragStartPage = -1
         pageRefreshHandler.removeCallbacks(pageRefreshRunnable)
-        if (target >= 0) switchPageVisibility(target)
+        if (::pageViews.isInitialized && target in pageViews.indices) {
+            switchPageVisibility(target)
+        }
     }
 
-    /** 纯可见性切页：取消残留过渡动画，内容立即完整显示。 */
+    /**
+     * 纯可见性切页（滑动实时预览）：先递增代次让在飞点按过渡回调过期，
+     * 再取消全部页面动画并隐藏非目标页，目标页立即完整显示，零延迟跟手。
+     */
     private fun switchPageVisibility(index: Int) {
-        if (index == currentPage) return
+        if (index !in pageViews.indices || index == currentPage) return
         if (index == PAGE_MEMORY) ensureMemoryPage()
         if (index == PAGE_AI) ensureAiPage()
-        val from = pageViews[currentPage]
-        val to = pageViews[index]
+        pageTransitionGeneration++
         currentPage = index
-        from.animate().cancel()
-        to.animate().cancel()
-        from.visibility = View.GONE
-        to.alpha = 1f
-        to.translationX = 0f
-        to.visibility = View.VISIBLE
+        pageViews.forEachIndexed { i, view ->
+            view.animate().cancel()
+            if (i == index) {
+                resetPageTransform(view)
+                view.visibility = View.VISIBLE
+            } else {
+                view.visibility = View.GONE
+                resetPageTransform(view)
+            }
+        }
         updateNavColors(index)
     }
 
-    private fun schedulePageDataRefresh() {
+    /**
+     * 切页请求合并：快速点按/滑动只保留最后一次的数据刷新，
+     * 停稳后一次执行。页面本身立即切换，防抖只延后重活，
+     * 不增加可感知延迟，也避免记忆库 rebuild/自动补全被狂点反复触发。
+     */
+    private fun schedulePageDataRefresh(delayMs: Long = PAGE_REFRESH_DEBOUNCE_MS) {
         pageRefreshHandler.removeCallbacks(pageRefreshRunnable)
-        pageRefreshHandler.postDelayed(pageRefreshRunnable, PAGE_REFRESH_DEBOUNCE_MS)
+        pageRefreshHandler.postDelayed(pageRefreshRunnable, delayMs)
     }
 
-    /** 页面数据刷新（防抖到期/松手确认/点按切换时一次执行，不进滑动帧）。 */
+    /** 页面数据刷新（防抖到期时一次执行，不进滑动/点按帧）。 */
     private fun refreshCurrentPageData() {
+        if (isDestroyed) return
         if (currentPage == PAGE_MEMORY) memoryController?.onResume()
         if (currentPage == PAGE_AI) aiController?.onResume()
         refreshStatus()
     }
 
     /**
-     * 点按/返回键/程序化切换：淡入+轻位移过渡（不延迟内容显示，
-     * 触发即时），胶囊透镜弹簧联动。滑动松手确认也走这里：页面已
-     * 实时预览到该页时只做确认（清拖动状态+立即刷新数据），不重复切页。
-     * 点按当前已选段同理只确认/刷新，不重复切换。
+     * 点按/返回键/程序化切换（V5.9 自然高级过渡）：
+     * 方向感知交叉过渡——新页自切换方向轻入（淡入 + 28dp 位移 +
+     * 0.992 微缩放，280ms），旧页反向轻退（淡出 + 18dp 位移 +
+     * 0.996 微缩放，260ms），PathInterpolator(0.2,0,0,1) 自然缓动，
+     * 与胶囊透镜弹簧同步；两页短暂共存交叉，不闪白不跳动。
+     * 新页在透镜下方抬升一层接收触摸，胶囊 elevation 更高不受影响。
+     * 快速点按打断：代次递增使旧 endAction 过期，取消全部页面动画后
+     * 从当前 alpha/位移状态接管（半透明页被点回不跳变），最后一次为准。
+     * 数据刷新合并防抖 150ms，页面立即切换不增加可感知延迟。
+     * 滑动松手确认/点按当前段：页面已到位只确认，不重复过渡。
      */
     private fun showPage(index: Int) {
+        if (!::pageViews.isInitialized || index !in pageViews.indices) return
         dragStartPage = -1
-        pageRefreshHandler.removeCallbacks(pageRefreshRunnable)
         if (index == currentPage) {
             navCapsule.setSelectedIndex(index)
-            refreshCurrentPageData()
+            schedulePageDataRefresh(PAGE_TAP_REFRESH_DEBOUNCE_MS)
             return
         }
         if (index == PAGE_MEMORY) ensureMemoryPage()
         if (index == PAGE_AI) ensureAiPage()
-        val from = pageViews[currentPage]
+        val fromIndex = currentPage
+        val from = pageViews[fromIndex]
         val to = pageViews[index]
-        val direction = if (index > currentPage) 1f else -1f
+        val direction = if (index > fromIndex) 1f else -1f
+        // 先递增代次再取消动画：被取消动画的 endAction 即使被系统
+        // 回调也会因代次过期直接返回，不会隐藏刚切到的新页面。
+        val generation = ++pageTransitionGeneration
         currentPage = index
-        from.animate().cancel()
-        to.animate().cancel()
-        from.visibility = View.GONE
-        to.visibility = View.VISIBLE
-        val density = resources.displayMetrics.density
-        to.alpha = 0f
-        to.translationX = direction * 24f * density
-        to.animate().alpha(1f).translationX(0f).setDuration(220).start()
-        navCapsule.setSelectedIndex(index)
+        pageViews.forEachIndexed { i, view ->
+            view.animate().cancel()
+            if (i != fromIndex && i != index) {
+                view.visibility = View.GONE
+                resetPageTransform(view)
+            }
+        }
         updateNavColors(index)
-        refreshCurrentPageData()
+        navCapsule.setSelectedIndex(index)
+        schedulePageDataRefresh(PAGE_TAP_REFRESH_DEBOUNCE_MS)
+        if (reducedMotion()) {
+            from.visibility = View.GONE
+            resetPageTransform(from)
+            resetPageTransform(to)
+            to.visibility = View.VISIBLE
+            return
+        }
+        val density = resources.displayMetrics.density
+        val interpolator = PathInterpolator(0.2f, 0f, 0f, 1f)
+        // 被打断接管：目标页若正半透明显示（刚被切走又点回），
+        // 从当前 alpha/位移/缩放继续，不重置到 0 造成闪烁跳变。
+        val toWasVisible = to.visibility == View.VISIBLE
+        val toStartAlpha = if (toWasVisible) to.alpha.coerceIn(0f, 1f) else 0f
+        val toStartTx = if (toWasVisible) to.translationX else direction * 28f * density
+        val toStartScale = if (toWasVisible) to.scaleX.coerceIn(0.98f, 1f) else 0.992f
+        from.visibility = View.VISIBLE
+        from.translationZ = 1f * density
+        to.visibility = View.VISIBLE
+        to.alpha = toStartAlpha
+        to.translationX = toStartTx
+        to.scaleX = toStartScale
+        to.scaleY = toStartScale
+        to.translationZ = 2f * density
+        from.animate()
+            .alpha(0f)
+            .translationX(-direction * 18f * density)
+            .scaleX(0.996f).scaleY(0.996f)
+            .setDuration(260L)
+            .setInterpolator(interpolator)
+            .withEndAction {
+                if (generation == pageTransitionGeneration && !isDestroyed) {
+                    from.visibility = View.GONE
+                    resetPageTransform(from)
+                }
+            }
+            .start()
+        to.animate()
+            .alpha(1f)
+            .translationX(0f)
+            .scaleX(1f).scaleY(1f)
+            .setDuration(280L)
+            .setInterpolator(interpolator)
+            .withEndAction {
+                if (generation == pageTransitionGeneration && !isDestroyed) {
+                    resetPageTransform(to)
+                }
+            }
+            .start()
     }
 
     /** 导航色只更新新旧两段（缓存视图/颜色，滑动帧零分配）。 */
     private fun updateNavColors(selected: Int) {
-        if (selected == navColoredIndex) return
+        if (selected !in navIcons.indices || selected == navColoredIndex) return
         val previous = navColoredIndex
         navColoredIndex = selected
         if (previous in navIcons.indices) {
@@ -448,26 +553,48 @@ class MainActivity : AppCompatActivity() {
         navLabels[selected].setTextColor(navAccentColor)
     }
 
-    /** 记忆库内嵌：inflate 原布局 + 控制器，返回键回主控。 */
+    /**
+     * 记忆库内嵌：inflate 原布局 + 控制器，返回键回主控。
+     * V5.9 防重入/防半成品：创建中标志挡住预加载与狂点并发进入；
+     * 创建失败清掉半成品子视图，下次进入干净重试，不叠加重复页面。
+     */
     private fun ensureMemoryPage() {
-        if (memoryController != null) return
-        val container = findViewById<FrameLayout>(R.id.pageMemory)
-        val root = layoutInflater.inflate(
-            R.layout.activity_memory_library, container, false
-        )
-        container.addView(root)
-        memoryController = MemoryLibraryController(this, root) { showPage(PAGE_HOME) }
+        if (memoryController != null || creatingMemoryPage || isDestroyed) return
+        creatingMemoryPage = true
+        runCatching {
+            val container = findViewById<FrameLayout>(R.id.pageMemory)
+            container.removeAllViews()
+            val root = layoutInflater.inflate(
+                R.layout.activity_memory_library, container, false
+            )
+            container.addView(root)
+            memoryController = MemoryLibraryController(this, root) { showPage(PAGE_HOME) }
+        }.onFailure {
+            memoryController = null
+            findViewById<FrameLayout>(R.id.pageMemory).removeAllViews()
+            AppState.lastError.value = "记忆库页面创建失败：${it.message}"
+        }
+        creatingMemoryPage = false
     }
 
-    /** AI 设置内嵌：inflate 原布局 + 控制器，返回键回主控。 */
+    /** AI 设置内嵌：同记忆库的防重入/防半成品策略。 */
     private fun ensureAiPage() {
-        if (aiController != null) return
-        val container = findViewById<FrameLayout>(R.id.pageAi)
-        val root = layoutInflater.inflate(
-            R.layout.activity_ai_settings, container, false
-        )
-        container.addView(root)
-        aiController = AiSettingsController(this, root) { showPage(PAGE_HOME) }
+        if (aiController != null || creatingAiPage || isDestroyed) return
+        creatingAiPage = true
+        runCatching {
+            val container = findViewById<FrameLayout>(R.id.pageAi)
+            container.removeAllViews()
+            val root = layoutInflater.inflate(
+                R.layout.activity_ai_settings, container, false
+            )
+            container.addView(root)
+            aiController = AiSettingsController(this, root) { showPage(PAGE_HOME) }
+        }.onFailure {
+            aiController = null
+            findViewById<FrameLayout>(R.id.pageAi).removeAllViews()
+            AppState.lastError.value = "AI 设置页面创建失败：${it.message}"
+        }
+        creatingAiPage = false
     }
 
     // ---- V5.6 工具页：快速朗读/翻译/存记忆 + AI 连接测试 ----
@@ -1042,6 +1169,9 @@ class MainActivity : AppCompatActivity() {
 
         /** 滑动预览后页面数据刷新防抖（停稳后执行，松手确认则立即）。 */
         private const val PAGE_REFRESH_DEBOUNCE_MS = 500L
+
+        /** 点按切页数据刷新合并窗口：只延后重活，页面立即切换。 */
+        private const val PAGE_TAP_REFRESH_DEBOUNCE_MS = 150L
         private const val PREFS_MAIN_UI = "main_ui"
         private const val KEY_USAGE_EXPANDED = "usage_expanded"
 

@@ -82,11 +82,16 @@ class AiSettingsController(
     private val onBack: () -> Unit
 ) {
 
-    /** 原 Activity 无 onResume 逻辑，空实现。 */
+    /** V5.9 销毁标志：快速切页/退出后异步回调凭此放弃改写表单。 */
+    private var destroyed = false
+
+    /** 原 Activity 无 onResume 逻辑；销毁后调用安全忽略。 */
     fun onResume() = Unit
 
-    /** 原 Activity 无 onDestroy 逻辑（无 TTS/订阅需释放），空实现。 */
-    fun onDestroy() = Unit
+    /** 原 Activity 无 onDestroy 逻辑（无 TTS/订阅需释放）；幂等置标志。 */
+    fun onDestroy() {
+        destroyed = true
+    }
 
     private lateinit var spinnerProvider: Spinner
     private lateinit var etBaseUrl: EditText
@@ -140,7 +145,7 @@ class AiSettingsController(
             override fun onItemSelected(
                 parent: AdapterView<*>?, view: View?, position: Int, id: Long
             ) {
-                val provider = providers[position]
+                val provider = providers.getOrNull(position) ?: return
                 if (initializing || provider == lastProvider) {
                     lastProvider = provider
                     return
@@ -445,6 +450,7 @@ class AiSettingsController(
         activity.lifecycleScope.launch {
             val result = runCatching { AIService.testConnection(config) }
                 .getOrElse { Result.failure(it) }
+            if (destroyed || activity.isDestroyed) return@launch
             btnTestConnection.isEnabled = true
             result.fold(
                 onSuccess = { setTestResult("连接成功：$it", ResultState.SUCCESS) },
