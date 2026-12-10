@@ -715,6 +715,9 @@ class MemoryLibraryController(
                 is Row.Header -> (holder as HeaderHolder).bind(row)
                 is Row.Item -> (holder as ItemHolder).bind(row.item)
             }
+            // 新 inflate/回收复用的列表项带资源默认黄铜（或旧主题色），
+            // 绑定后立即按当前主题色补换，滚动不露黄铜。
+            ThemeAccent.applyToTree(holder.itemView, AppSettings.current.accentColor)
         }
 
         override fun getItemCount(): Int = rows.size

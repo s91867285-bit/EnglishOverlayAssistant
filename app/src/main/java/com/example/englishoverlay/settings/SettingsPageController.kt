@@ -319,8 +319,9 @@ class SettingsPageController(
         switchBindings += SwitchBinding(switch, get)
         switch.setOnCheckedChangeListener { view, checked ->
             if (refreshing || destroyed) return@setOnCheckedChangeListener
-            haptic(view)
+            // 先落设置再震：震动开关开的那一下震、关的那一下不震。
             set(checked)
+            haptic(view)
         }
     }
 
@@ -425,11 +426,17 @@ class SettingsPageController(
             applyPressFeedback(cornerRadiusDp = 14f)
             setOnClickListener { confirmResetAll() }
         }
-        // 预览控件只作样例：主按钮点按轻震，开关/滑杆可拨动看效果，不存设置。
-        root.findViewById<Button>(R.id.btnThemePreview).apply {
-            applyPressFeedback(cornerRadiusDp = 14f)
-            setOnClickListener { haptic(it) }
-        }
+        // 预览控件仅预览：不可拨动、不存设置（吞触摸保原色，不用 disabled
+        // 以免系统置灰掩盖主题色效果），无障碍亦标注仅预览。
+        listOf(R.id.btnThemePreview, R.id.switchThemePreview, R.id.seekThemePreview)
+            .forEach { id ->
+                root.findViewById<View>(id).apply {
+                    isClickable = false
+                    isFocusable = false
+                    contentDescription = "仅预览"
+                    setOnTouchListener { _, _ -> true }
+                }
+            }
     }
 
     private fun confirmResetAll() {

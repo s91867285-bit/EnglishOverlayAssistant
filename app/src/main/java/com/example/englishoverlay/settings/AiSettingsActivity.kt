@@ -367,16 +367,22 @@ class AiSettingsController(
         } else {
             AIConfigStore(activity).load().apiKey.isBlank()
         }
-        val (label, dot, color) = when {
+        // 未配置态用当前主题色（不用资源黄铜，换主题后刷新徽章不露黄铜）。
+        val (label, dot, color): Triple<String, Int, Int> = when {
             keyBlank ->
-                Triple("未配置 Key", R.drawable.dot_accent, R.color.accent)
+                Triple("未配置 Key", R.drawable.dot_accent, ThemeAccent.current.accent)
             switchAiEnabled.isChecked ->
-                Triple("已启用", R.drawable.dot_mint, R.color.mint)
-            else -> Triple("未启用", R.drawable.dot_gray, R.color.text_2)
+                Triple("已启用", R.drawable.dot_mint,
+                    ContextCompat.getColor(activity, R.color.mint))
+            else -> Triple("未启用", R.drawable.dot_gray,
+                ContextCompat.getColor(activity, R.color.text_2))
         }
         tvAiStatus.text = label
-        tvAiStatus.setTextColor(ContextCompat.getColor(activity, color))
+        tvAiStatus.setTextColor(color)
         ivAiStatusDot.setImageResource(dot)
+        if (keyBlank) {
+            ThemeAccent.applyToTree(ivAiStatusDot, AppSettings.current.accentColor)
+        }
     }
 
     private enum class ResultState { INFO, SUCCESS, ERROR }

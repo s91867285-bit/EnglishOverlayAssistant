@@ -150,12 +150,25 @@
             android:paddingBottom="24dp"
             android:visibility="gone">
 
-            <ImageView
-                android:id="@+id/ivEmpty"
+            <FrameLayout
                 android:layout_width="72dp"
-                android:layout_height="72dp"
-                android:contentDescription="@null"
-                android:src="@drawable/ic_empty_library" />
+                android:layout_height="72dp">
+
+                <ImageView
+                    android:id="@+id/ivEmpty"
+                    android:layout_width="72dp"
+                    android:layout_height="72dp"
+                    android:contentDescription="@null"
+                    android:src="@drawable/ic_empty_library" />
+
+                <!-- 强调层：tint 为当前主题色，ThemeAccent 换色时同步 -->
+                <ImageView
+                    android:layout_width="72dp"
+                    android:layout_height="72dp"
+                    android:contentDescription="@null"
+                    android:src="@drawable/ic_empty_library_accent"
+                    android:tint="@color/accent" />
+            </FrameLayout>
 
             <TextView
                 android:id="@+id/tvEmpty"

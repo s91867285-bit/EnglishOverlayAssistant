@@ -42,8 +42,8 @@ data class Settings(
     val speechPitch: Float = 1.0f,
     /** 识别到新内容后自动朗读。 */
     val autoRead: Boolean = false,
-    /** 实时识别周期 ms（默认与现有实时识别周期一致：1800）。 */
-    val ocrIntervalMs: Int = 1800,
+    /** 识别间隔 ms（800–4000，默认 1400 与 V6.6 前写死的 OCR 节流一致）。 */
+    val ocrIntervalMs: Int = 1400,
     /** 触摸震动反馈。 */
     val hapticsEnabled: Boolean = true,
     /** 启动悬浮窗后自动展开面板。 */
@@ -67,7 +67,7 @@ data class Settings(
         panelOpacity = panelOpacity.coerceIn(0.60f, 1.0f),
         speechRate = speechRate.coerceIn(0.5f, 2.0f),
         speechPitch = speechPitch.coerceIn(0.5f, 2.0f),
-        ocrIntervalMs = ocrIntervalMs.coerceIn(500, 6000)
+        ocrIntervalMs = ocrIntervalMs.coerceIn(800, 4000)
     )
 
     /** 悬浮窗实际生效的强调色：跟随时取应用色，否则取独立色。 */

@@ -60,9 +60,9 @@ data class AccentPreset(val name: String, val color: Int)
  * drawable 一律先 mutate() 再改色，绝不污染共享 ConstantState，
  * 因此悬浮窗（独立窗口、不在本树内）与未遍历到的页面不受影响。
  *
- * 已知未覆盖（见交付报告）：VectorDrawable 内部路径色（如空状态插画的
- * 黄铜描边）、RecyclerView 尚未绑定的离屏列表项（绑好后下一次换色/
- * 进页刷新即修正）、主题属性色（光标/选择手柄尽力 tint，取不到则保持
+ * 已知未覆盖（见交付报告）：VectorDrawable 内部路径色（空状态插画已拆
+ * 底图+强调 tint 层覆盖）、RecyclerView 尚未绑定的离屏列表项（绑定时
+ * 适配器即按当前色补换）、主题属性色（光标/选择手柄尽力 tint，取不到则保持
  * 系统主题色）、状态栏/导航栏颜色（深夜词典固定墨蓝，不随强调色变）。
  *
  * 全部方法只能在主线程调用。

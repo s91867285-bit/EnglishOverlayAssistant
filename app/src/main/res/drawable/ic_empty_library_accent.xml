@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 空状态插画强调层：白色描边由 ImageView tint 染成当前主题色（ThemeAccent 换色覆盖 imageTintList） -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="72dp" android:height="72dp"
+    android:viewportWidth="72" android:viewportHeight="72">
+    <path
+        android:strokeColor="@android:color/white" android:strokeWidth="2.5"
+        android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:fillColor="@android:color/transparent"
+        android:pathData="M38,38h20a5,5 0,0 1,5 5v11a5,5 0,0 1,-5 5h-9l-8,7v-7h-3a5,5 0,0 1,-5 -5V43a5,5 0,0 1,5 -5z" />
+    <path
+        android:strokeColor="@android:color/white" android:strokeWidth="2.5"
+        android:strokeLineCap="round"
+        android:fillColor="@android:color/transparent"
+        android:pathData="M43,48.5h.01M50.5,48.5h.01" />
+</vector>

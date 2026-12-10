@@ -31,6 +31,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.example.englishoverlay.ai.AIService
 import com.example.englishoverlay.common.AiStatus
+import com.example.englishoverlay.common.AppSettings
 import com.example.englishoverlay.common.AppState
 import com.example.englishoverlay.memory.ChineseMatcher
 import com.example.englishoverlay.memory.MatchLevel
@@ -61,7 +62,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  * 3. createVirtualDisplay 之前必须 registerCallback；
  * 4. 投影被系统/用户停止时 onStop 回调里释放全部资源并 stopSelf。
  *
- * 帧处理：ImageReader 回调在专用 HandlerThread 上，节流 ≥1200ms，
+ * 帧处理：ImageReader 回调在专用 HandlerThread 上，节流按设置「识别间隔」
+ * （AppSettings.ocrIntervalMs，0.8–4.0 秒，默认 1.4 秒），
  * OCR 进行中直接丢帧；Bitmap 降采样到宽 ≤1080 后送 ML Kit，用完即回收。
  * AI 纠错/翻译在独立协程里异步跑，绝不阻塞 OCR 帧循环；
  * 新一轮识别结果与上一轮相同时不重复触发 AI（省流量/费用）。
@@ -437,9 +439,11 @@ class ScreenCaptureService : Service() {
                 fallbackHidden -> !dragBlocked && !rateBlocked
                 else -> false
             }
-            // 节流：手动/可立即执行的兜底帧绕过节流，避免等到下一实时周期。
+            // 节流：间隔真接线到设置「识别间隔」（每帧读最新值，改动立即
+            // 生效）；手动/可立即执行的兜底帧绕过节流，避免等到下一周期。
             val bypassThrottle = forceNextCapture.get() || wantHidden
-            if (!bypassThrottle && now - lastProcessAtMs < THROTTLE_MS) {
+            val throttleMs = AppSettings.current.ocrIntervalMs.toLong()
+            if (!bypassThrottle && now - lastProcessAtMs < throttleMs) {
                 return // 节流：finally 里关闭 image 丢弃这一帧
             }
 
@@ -1007,9 +1011,6 @@ class ScreenCaptureService : Service() {
         private const val CHANNEL_ID = "screen_capture"
         private const val NOTIFICATION_ID = 1001
         private const val VIRTUAL_DISPLAY_NAME = "EnglishOverlayCapture"
-
-        /** 帧节流下限：两次 OCR 至少间隔 1400ms（面板展开实时识别约 1.5~2 秒一帧）。 */
-        private const val THROTTLE_MS = 1400L
 
         /** OCR 输入最大宽度。 */
         private const val MAX_OCR_WIDTH = 1080

@@ -131,7 +131,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="18dp"
-                    android:text="实时预览"
+                    android:text="实时预览 · 仅预览（不可拨动）"
                     android:textColor="@color/text_2"
                     android:textSize="13sp" />
 
@@ -915,7 +915,7 @@
                             android:layout_height="wrap_content"
                             android:layout_marginTop="2dp"
                             android:lineSpacingMultiplier="1.35"
-                            android:text="识别到新内容后自动读出英文"
+                            android:text="悬浮面板展开、非记忆/背诵模式时，识别到新英文自动读出"
                             android:textColor="@color/text_2"
                             android:textSize="13sp" />
                     </LinearLayout>
@@ -956,6 +956,15 @@
                         android:textSize="14sp" />
                 </LinearLayout>
 
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:lineSpacingMultiplier="1.35"
+                    android:text="多久扫一次屏幕：调小换句更新更快、更耗电；调大更省电、更新稍慢（默认 1.4 秒）"
+                    android:textColor="@color/text_2"
+                    android:textSize="13sp" />
+
                 <SeekBar
                     android:id="@+id/seekOcrInterval"
                     android:layout_width="match_parent"
@@ -964,7 +973,7 @@
                     android:max="32"
                     android:paddingStart="10dp"
                     android:paddingEnd="10dp"
-                    android:progress="10"
+                    android:progress="6"
                     android:progressDrawable="@drawable/seekbar_progress"
                     android:thumb="@drawable/seekbar_thumb" />
 
@@ -1158,7 +1167,7 @@
                             android:layout_height="wrap_content"
                             android:layout_marginTop="2dp"
                             android:lineSpacingMultiplier="1.35"
-                            android:text="应用内与悬浮窗运行时保持屏幕不熄"
+                            android:text="应用内页面与悬浮面板展开时保持不熄；只剩悬浮球时不常亮"
                             android:textColor="@color/text_2"
                             android:textSize="13sp" />
                     </LinearLayout>

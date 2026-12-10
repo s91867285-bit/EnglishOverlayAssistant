@@ -93,7 +93,7 @@ import kotlin.math.min
  * 矩形排除，绝不隐藏面板；只有手动 ↻、或可见截屏找不到目标内容
  * （疑似被面板盖住）时才限频短暂隐藏截一帧干净画面（见
  * [hidePanelForCapture]，捕获服务负责限频/拖动守卫）。班级小管家切句
- * 触发新帧自动更新；另有约 1.8 秒周期兜底触发，内容未变化不重复
+ * 触发新帧自动更新；另有按设置「识别间隔」的周期兜底触发，内容未变化不重复
  * 翻译。收起/关闭停止实时触发。录屏授权被系统撤销时收起面板、保留
  * 悬浮球，点击悬浮球走透明跳板重新授权，不留僵尸面板。
  */
@@ -1746,27 +1746,31 @@ class OverlayService : Service() {
     }
 
     /**
-     * 展开期间按设置周期（ocrIntervalMs，默认 1.8 秒）检查一次：
-     * 屏幕内容变化（切句）本身会触发新帧；若接近一个周期没有新 OCR
-     * 结果（帧被节流丢弃或画面静止），以面板 1px 微移强制触发一帧；
+     * 展开期间的静止画面复查，与捕获服务的识别间隔节流协调：
+     * 屏幕内容变化（切句）本身会触发新帧，节流（同为 ocrIntervalMs，
+     * 默认 1.4 秒）决定两次 OCR 的最小间隔；若接近一个间隔没有新 OCR
+     * 结果（画面静止无新帧），以面板 1px 微移强制触发一帧复查。
+     * 检查节拍取间隔的一半（钳制 250–1000ms），使调小间隔时复查
+     * 及时跟上、调大时不空转；微移帧仍过节流，不会突破设定间隔。
      * 捕获服务默认可见截屏+矩形排除，仅无目标/手动时限频隐藏截帧，
-     * 识别串行执行、不重叠、不闪烁。周期改动时 applySettings 重启本定时器。
+     * 识别串行执行、不重叠、不闪烁。间隔改动时 applySettings 重启本定时器。
      */
     private fun startRealtimeRecognize() {
         stopRealtimeRecognize()
         val intervalMs = currentSettings.ocrIntervalMs.toLong()
         val idleThresholdMs = (intervalMs - 200L).coerceAtLeast(400L)
+        val tickMs = (intervalMs / 2).coerceIn(250L, 1000L)
         val runnable = object : Runnable {
             override fun run() {
                 if (!isPanelVisible || AppState.captureRevoked.value) return
                 publishPanelRect()
                 val idleMs = SystemClock.elapsedRealtime() - AppState.lastOcrAtMs
                 if (idleMs > idleThresholdMs) nudgePanelForFrame()
-                mainHandler.postDelayed(this, intervalMs)
+                mainHandler.postDelayed(this, tickMs)
             }
         }
         realtimeRunnable = runnable
-        mainHandler.postDelayed(runnable, intervalMs)
+        mainHandler.postDelayed(runnable, tickMs)
     }
 
     private fun stopRealtimeRecognize() {
@@ -2447,7 +2451,7 @@ class OverlayService : Service() {
         private const val SAVE_DEDUPE_MS = 2000L
         /** V4.3 等待 AI 翻译自动保存的上限。 */
         private const val SAVE_WAIT_AI_MS = 25_000L
-        // 实时识别周期改由 AppSettings.ocrIntervalMs 驱动（默认 1800ms）。
+        // 识别间隔由 AppSettings.ocrIntervalMs 驱动（默认 1400ms，节流在捕获服务）。
 
         // MemoryItem.status 取值（见 SPEC memory 包），用字面量避免对实体类的耦合。
         private const val STATUS_DONE = "DONE"
