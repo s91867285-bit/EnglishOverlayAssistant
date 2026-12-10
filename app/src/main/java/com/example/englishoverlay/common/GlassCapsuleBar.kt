@@ -68,6 +68,19 @@ class GlassCapsuleBar @JvmOverloads constructor(
 
     /** 互斥置灰段被点按/长按/滑入松手时回调（不触发该段）。 */
     var onDisabledSegment: ((Int) -> Unit)? = null
+
+    /**
+     * V5.7 滑动实时预览回调（默认 null，悬浮窗不设置、行为完全不变）：
+     * 拖动判定为滑动后，透镜中心（=手指 x）进入哪个分段，就在该
+     * MOVE 事件内同步回调该段下标，调用方可立即切页不等松手；
+     * 快速来回滑动逐段回调。松手在胶囊内仍走原触发语义
+     * （performClick 确认当前段）；滑出胶囊松手、滑入置灰段松手或
+     * 滑动被系统取消时回调 [onDragReverted]，调用方回退到拖动前状态。
+     */
+    var onDragSegmentChanged: ((Int) -> Unit)? = null
+
+    /** 滑动预览被取消（滑出松手/置灰段松手/ACTION_CANCEL）时回调，见 [onDragSegmentChanged]。 */
+    var onDragReverted: (() -> Unit)? = null
     private var longPressFired = false
 
     /** 低性能/移除动画降级：跳过发光与高光斑叠层，只保留透镜本体+描边。 */
@@ -222,6 +235,8 @@ class GlassCapsuleBar @JvmOverloads constructor(
         if (!frameLoopRunning) return
         frameLoopRunning = false
         Choreographer.getInstance().removeFrameCallback(frameCallback)
+        // 静止状态胶囊缩放归位（触摸中不抢，由触摸分支平滑接管）
+        if (!touching) resetBarPressScale()
     }
 
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -266,6 +281,20 @@ class GlassCapsuleBar @JvmOverloads constructor(
     private val clipPath = Path()
     private val pressRect = RectF()
     private val tapClipPath = Path()
+    private val tapSheenRect = RectF()
+
+    /** V5.7 点按胶囊整体轻微收缩：按下趋向 0.99，松手过冲回 1.0。 */
+    private var barPressScale = 1f
+
+    private fun applyBarPressScale(value: Float) {
+        barPressScale = value
+        if (abs(scaleX - value) > 0.0005f) {
+            scaleX = value
+            scaleY = value
+        }
+    }
+
+    private fun resetBarPressScale() = applyBarPressScale(1f)
 
     init {
         setWillNotDraw(false)
@@ -468,13 +497,25 @@ class GlassCapsuleBar @JvmOverloads constructor(
             val x = segs[i].left.toFloat()
             canvas.drawLine(x, dpF(12f), x, height - dpF(12f), dividerPaint)
         }
-        // 待判定按压反馈：被触段纯色微亮
+        // 待判定按压反馈：被触段纯色微亮 + 玻璃光晕自按下点扩散
         if (pressGlow > 0.01f && pressIndex in segs.indices) {
             val v = segs[pressIndex]
             val inset = dpF(3f)
             pressRect.set(v.left + inset, inset, v.right - inset, height - inset)
             pressPaint.alpha = (pressGlow * 72f).toInt()
             canvas.drawRoundRect(pressRect, pressRect.height() / 2f, pressRect.height() / 2f, pressPaint)
+            if (!lowFx) {
+                tapClipPath.reset()
+                tapClipPath.addRoundRect(
+                    pressRect, pressRect.height() / 2f, pressRect.height() / 2f, Path.Direction.CW
+                )
+                canvas.save()
+                canvas.clipPath(tapClipPath)
+                val radius = (0.15f + 0.85f * pressGlow) * pressRect.width() * 0.72f
+                tapPaint.alpha = (pressGlow * 90f).toInt()
+                canvas.drawCircle(downX, downY, radius, tapPaint)
+                canvas.restore()
+            }
         }
         // 点按反馈：段内纯色亮起 + 触点扩散圆（alpha 包络，无渐变）
         if (tapActive && tapIndex in segs.indices) {
@@ -491,6 +532,19 @@ class GlassCapsuleBar @JvmOverloads constructor(
             val radius = (0.18f + 0.82f * pr) * pressRect.width() * 0.78f
             tapPaint.alpha = ((1f - pr) * (1f - pr) * 170f).toInt()
             canvas.drawCircle(tapX, tapY, radius, tapPaint)
+            // V5.7 点按扫光：玻璃亮带自左向右扫过目标段（正弦包络）
+            if (!lowFx) {
+                val band = pressRect.width() * 0.34f
+                val bandLeft = pressRect.left - band +
+                    pr * (pressRect.width() + band * 2f)
+                tapSheenRect.set(bandLeft, pressRect.top, bandLeft + band, pressRect.bottom)
+                tapPaint.alpha =
+                    (kotlin.math.sin(pr * Math.PI).toFloat() * 64f).toInt()
+                canvas.drawRoundRect(
+                    tapSheenRect, tapSheenRect.height() / 2f,
+                    tapSheenRect.height() / 2f, tapPaint
+                )
+            }
             canvas.restore()
         }
         // 真跟手玻璃透镜：渐变填充 + 高光斑随速度移动 + 边缘发光随拉伸增亮
@@ -588,6 +642,24 @@ class GlassCapsuleBar @JvmOverloads constructor(
         startFrameLoop()
     }
 
+    /**
+     * 常驻模式透镜弹簧回选中段（长按/点按置灰段/小范围滑出等不触发
+     * 松手用）：打断动画后透镜可能不在选中段，弹簧平滑回去不跳变；
+     * 已在选中段则无可见动作。移除动画直接定位。
+     */
+    private fun settleLensToSelected() {
+        if (!persistentSelection) return
+        if (!hasLayout()) {
+            pendingSelectionSnap = true
+            return
+        }
+        if (reducedMotion() || lensAlpha <= 0.01f) {
+            snapLensTo(selectedIndex)
+        } else {
+            startSpringTo(selectedIndex, 0f)
+        }
+    }
+
     /** 滑动动画开始：投高帧率票 + 开 ADPF 会话（幂等）。 */
     private fun beginAnimationHints() {
         HighRefresh.requestSurfaceFrameRate(this, targetFps)
@@ -671,6 +743,8 @@ class GlassCapsuleBar @JvmOverloads constructor(
             pressGlow = smooth(pressGlow, 1f, 20f)
             pressSegScale = smooth(pressSegScale, 0.94f, 20f)
             applySegmentScale(pressIndex, pressSegScale)
+            // V5.7 点按/待判定：胶囊整体轻微收缩（触摸反馈）
+            applyBarPressScale(smooth(barPressScale, 0.99f, 18f))
             if (!persistentSelection && lensAlpha > 0.01f) {
                 lensAlpha = smooth(lensAlpha, 0f, 24f)
                 invalidateLens()
@@ -682,6 +756,7 @@ class GlassCapsuleBar @JvmOverloads constructor(
 
         if (touching) {
             // 滑动中：按压反馈退场，段缩放回 1，滑块真跟手（V4.4）
+            applyBarPressScale(smooth(barPressScale, 0.995f, 14f))
             pressGlow = smooth(pressGlow, 0f, 20f)
             pressSegScale = smooth(pressSegScale, 1f, 20f)
             applySegmentScale(pressIndex, pressSegScale)
@@ -702,6 +777,8 @@ class GlassCapsuleBar @JvmOverloads constructor(
 
         pressScale = smooth(pressScale, 1f, 16f)
         growFactor = smooth(growFactor, 1f, 16f)
+        // 松手胶囊收缩回弹（点按过冲在 stepTapAnimation 内接管）
+        if (!tapActive) applyBarPressScale(smooth(barPressScale, 1f, 16f))
         // 松手后按压高光衰减（点按/长按/取消共用）
         if (pressGlow > 0.01f) {
             pressGlow = smooth(pressGlow, 0f, 18f)
@@ -800,6 +877,16 @@ class GlassCapsuleBar @JvmOverloads constructor(
             1.035f + (1f - 1.035f) * t * t
         }
         applySegmentScale(tapIndex, pressSegScale)
+        // V5.7 胶囊整体过冲回弹：0.99 收缩 -> 1.006 过冲 -> 1.0
+        applyBarPressScale(
+            if (p < 0.4f) {
+                val t = p / 0.4f
+                0.99f + (1.006f - 0.99f) * (1f - (1f - t) * (1f - t))
+            } else {
+                val t = (p - 0.4f) / 0.6f
+                1.006f + (1f - 1.006f) * t * t
+            }
+        )
         invalidateSegment(tapIndex)
         // 上一轮滑块残留同步淡出，点按不带出滑块；
         // 常驻模式透镜正弹簧滑向新选中段，保持可见不淡出。
@@ -812,6 +899,7 @@ class GlassCapsuleBar @JvmOverloads constructor(
             tapActive = false
             tapProgress = 0f
             resetSegmentScales()
+            resetBarPressScale()
             invalidateSegment(tapIndex)
         }
     }
@@ -919,6 +1007,9 @@ class GlassCapsuleBar @JvmOverloads constructor(
                 // V4.5 意图待判定：不默认滑动。只记按下段并做按压反馈，
                 // 滑块不长出、不移动；移动超 10dp 才判定滑动。
                 sliding = false
+                // V5.7 点按动画期间再按下打断接管：记住是否有动画在飞，
+                // 透镜保持当前位置不瞬移到选中段，后续点按/滑动从此处接管。
+                val wasAnimating = springActive || tapActive
                 springActive = false
                 fadeActive = false
                 tapActive = false
@@ -936,14 +1027,19 @@ class GlassCapsuleBar @JvmOverloads constructor(
                 velocityTracker?.recycle()
                 velocityTracker = VelocityTracker.obtain().also { it.addMovement(event) }
                 // 滑块保持隐藏（上一轮残留由帧循环快速淡出），长出因子预置；
-                // 常驻模式例外：透镜保持在选中段可见（打断上一轮弹簧直接
-                // 落定到选中段），待判定期间不淡出，开始滑动后真跟手照旧。
+                // 常驻模式例外：透镜保持可见待判定期间不淡出。静止时定位
+                // 选中段；点按/弹簧动画被打断时保持当前位置不跳变（V5.7）。
                 growFactor = 0.72f
-                lensStretch = 1f
-                highlightShift = 0f
+                if (!wasAnimating) {
+                    lensStretch = 1f
+                    highlightShift = 0f
+                }
                 if (persistentSelection) {
-                    if (hasLayout()) snapLensTo(selectedIndex)
-                    else pendingSelectionSnap = true
+                    when {
+                        !hasLayout() -> pendingSelectionSnap = true
+                        wasAnimating && lensAlpha > 0.01f -> lensAlpha = 1f
+                        else -> snapLensTo(selectedIndex)
+                    }
                 }
                 lowFx = reducedMotion() || targetFps <= 60f
                 beginAnimationHints()
@@ -968,6 +1064,9 @@ class GlassCapsuleBar @JvmOverloads constructor(
                     lensWidth = interpolatedLensWidth(lensCenterX) * growFactor
                     hoverIndex = segmentIndexAt(event.x)
                     performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    // V5.7：滑动判定成立瞬间同步预览当前段（手指可能已
+                    // 不在按下段），页面立即跟随，不等松手。
+                    if (hoverIndex >= 0) onDragSegmentChanged?.invoke(hoverIndex)
                     invalidateLens()
                     return true
                 }
@@ -979,6 +1078,9 @@ class GlassCapsuleBar @JvmOverloads constructor(
                 if (index >= 0 && index != hoverIndex) {
                     hoverIndex = index
                     performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    // V5.7：透镜中心进入新段的同一 MOVE 内同步预览回调，
+                    // 调用方立即切页；回调须零分配/零 IO 以免拖慢滑动帧。
+                    onDragSegmentChanged?.invoke(index)
                 }
                 invalidateLens()
                 return true
@@ -1021,6 +1123,7 @@ class GlassCapsuleBar @JvmOverloads constructor(
                         releaseIndex == index) {
                         // 互斥置灰：点按只提示不触发（长按已提示过则不重复）。
                         if (!longPressFired) onDisabledSegment?.invoke(index)
+                        settleLensToSelected()
                         startFrameLoop()
                     } else if (inside && index >= 0 && durationMs <= 500L &&
                         releaseIndex == index
@@ -1045,7 +1148,13 @@ class GlassCapsuleBar @JvmOverloads constructor(
                                     lensWidth = segmentLensWidth(from)
                                     lensAlpha = 1f
                                 }
-                                startSpringTo(index, 0f)
+                                // V5.7：带朝向目标段的初速度，透镜液态拉伸+
+                                // 高光移动+过冲回弹（点按当前段距离为零，
+                                // 只播扩散/收缩反馈，不重复切页由调用方保证）。
+                                val initialVelocity =
+                                    ((segmentCenter(index) - lensCenterX) * 2.2f)
+                                        .coerceIn(-1600f, 1600f)
+                                startSpringTo(index, initialVelocity)
                             }
                         }
                         beginAnimationHints()
@@ -1053,7 +1162,9 @@ class GlassCapsuleBar @JvmOverloads constructor(
                         invalidateSegment(index)
                         segmentViews.getOrNull(index)?.performClick()
                     } else {
-                        // 长按/滑出小范围松手：不触发，按压高光由帧循环衰减
+                        // 长按静止/滑出小范围松手：不触发不切页，按压高光
+                        // 衰减，透镜弹簧回选中段（打断动画后也不僵住）。
+                        settleLensToSelected()
                         startFrameLoop()
                     }
                     performClick()
@@ -1061,7 +1172,9 @@ class GlassCapsuleBar @JvmOverloads constructor(
                 }
                 sliding = false
                 if (!inside) {
-                    // 滑出胶囊松手：不触发，弹簧回最近段中心后淡出（常驻模式回选中段常驻）
+                    // 滑出胶囊松手：不触发，弹簧回最近段中心后淡出（常驻模式回选中段常驻）。
+                    // V5.7：先同步回退滑动预览（页面/选中段回拖动前），再弹簧。
+                    onDragReverted?.invoke()
                     val nearest = segmentIndexAt(lensCenterX)
                     releaseWithSpring(nearest, velocityX, triggerIndex = -1)
                 } else {
@@ -1070,6 +1183,8 @@ class GlassCapsuleBar @JvmOverloads constructor(
                     // 滑入互斥置灰段松手：不触发，只提示，弹簧照常落定淡出（常驻模式回选中段）。
                     val index = releaseIndex
                     if (isDisabled(index)) {
+                        // V5.7：置灰段不确认，滑动预览回退到拖动前。
+                        onDragReverted?.invoke()
                         onDisabledSegment?.invoke(index)
                         releaseWithSpring(index, velocityX, triggerIndex = -1)
                     } else {
@@ -1087,10 +1202,13 @@ class GlassCapsuleBar @JvmOverloads constructor(
                 velocityTracker = null
                 fingerVelocityX = 0f
                 if (wasSliding) {
-                    // 滑动取消不触发，弹簧回最近段后淡出（常驻模式回选中段常驻）
+                    // 滑动取消不触发，弹簧回最近段后淡出（常驻模式回选中段常驻）。
+                    // V5.7：先同步回退滑动预览（页面回拖动前）。
+                    onDragReverted?.invoke()
                     releaseWithSpring(segmentIndexAt(lensCenterX), 0f, triggerIndex = -1)
                 } else {
-                    // 待判定取消：不触发，按压反馈衰减
+                    // 待判定取消：不触发，按压反馈衰减，透镜回选中段
+                    settleLensToSelected()
                     startFrameLoop()
                 }
                 return true
@@ -1123,6 +1241,7 @@ class GlassCapsuleBar @JvmOverloads constructor(
         tapActive = false
         pressGlow = 0f
         resetSegmentScales()
+        resetBarPressScale()
         animationHint.close()
         HighRefresh.clearSurfaceFrameRate(this)
         lensAlpha = 0f

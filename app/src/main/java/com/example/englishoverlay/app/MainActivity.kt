@@ -15,6 +15,8 @@ import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.text.SpannableString
 import android.text.Spanned
@@ -69,6 +71,25 @@ class MainActivity : AppCompatActivity() {
     private var currentPage = PAGE_HOME
     private var memoryController: MemoryLibraryController? = null
     private var aiController: AiSettingsController? = null
+
+    // ---- V5.7 滑动实时切页：视图/颜色缓存，切页路径零 findViewById/零分配 ----
+    private lateinit var navCapsule: GlassCapsuleBar
+    private lateinit var pageViews: Array<View>
+    private lateinit var navIcons: Array<ImageView>
+    private lateinit var navLabels: Array<TextView>
+    private var navAccentColor = 0
+    private var navIdleColor = 0
+    private var navColoredIndex = -1
+
+    /** 滑动预览开始前的页面（滑出松手回退用）；-1 表示不在滑动预览中。 */
+    private var dragStartPage = -1
+
+    /**
+     * 页面数据刷新防抖：滑动预览只切可见性，记忆库 onResume/状态刷新
+     * 等重活延后到停稳 500ms 或松手确认时一次执行，不阻塞滑动帧。
+     */
+    private val pageRefreshHandler = Handler(Looper.getMainLooper())
+    private val pageRefreshRunnable = Runnable { refreshCurrentPageData() }
     private var quickSourceText = ""
     private var quickTranslation = ""
     private var quickAiUsed = false
@@ -248,6 +269,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        pageRefreshHandler.removeCallbacks(pageRefreshRunnable)
         memoryController?.onDestroy()
         aiController?.onDestroy()
         super.onDestroy()
@@ -264,78 +286,166 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    // ---- V5.6 底部玻璃胶囊导航 ----
-
-    private fun pageView(index: Int): View = findViewById(
-        when (index) {
-            PAGE_MEMORY -> R.id.pageMemory
-            PAGE_TOOLS -> R.id.pageTools
-            PAGE_AI -> R.id.pageAi
-            PAGE_GUIDE -> R.id.pageGuide
-            else -> R.id.pageHome
-        }
-    )
+    // ---- V5.6 底部玻璃胶囊导航 / V5.7 滑动实时切页 ----
 
     private fun setupNavCapsule() {
-        val capsule = findViewById<GlassCapsuleBar>(R.id.navCapsule)
-        capsule.persistentSelection = true
+        navCapsule = findViewById(R.id.navCapsule)
+        // 五页视图/导航图标文字/颜色全部缓存，切页路径零查找零分配。
+        pageViews = arrayOf(
+            findViewById(R.id.pageHome),
+            findViewById(R.id.pageMemory),
+            findViewById(R.id.pageTools),
+            findViewById(R.id.pageAi),
+            findViewById(R.id.pageGuide)
+        )
+        navIcons = arrayOf(
+            findViewById(R.id.ivNavHome),
+            findViewById(R.id.ivNavMemory),
+            findViewById(R.id.ivNavTools),
+            findViewById(R.id.ivNavAi),
+            findViewById(R.id.ivNavGuide)
+        )
+        navLabels = arrayOf(
+            findViewById(R.id.tvNavHome),
+            findViewById(R.id.tvNavMemory),
+            findViewById(R.id.tvNavTools),
+            findViewById(R.id.tvNavAi),
+            findViewById(R.id.tvNavGuide)
+        )
+        navAccentColor = ContextCompat.getColor(this, R.color.accent)
+        navIdleColor = ContextCompat.getColor(this, R.color.text_2)
+        navCapsule.persistentSelection = true
+        // V5.7：滑动中透镜进入哪段，页面在同一 MOVE 内立即切到哪页；
+        // 滑出松手/取消同步回退到拖动前页面。点按不走预览回调。
+        navCapsule.onDragSegmentChanged = { index -> previewPage(index) }
+        navCapsule.onDragReverted = { revertDragPage() }
         val navIds = intArrayOf(
             R.id.navHome, R.id.navMemory, R.id.navTools, R.id.navAi, R.id.navGuide
         )
         navIds.forEachIndexed { index, id ->
             findViewById<View>(id).setOnClickListener { showPage(index) }
         }
-        capsule.post { capsule.setSelectedIndex(PAGE_HOME, animate = false) }
+        navCapsule.post { navCapsule.setSelectedIndex(PAGE_HOME, animate = false) }
         updateNavColors(PAGE_HOME)
+        preloadEmbeddedPages()
     }
 
-    /** 切换内嵌页：淡入+轻位移过渡，胶囊透镜弹簧联动（触发即时，不等动画）。 */
-    private fun showPage(index: Int) {
-        if (index == currentPage) {
-            findViewById<GlassCapsuleBar>(R.id.navCapsule).setSelectedIndex(index)
-            return
+    /**
+     * V5.7 五页预加载：主控/工具/说明已随主布局 inflate；记忆库/AI设置
+     * 在首帧后主线程空闲时预 inflate 并初始化控制器，不阻塞首屏，
+     * 首次滑到只切可见性、无 inflate 卡顿。用户极快滑动时 showPage/
+     * previewPage 内的 ensure 兜底同步补建（只发生一次）。
+     */
+    private fun preloadEmbeddedPages() {
+        navCapsule.post {
+            Looper.myQueue().addIdleHandler {
+                if (!isDestroyed) {
+                    ensureMemoryPage()
+                    ensureAiPage()
+                }
+                false
+            }
         }
-        // 记忆库/AI设置首次进入才 inflate 内嵌（懒加载，启动不拖慢）。
+    }
+
+    /**
+     * 滑动预览切页（MOVE 内同步调用）：只做可见性切换，零动画/零 IO/
+     * 零数据刷新，快速来回滑动页面实时跟随不闪烁；数据刷新防抖延后。
+     * 不调用 setSelectedIndex——透镜正被手指真跟手接管，弹簧会打架。
+     */
+    private fun previewPage(index: Int) {
+        if (dragStartPage < 0) dragStartPage = currentPage
+        switchPageVisibility(index)
+        schedulePageDataRefresh()
+    }
+
+    /** 滑出松手/滑动取消：页面与导航色同步回退到拖动前，透镜由胶囊弹簧回选中段。 */
+    private fun revertDragPage() {
+        val target = dragStartPage
+        dragStartPage = -1
+        pageRefreshHandler.removeCallbacks(pageRefreshRunnable)
+        if (target >= 0) switchPageVisibility(target)
+    }
+
+    /** 纯可见性切页：取消残留过渡动画，内容立即完整显示。 */
+    private fun switchPageVisibility(index: Int) {
+        if (index == currentPage) return
         if (index == PAGE_MEMORY) ensureMemoryPage()
         if (index == PAGE_AI) ensureAiPage()
-        val from = pageView(currentPage)
-        val to = pageView(index)
+        val from = pageViews[currentPage]
+        val to = pageViews[index]
+        currentPage = index
+        from.animate().cancel()
+        to.animate().cancel()
+        from.visibility = View.GONE
+        to.alpha = 1f
+        to.translationX = 0f
+        to.visibility = View.VISIBLE
+        updateNavColors(index)
+    }
+
+    private fun schedulePageDataRefresh() {
+        pageRefreshHandler.removeCallbacks(pageRefreshRunnable)
+        pageRefreshHandler.postDelayed(pageRefreshRunnable, PAGE_REFRESH_DEBOUNCE_MS)
+    }
+
+    /** 页面数据刷新（防抖到期/松手确认/点按切换时一次执行，不进滑动帧）。 */
+    private fun refreshCurrentPageData() {
+        if (currentPage == PAGE_MEMORY) memoryController?.onResume()
+        if (currentPage == PAGE_AI) aiController?.onResume()
+        refreshStatus()
+    }
+
+    /**
+     * 点按/返回键/程序化切换：淡入+轻位移过渡（不延迟内容显示，
+     * 触发即时），胶囊透镜弹簧联动。滑动松手确认也走这里：页面已
+     * 实时预览到该页时只做确认（清拖动状态+立即刷新数据），不重复切页。
+     * 点按当前已选段同理只确认/刷新，不重复切换。
+     */
+    private fun showPage(index: Int) {
+        dragStartPage = -1
+        pageRefreshHandler.removeCallbacks(pageRefreshRunnable)
+        if (index == currentPage) {
+            navCapsule.setSelectedIndex(index)
+            refreshCurrentPageData()
+            return
+        }
+        if (index == PAGE_MEMORY) ensureMemoryPage()
+        if (index == PAGE_AI) ensureAiPage()
+        val from = pageViews[currentPage]
+        val to = pageViews[index]
         val direction = if (index > currentPage) 1f else -1f
         currentPage = index
+        from.animate().cancel()
+        to.animate().cancel()
         from.visibility = View.GONE
         to.visibility = View.VISIBLE
         val density = resources.displayMetrics.density
         to.alpha = 0f
         to.translationX = direction * 24f * density
         to.animate().alpha(1f).translationX(0f).setDuration(220).start()
-        findViewById<GlassCapsuleBar>(R.id.navCapsule).setSelectedIndex(index)
+        navCapsule.setSelectedIndex(index)
         updateNavColors(index)
-        if (index == PAGE_MEMORY) memoryController?.onResume()
-        if (index == PAGE_AI) aiController?.onResume()
-        refreshStatus()
+        refreshCurrentPageData()
     }
 
+    /** 导航色只更新新旧两段（缓存视图/颜色，滑动帧零分配）。 */
     private fun updateNavColors(selected: Int) {
-        val iconIds = intArrayOf(
-            R.id.ivNavHome, R.id.ivNavMemory, R.id.ivNavTools, R.id.ivNavAi, R.id.ivNavGuide
-        )
-        val labelIds = intArrayOf(
-            R.id.tvNavHome, R.id.tvNavMemory, R.id.tvNavTools, R.id.tvNavAi, R.id.tvNavGuide
-        )
-        iconIds.forEachIndexed { i, id ->
-            findViewById<ImageView>(id).setColorFilter(
-                ContextCompat.getColor(
-                    this, if (i == selected) R.color.accent else R.color.text_2
-                )
-            )
+        if (selected == navColoredIndex) return
+        val previous = navColoredIndex
+        navColoredIndex = selected
+        if (previous in navIcons.indices) {
+            navIcons[previous].setColorFilter(navIdleColor)
+            navLabels[previous].setTextColor(navIdleColor)
+        } else {
+            // 首次：全部置闲色，下面再点亮选中段。
+            for (i in navIcons.indices) {
+                navIcons[i].setColorFilter(navIdleColor)
+                navLabels[i].setTextColor(navIdleColor)
+            }
         }
-        labelIds.forEachIndexed { i, id ->
-            findViewById<TextView>(id).setTextColor(
-                ContextCompat.getColor(
-                    this, if (i == selected) R.color.accent else R.color.text_2
-                )
-            )
-        }
+        navIcons[selected].setColorFilter(navAccentColor)
+        navLabels[selected].setTextColor(navAccentColor)
     }
 
     /** 记忆库内嵌：inflate 原布局 + 控制器，返回键回主控。 */
@@ -910,6 +1020,9 @@ class MainActivity : AppCompatActivity() {
         private const val PAGE_TOOLS = 2
         private const val PAGE_AI = 3
         private const val PAGE_GUIDE = 4
+
+        /** 滑动预览后页面数据刷新防抖（停稳后执行，松手确认则立即）。 */
+        private const val PAGE_REFRESH_DEBOUNCE_MS = 500L
         private const val PREFS_MAIN_UI = "main_ui"
         private const val KEY_USAGE_EXPANDED = "usage_expanded"
 
