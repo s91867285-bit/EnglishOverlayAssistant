@@ -214,6 +214,114 @@
                 </LinearLayout>
             </LinearLayout>
 
+
+            <!-- API 额度 -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="16dp"
+                android:background="@drawable/bg_card"
+                android:orientation="vertical"
+                android:padding="18dp">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="API 额度"
+                        android:textColor="@color/text_1"
+                        android:textSize="16sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/tvQuotaProvider"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:singleLine="true"
+                        android:text="—"
+                        android:textColor="@color/text_2"
+                        android:textSize="13sp" />
+                </LinearLayout>
+
+                <TextView
+                    android:id="@+id/tvQuotaBalance"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:text="—"
+                    android:textColor="@color/text_1"
+                    android:textSize="24sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/tvQuotaDetail"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:lineSpacingMultiplier="1.45"
+                    android:text=""
+                    android:textColor="@color/text_2"
+                    android:textSize="13sp" />
+
+                <TextView
+                    android:id="@+id/tvQuotaUsage"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:lineSpacingMultiplier="1.45"
+                    android:text=""
+                    android:textColor="@color/text_2"
+                    android:textSize="13sp" />
+
+                <TextView
+                    android:id="@+id/tvQuotaUpdated"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:text=""
+                    android:textColor="@color/text_3"
+                    android:textSize="12sp" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:orientation="horizontal">
+
+                    <Button
+                        android:id="@+id/btnRefreshQuota"
+                        style="@style/Widget.EnglishOverlay.Button.Secondary"
+                        android:layout_width="0dp"
+                        android:layout_height="48dp"
+                        android:layout_weight="1"
+                        android:drawableStart="@drawable/ic_refresh"
+                        android:drawablePadding="6dp"
+                        android:minWidth="0dp"
+                        android:singleLine="true"
+                        android:text="刷新额度"
+                        android:textSize="15sp" />
+
+                    <Button
+                        android:id="@+id/btnQuotaLink"
+                        style="@style/Widget.EnglishOverlay.Button.Secondary"
+                        android:layout_width="0dp"
+                        android:layout_height="48dp"
+                        android:layout_marginStart="12dp"
+                        android:layout_weight="1"
+                        android:minWidth="0dp"
+                        android:singleLine="true"
+                        android:text="查看额度"
+                        android:textSize="15sp"
+                        android:visibility="gone" />
+                </LinearLayout>
+            </LinearLayout>
+
             <!-- 2 服务连接 -->
             <LinearLayout
                 android:layout_width="match_parent"

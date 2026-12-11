@@ -125,6 +125,11 @@ class OverlayService : Service() {
     private var shellCounter = 0
     private val shells = mutableListOf<ShellWindow>()
 
+    /** V7.9 完整悬浮窗（球/面板/分支钮）是否已建；空壳独立模式下为 false，
+     *  之后正式启动时 ensureFullOverlay() 原地升级，空壳保留。 */
+    private var fullOverlayReady = false
+    private var stateObserved = false
+
     private class ShellWindow(
         val index: Int,
         val panel: View,
@@ -289,12 +294,44 @@ class OverlayService : Service() {
         if (!Settings.canDrawOverlays(this)) {
             Log.e(TAG, "No overlay permission")
             AppState.lastError.value = "未授予悬浮窗权限"
+            pendingShellSummon = false
             stopSelf()
             return
         }
         runCatching { SpeechHub.init(this) } // 幂等，Application 已 init 时无效果
             .onFailure { Log.e(TAG, "SpeechHub init failed", it) }
         windowManager = getSystemService(WindowManager::class.java)
+        instance = this
+        // 设置订阅只建一次：空壳独立模式也要跟随外观设置，正式启动不重复订阅。
+        scope.launch {
+            AppSettings.settings.collect { settings ->
+                if (settings != currentSettings) {
+                    runCatching { applySettings(settings) }
+                        .onFailure { Log.e(TAG, "applySettings failed", it) }
+                }
+            }
+        }
+        if (pendingShellSummon) {
+            // V7.9 主控胶囊空壳召唤：未启动原悬浮窗时只建空壳，
+            // 不建球/面板、不共享屏幕、不碰 MediaProjection。
+            pendingShellSummon = false
+            runCatching { applySettings(currentSettings) }
+                .onFailure { Log.e(TAG, "applySettings(shell-only) failed", it) }
+            createShellWindow()
+        } else {
+            ensureFullOverlay()
+        }
+    }
+
+    /**
+     * 建完整悬浮窗（球/面板/分支小按钮/状态观察），幂等。
+     * 空壳独立模式后正式启动走这里原地升级，已有空壳保留不重建。
+     * V7.9 防闪退：每一步独立 runCatching，任一步失败只降级该步，
+     * 绝不拖垮进程（旧版 startMemory/展开/磁贴更新未包裹可闪退）。
+     */
+    private fun ensureFullOverlay() {
+        if (fullOverlayReady) return
+        fullOverlayReady = true
         // V5.1 闪退修复：悬浮窗创建任一步失败都不许拖垮进程。
         // 球失败走程序化兜底球；面板失败保留球、点球时重试创建。
         runCatching { createBall() }.onFailure { e ->
@@ -311,39 +348,47 @@ class OverlayService : Service() {
         }
         runCatching { createBranchButton() }
             .onFailure { Log.e(TAG, "createBranchButton failed", it) }
-        runCatching { observeState() }
-            .onFailure { Log.e(TAG, "observeState failed", it) }
+        if (!stateObserved) {
+            stateObserved = true
+            runCatching { observeState() }
+                .onFailure { Log.e(TAG, "observeState failed", it) }
+        }
         // 按当前设置整体应用一次（尺寸/颜色/排版/朗读参数），再订阅变化实时生效；
         // 不重启服务、不丢模式/内容/位置。
         runCatching { applySettings(currentSettings) }
             .onFailure { Log.e(TAG, "applySettings failed", it) }
-        scope.launch {
-            AppSettings.settings.collect { settings ->
-                if (settings != currentSettings) {
-                    runCatching { applySettings(settings) }
-                        .onFailure { Log.e(TAG, "applySettings failed", it) }
-                }
-            }
-        }
-        instance = this
         AppState.overlayRunning.value = ballView != null
         // 默认记忆模式：仅启动时进入；已在记忆/背诵中不打断现有模式。
         if (currentSettings.defaultMemoryMode && !AppState.captureRevoked.value &&
             !AppState.memoryMode.value && !AppState.recitationMode.value) {
-            startMemory(silent = true)
+            runCatching { startMemory(silent = true) }
+                .onFailure { Log.e(TAG, "startMemory failed", it) }
         }
         if (pendingExpandPanel || currentSettings.autoExpandPanel) {
             // 磁贴/重新授权后要求直接展开，或设置了启动自动展开（服务刚建好时兑现）。
             pendingExpandPanel = false
-            mainHandler.post { if (!AppState.captureRevoked.value) expandPanel() }
+            mainHandler.post {
+                runCatching {
+                    if (!AppState.captureRevoked.value) expandPanel()
+                }.onFailure { Log.e(TAG, "expandPanel failed", it) }
+            }
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            OverlayTileService.requestUpdate(this)
+            runCatching { OverlayTileService.requestUpdate(this) }
+                .onFailure { Log.e(TAG, "tile update failed", it) }
         }
     }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int =
-        START_NOT_STICKY
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_SUMMON_SHELL -> createShellWindow()
+            ACTION_START_FULL -> ensureFullOverlay()
+            // 无 action（旧调用方）：空壳独立模式下视为正式启动升级；
+            // 已完整时 ensureFullOverlay 幂等无操作。
+            else -> if (!fullOverlayReady && shells.isEmpty()) ensureFullOverlay()
+        }
+        return START_NOT_STICKY
+    }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
@@ -383,26 +428,34 @@ class OverlayService : Service() {
         if (instance === this) instance = null
         AppState.overlayRunning.value = false
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            OverlayTileService.requestUpdate(this)
+            runCatching { OverlayTileService.requestUpdate(this) }
         }
-        stopRealtimeRecognize()
+        runCatching { stopRealtimeRecognize() }
         AppState.panelRectNorm = null
         skeletonAnimator?.cancel()
         equalizerAnimator?.cancel()
         ringAnimator?.cancel()
-        runCatching { SpeechHub.manager.stop() }
+        runCatching { SpeechHub.managerOrNull?.stop() }
         // 原窗关闭（服务销毁）时空壳一并移除，不留无主窗口。
-        removeAllShells()
-        branchView?.let { runCatching { windowManager.removeView(it) } }
+        if (::windowManager.isInitialized) removeAllShells() else shells.clear()
+        branchView?.let {
+            if (::windowManager.isInitialized) {
+                runCatching { windowManager.removeView(it) }
+            }
+        }
         branchView = null
         branchParams = null
         ballView?.let {
             HighRefresh.clearSurfaceFrameRate(it)
-            runCatching { windowManager.removeView(it) }
+            if (::windowManager.isInitialized) {
+                runCatching { windowManager.removeView(it) }
+            }
         }
         panelView?.let {
             HighRefresh.clearSurfaceFrameRate(it)
-            runCatching { windowManager.removeView(it) }
+            if (::windowManager.isInitialized) {
+                runCatching { windowManager.removeView(it) }
+            }
         }
         ballView = null
         panelView = null
@@ -770,6 +823,8 @@ class OverlayService : Service() {
             applyShellAppearance(shell)
             toast("已创建空壳悬浮窗 $index（未共享屏幕）")
         }.onFailure { e ->
+            // addView 等中途失败时清掉已登记的空壳，避免计数泄漏占满上限。
+            shells.removeAll { it.panel.parent == null && it.ball == null }
             Log.e(TAG, "createShellWindow failed", e)
             toast("空壳悬浮窗创建失败")
         }
@@ -2115,7 +2170,7 @@ class OverlayService : Service() {
                 Log.e(TAG, "End session on close failed", e)
             }
             AppState.recitationMode.value = false
-            runCatching { SpeechHub.manager.stop() }
+            runCatching { SpeechHub.managerOrNull?.stop() }
             ScreenCaptureService.stop(this@OverlayService, notifyRevoked = false)
             stopSelf()
         }
@@ -2259,7 +2314,7 @@ class OverlayService : Service() {
             isPanelDragging = false
             resetPanelDragFx()
             stopRealtimeRecognize()
-            runCatching { SpeechHub.manager.stop() }
+            runCatching { SpeechHub.managerOrNull?.stop() }
             panelView?.let { panel ->
                 HighRefresh.clearSurfaceFrameRate(panel)
                 panel.animate().cancel()
@@ -3424,9 +3479,42 @@ class OverlayService : Service() {
             instance?.restorePanelAfterCaptureInternal()
         }
 
+        const val ACTION_START_FULL =
+            "com.example.englishoverlay.action.START_OVERLAY_FULL"
+        const val ACTION_SUMMON_SHELL =
+            "com.example.englishoverlay.action.SUMMON_SHELL"
+
+        /** 服务未建时先记下空壳召唤，onCreate 只建空壳不建完整悬浮窗。 */
+        @Volatile
+        private var pendingShellSummon = false
+
         fun start(ctx: Context) {
-            runCatching { ctx.startService(Intent(ctx, OverlayService::class.java)) }
-                .onFailure { Log.e(TAG, "start OverlayService failed", it) }
+            runCatching {
+                ctx.startService(
+                    Intent(ctx, OverlayService::class.java).setAction(ACTION_START_FULL)
+                )
+            }.onFailure { Log.e(TAG, "start OverlayService failed", it) }
+        }
+
+        /**
+         * V7.9 召唤空壳悬浮窗：服务在跑直接建；未跑以空壳独立模式
+         * 拉起服务（不共享屏幕、不需录屏授权，只需悬浮窗权限）。
+         */
+        fun summonShell(ctx: Context) {
+            val svc = instance
+            if (svc != null) {
+                svc.mainHandler.post { svc.createShellWindow() }
+                return
+            }
+            pendingShellSummon = true
+            runCatching {
+                ctx.startService(
+                    Intent(ctx, OverlayService::class.java).setAction(ACTION_SUMMON_SHELL)
+                )
+            }.onFailure {
+                pendingShellSummon = false
+                Log.e(TAG, "summonShell start failed", it)
+            }
         }
 
         fun stop(ctx: Context) {

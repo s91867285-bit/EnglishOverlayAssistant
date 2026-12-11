@@ -467,13 +467,16 @@ object AIService {
     suspend fun chat(request: AIRequest): Result<AIResponse> {
         // 不用 runCatching 包整段：外部取消（CancellationException）必须重抛，
         // 否则 aiJob.cancel() 会被吞掉、过期请求继续跑。
+        var attemptedConfig: AIConfig? = null
         return try {
             val c = config()
             if (!c.enabled) throw AIError.Disabled()
             if (c.apiKey.isBlank()) throw AIError.NoKey()
             validateBaseUrl(c.baseUrl)?.let { throw AIError.InvalidConfig(it) }
             val key = cacheKey(c, request)
+            // 缓存命中未发请求，不计本地用量。
             cache[key]?.let { return Result.success(it) }
+            attemptedConfig = c
             mutex.withLock {
                 val wait = 1000 - (System.currentTimeMillis() - lastCall)
                 if (wait > 0) delay(wait)
@@ -486,6 +489,7 @@ object AIService {
                         withContext(Dispatchers.IO) { provider(c).chat(c, request) }
                     }
                     cache[key] = result
+                    recordUsage(c, true, request, result.text.length)
                     return Result.success(result)
                 } catch (e: TimeoutCancellationException) {
                     throw AIError.Timeout()
@@ -513,8 +517,19 @@ object AIService {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            // 真发过请求才记失败（未启用/无 Key/配置错误不算调用）。
+            attemptedConfig?.let { recordUsage(it, false, request, 0) }
             Result.failure(e)
         }
+    }
+
+    /** 本地用量计数（次数/成败/估算 token，不记内容）；未初始化时静默跳过。 */
+    private fun recordUsage(c: AIConfig, success: Boolean, request: AIRequest, responseChars: Int) {
+        val ctx = app ?: return
+        AIUsageStore.record(
+            ctx, c.provider, success,
+            request.systemPrompt.length + request.userPrompt.length, responseChars
+        )
     }
 
     suspend fun testConnection(config: AIConfig): Result<String> {
@@ -527,8 +542,10 @@ object AIService {
                     provider(sanitized).chat(sanitized, AIRequest("只回复 OK", "连接测试", false))
                 }
             }
+            recordUsage(sanitized, true, AIRequest("只回复 OK", "连接测试", false), r.text.length)
             Result.success(r.text.take(120))
         } catch (e: TimeoutCancellationException) {
+            recordUsage(config, false, AIRequest("只回复 OK", "连接测试", false), 0)
             Result.failure(AIError.Timeout())
         } catch (e: CancellationException) {
             throw e

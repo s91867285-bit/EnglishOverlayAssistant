@@ -192,6 +192,20 @@ class ScreenCaptureService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // V7.9 防闪退：启动/停止任一步异常只停服务报错，绝不拖垮进程。
+        return try {
+            handleStartCommand(intent)
+        } catch (e: Exception) {
+            Log.e(TAG, "onStartCommand failed", e)
+            AppState.isScanning.value = false
+            AppState.lastError.value = "屏幕识别启动失败，请重试"
+            runCatching { releaseCapture(stopProjection = true) }
+            stopSelf()
+            START_NOT_STICKY
+        }
+    }
+
+    private fun handleStartCommand(intent: Intent?): Int {
         when (intent?.action) {
             ACTION_STOP -> {
                 // notifyRevoked=false 为主动关闭（关悬浮窗/磁贴关/主界面停），
@@ -237,6 +251,21 @@ class ScreenCaptureService : Service() {
     }
 
     private fun startCapture(resultCode: Int, data: Intent) {
+        try {
+            startCaptureInternal(resultCode, data)
+        } catch (e: Exception) {
+            // startForeground SecurityException（vivo 后台限制/类型权限）、
+            // registerCallback、OcrEngine 初始化等任一失败都走这里：
+            // 清理 + 报错 + 停服务，不闪退（V7.9 启动闪退主修复）。
+            Log.e(TAG, "startCapture failed", e)
+            AppState.isScanning.value = false
+            AppState.lastError.value = "屏幕识别启动失败，请重试"
+            runCatching { releaseCapture(stopProjection = true) }
+            stopSelf()
+        }
+    }
+
+    private fun startCaptureInternal(resultCode: Int, data: Intent) {
         // 重复启动（用户重新授权）：先释放旧投影再用新授权建新的。
         if (mediaProjection != null) releaseCapture(stopProjection = true)
 

@@ -35,6 +35,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.text.Editable
+import android.util.Log
 import android.text.SpannableString
 import android.text.TextWatcher
 import android.text.Spanned
@@ -222,13 +223,20 @@ class MainActivity : AppCompatActivity() {
     /** 用户已点启动、正在等某一步权限结果，拿到后继续走启动流程。 */
     private var pendingStart = false
 
+    /** V7.9 空壳召唤等悬浮窗权限：授权回来后直接召唤空壳，不走录屏流程。 */
+    private var pendingShellSummon = false
+
 
     private val overlayPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
             if (Settings.canDrawOverlays(this)) {
-                if (pendingStart) continueStartFlow()
+                if (pendingShellSummon) {
+                    pendingShellSummon = false
+                    summonShell()
+                } else if (pendingStart) continueStartFlow()
             } else {
                 pendingStart = false
+                pendingShellSummon = false
                 expandAfterReauth = false
                 toast("未授予悬浮窗权限，无法显示悬浮球。可在系统设置中为本应用开启「显示在其他应用上层」。")
             }
@@ -271,13 +279,31 @@ class MainActivity : AppCompatActivity() {
 
         tvMainStatus = findViewById(R.id.tvMainStatus)
 
+        // V7.9 玻璃连体胶囊：左段启动/停止切换，右段（圈画区）空壳召唤。
+        // GlassCapsuleBar 滑到哪松手立即 performClick 该段，不等弹簧落定。
+        val startCapsule = findViewById<GlassCapsuleBar>(R.id.startCapsule)
+        startCapsule.hapticsEnabled = AppSettings.current.hapticsEnabled
+        startCapsule.accentColor = AppSettings.current.accentColor
+        startCapsule.lensDualLayerFollow = true
         val btnStart = findViewById<Button>(R.id.btnStartOverlay)
-        val btnStop = findViewById<Button>(R.id.btnStopAll)
         btnStart.setOnClickListener {
-            pendingStart = true
-            continueStartFlow()
+            if (AppState.isScanning.value || AppState.overlayRunning.value) {
+                stopAll()
+            } else if (pendingStart) {
+                toast("正在启动，请完成授权…")
+            } else {
+                pendingStart = true
+                continueStartFlow()
+            }
         }
-        btnStop.setOnClickListener { stopAll() }
+        findViewById<Button>(R.id.btnShellSummon).setOnClickListener {
+            if (Settings.canDrawOverlays(this)) {
+                summonShell()
+            } else {
+                pendingShellSummon = true
+                requestOverlayPermission(fromStartFlow = false)
+            }
+        }
         // V5.6：记忆库/AI设置改为底部胶囊内嵌页；控制中心入口在说明页。
         findViewById<View>(R.id.btnAddTile).setOnClickListener { showTileBottomSheet() }
         setupNavCapsule()
@@ -318,8 +344,7 @@ class MainActivity : AppCompatActivity() {
         )
 
         // 深夜词典按下反馈：scale 0.98 + 提亮，120ms（替代原玻璃风按压）。
-        btnStart.applyPressFeedback(cornerRadiusDp = 14f)
-        btnStop.applyPressFeedback(cornerRadiusDp = 14f)
+        // 连体胶囊自带按压/透镜动效，不再叠加旧长条按钮按压反馈。
         findViewById<View>(R.id.btnAddTile).applyPressFeedback()
         findViewById<View>(R.id.rowUsageHeader).applyPressFeedback()
 
@@ -1606,7 +1631,24 @@ class MainActivity : AppCompatActivity() {
      * Android 14+ 要求每次启动录屏都重新走系统授权弹窗，且授权结果只能用一次，
      * 因此 resultCode/data 直接交给 ScreenCaptureService，不缓存复用。
      */
+    /** V7.9 召唤空壳：未启动原悬浮窗也能用，不依赖屏幕共享授权。 */
+    private fun summonShell() {
+        runCatching { OverlayService.summonShell(this) }
+            .onFailure {
+                Log.e("MainActivity", "summonShell failed", it)
+                toast("空壳悬浮窗召唤失败，请重试")
+            }
+    }
+
     private fun continueStartFlow() {
+        // V7.9 防重复启动：已在运行/已在授权途中再点不重复弹录屏授权，
+        // 避免授权 Intent 复用与双服务竞态闪退。
+        if (AppState.isScanning.value && AppState.overlayRunning.value) {
+            pendingStart = false
+            toast("悬浮窗与屏幕识别已在运行")
+            refreshStatus()
+            return
+        }
         if (!Settings.canDrawOverlays(this)) {
             requestOverlayPermission(fromStartFlow = true)
             return
@@ -1868,10 +1910,37 @@ class MainActivity : AppCompatActivity() {
         findViewById<View>(R.id.dotRunState).setBackgroundResource(
             if (running) R.drawable.dot_mint else R.drawable.dot_gray
         )
-        findViewById<View>(R.id.btnStartOverlay).visibility =
-            if (running) View.GONE else View.VISIBLE
-        findViewById<View>(R.id.btnStopAll).visibility =
-            if (running) View.VISIBLE else View.GONE
+        // V7.9 连体胶囊左段随状态切换启动/停止，右段空壳召唤常驻可用。
+        findViewById<Button>(R.id.btnStartOverlay).apply {
+            text = if (running) "停止全部" else "启动悬浮窗与屏幕识别"
+            contentDescription = if (running) {
+                "停止全部（悬浮窗、识别、朗读）"
+            } else {
+                "启动悬浮窗与屏幕识别"
+            }
+            setTextColor(
+                if (running) ContextCompat.getColor(this@MainActivity, R.color.danger)
+                else ContextCompat.getColor(this@MainActivity, R.color.text_1)
+            )
+        }
+        findViewById<GlassCapsuleBar>(R.id.startCapsule).apply {
+            accentColor = AppSettings.current.accentColor
+            hapticsEnabled = AppSettings.current.hapticsEnabled
+            setSegmentStyle(
+                0,
+                fill = ThemeAccent.withAlpha(
+                    if (running) ContextCompat.getColor(this@MainActivity, R.color.danger)
+                    else AppSettings.current.accentColor,
+                    0x33
+                ),
+                stroke = null
+            )
+            setSegmentStyle(
+                1,
+                fill = ThemeAccent.withAlpha(0xFF6FE3E0.toInt(), 0x26),
+                stroke = null
+            )
+        }
 
         // 录屏授权被停 / 最近错误（可关闭；错误不拼原始异常英文）
         if (!AppState.captureRevoked.value) revokedNoteDismissed = false

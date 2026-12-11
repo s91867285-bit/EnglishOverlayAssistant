@@ -31,6 +31,9 @@ import com.example.englishoverlay.ai.AIConfigStore
 import com.example.englishoverlay.ai.validateBaseUrl
 import com.example.englishoverlay.ai.AIProviderType
 import com.example.englishoverlay.ai.AIService
+import com.example.englishoverlay.ai.AIQuotaService
+import com.example.englishoverlay.ai.AIUsageStore
+import com.example.englishoverlay.ai.QuotaResult
 import com.example.englishoverlay.common.AppSettings
 import com.example.englishoverlay.common.applyKeepScreenOnSetting
 import com.example.englishoverlay.common.AppState
@@ -140,7 +143,10 @@ class AiSettingsController(
                 }
             }
         }
-        if (keyFilled) return
+        if (keyFilled) {
+            refreshQuota(manual = false)
+            return
+        }
         keyFilled = true
         val stored = AIConfigStore(activity).load()
         initializing = true
@@ -151,6 +157,7 @@ class AiSettingsController(
         updateStatusBadge()
         updateClearKeyState()
         updateDirtyHint()
+        refreshQuota(manual = false)
     }
 
     /** 原 Activity 无 onDestroy 逻辑（无 TTS/订阅需释放）；幂等置标志。 */
@@ -176,6 +183,17 @@ class AiSettingsController(
     private lateinit var llAiTestResult: View
     private lateinit var ivAiTestDot: ImageView
     private lateinit var tvUnsavedHint: TextView
+    private lateinit var tvQuotaProvider: TextView
+    private lateinit var tvQuotaBalance: TextView
+    private lateinit var tvQuotaDetail: TextView
+    private lateinit var tvQuotaUsage: TextView
+    private lateinit var tvQuotaUpdated: TextView
+    private lateinit var btnRefreshQuota: Button
+    private lateinit var btnQuotaLink: Button
+    private var quotaLinkUrl: String? = null
+    private var quotaLoading = false
+    private var lastQuotaFetchAt = 0L
+    private var lastQuotaProvider: AIProviderType? = null
     private var keyVisible = false
 
     private val providers = AIProviderType.values().toList()
@@ -203,6 +221,25 @@ class AiSettingsController(
         llAiTestResult = root.findViewById(R.id.llAiTestResult)
         ivAiTestDot = root.findViewById(R.id.ivAiTestDot)
         tvUnsavedHint = root.findViewById(R.id.tvUnsavedHint)
+        tvQuotaProvider = root.findViewById(R.id.tvQuotaProvider)
+        tvQuotaBalance = root.findViewById(R.id.tvQuotaBalance)
+        tvQuotaDetail = root.findViewById(R.id.tvQuotaDetail)
+        tvQuotaUsage = root.findViewById(R.id.tvQuotaUsage)
+        tvQuotaUpdated = root.findViewById(R.id.tvQuotaUpdated)
+        btnRefreshQuota = root.findViewById(R.id.btnRefreshQuota)
+        btnQuotaLink = root.findViewById(R.id.btnQuotaLink)
+        btnRefreshQuota.setOnClickListener { refreshQuota(manual = true) }
+        btnQuotaLink.setOnClickListener {
+            quotaLinkUrl?.let { url ->
+                runCatching {
+                    activity.startActivity(
+                        Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url))
+                    )
+                }.onFailure {
+                    Toast.makeText(activity, "无法打开浏览器", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
         // Key 输入框不进 savedState、不参与自动填充：旋转/进程重建后
         // 不把明文 Key 写进系统保存的视图状态。XML 同步声明，此处兜底。
         etApiKey.isSaveEnabled = false
@@ -226,6 +263,7 @@ class AiSettingsController(
                 lastProvider = provider
                 applyProviderDefaults(provider)
                 updateDirtyHint()
+                refreshQuota(manual = false)
             }
 
             override fun onNothingSelected(parent: AdapterView<*>?) = Unit
@@ -590,6 +628,7 @@ class AiSettingsController(
         updateDirtyHint()
         updateStatusBadge()
         Toast.makeText(activity, "AI设置已保存", Toast.LENGTH_SHORT).show()
+        refreshQuota(manual = true)
     }
 
     private fun clearKey() {
@@ -605,6 +644,112 @@ class AiSettingsController(
         updateStatusBadge()
         updateClearKeyState()
         Toast.makeText(activity, "密钥已清除", Toast.LENGTH_SHORT).show()
+    }
+
+
+    /** 当前表单配置（Key 未回填时用已保存 Key），供额度查询用。 */
+    private fun quotaConfig(): AIConfig {
+        val provider = providers.getOrNull(spinnerProvider.selectedItemPosition)
+            ?: AIProviderType.DEEPSEEK
+        val stored = AIConfigStore(activity).load()
+        return stored.copy(
+            provider = provider,
+            baseUrl = etBaseUrl.text.toString().trim().trimEnd('/'),
+            apiKey = if (keyFilled) etApiKey.text.toString().trim() else stored.apiKey
+        )
+    }
+
+    private fun updateQuotaUsage(config: AIConfig) {
+        val stats = AIUsageStore.stats(activity, config.provider)
+        tvQuotaUsage.text =
+            "本机用量（${config.provider.displayName}，V8.0 起记录）：今日 ${stats.todayCalls} 次" +
+                "（成功 ${stats.todaySuccess} / 失败 ${stats.todayFailure}），估算 ${stats.todayEstTokens} token；" +
+                "本月 ${stats.monthCalls} 次（成功 ${stats.monthSuccess} / 失败 ${stats.monthFailure}），" +
+                "估算 ${stats.monthEstTokens} token"
+    }
+
+    /**
+     * 刷新 API 额度：DeepSeek 走官方余额接口真实查询；其余服务商如实显示
+     * 无余额接口 + 本地用量。自动刷新 60 秒内不重复（防频繁），手动不限。
+     */
+    private fun refreshQuota(manual: Boolean) {
+        if (destroyed || !::tvQuotaBalance.isInitialized) return
+        val config = quotaConfig()
+        tvQuotaProvider.text = config.provider.displayName
+        updateQuotaUsage(config)
+        if (!AIQuotaService.supportsBalance(config)) {
+            val unsupported = AIQuotaService.unsupportedFor(config)
+            tvQuotaBalance.text = "无余额接口"
+            tvQuotaDetail.text = unsupported.reason
+            tvQuotaUpdated.text = ""
+            quotaLinkUrl = unsupported.linkUrl
+            btnQuotaLink.visibility = if (unsupported.linkUrl != null) View.VISIBLE else View.GONE
+            unsupported.linkLabel?.let { btnQuotaLink.text = it }
+            return
+        }
+        btnQuotaLink.visibility = View.GONE
+        quotaLinkUrl = null
+        if (config.apiKey.isBlank()) {
+            tvQuotaBalance.text = "未配置 Key"
+            tvQuotaDetail.text = "填写并保存 DeepSeek API Key 后可实时查询官方余额。"
+            tvQuotaUpdated.text = ""
+            return
+        }
+        val now = System.currentTimeMillis()
+        if (quotaLoading) return
+        if (!manual && lastQuotaProvider == config.provider && now - lastQuotaFetchAt < 60_000) return
+        quotaLoading = true
+        lastQuotaFetchAt = now
+        lastQuotaProvider = config.provider
+        btnRefreshQuota.isEnabled = false
+        tvQuotaDetail.text = "正在查询 DeepSeek 官方余额…"
+        activity.lifecycleScope.launch {
+            val result = try {
+                AIQuotaService.fetchQuota(config)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                QuotaResult.Failure("查询失败")
+            }
+            quotaLoading = false
+            if (destroyed || activity.isDestroyed) return@launch
+            btnRefreshQuota.isEnabled = true
+            // 查询期间用户已切服务商：不把旧结果写到新服务商卡上。
+            if (quotaConfig().provider != config.provider) {
+                refreshQuota(manual = false)
+                return@launch
+            }
+            updateQuotaUsage(config)
+            when (result) {
+                is QuotaResult.Balance -> {
+                    val first = result.infos.firstOrNull()
+                    tvQuotaBalance.text = if (first != null) {
+                        "${first.currency} ${first.totalBalance}"
+                    } else {
+                        "—"
+                    }
+                    tvQuotaDetail.text = result.infos.joinToString("\n") { info ->
+                        "${info.currency}：总余额 ${info.totalBalance}" +
+                            "（赠送 ${info.grantedBalance} / 充值 ${info.toppedUpBalance}）"
+                    } + if (result.isAvailable) "\n余额充足，可正常调用" else "\n余额不足，调用可能失败"
+                    tvQuotaUpdated.text = "更新于 " + java.text.SimpleDateFormat(
+                        "HH:mm:ss", Locale.US
+                    ).format(java.util.Date(result.fetchedAtMs)) + "（DeepSeek 官方接口）"
+                }
+                is QuotaResult.Unsupported -> {
+                    tvQuotaBalance.text = "无余额接口"
+                    tvQuotaDetail.text = result.reason
+                    tvQuotaUpdated.text = ""
+                }
+                is QuotaResult.Failure -> {
+                    tvQuotaBalance.text = "查询失败"
+                    tvQuotaDetail.text = result.message
+                    tvQuotaUpdated.text = "更新于 " + java.text.SimpleDateFormat(
+                        "HH:mm:ss", Locale.US
+                    ).format(java.util.Date()) + "，点「刷新额度」重试"
+                }
+            }
+        }
     }
 
     private fun testConnection() {

@@ -123,24 +123,59 @@
                 android:text="重新授权录屏"
                 android:visibility="gone" />
 
-            <Button
-                android:id="@+id/btnStartOverlay"
-                style="@style/Widget.EnglishOverlay.Button.Primary"
+            <!-- V7.9 玻璃连体胶囊：左侧启动/停止段 + 右侧圈画区空壳召唤段，
+                 与底部导航同款 GlassCapsuleBar，滑到哪松手立即触发该段。 -->
+            <com.example.englishoverlay.common.GlassCapsuleBar
+                android:id="@+id/startCapsule"
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content"
+                android:layout_height="60dp"
                 android:layout_marginTop="16dp"
-                android:minHeight="52dp"
-                android:text="启动悬浮窗与屏幕识别" />
+                android:elevation="10dp">
 
-            <Button
-                android:id="@+id/btnStopAll"
-                style="@style/Widget.EnglishOverlay.Button.DangerOutline"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="16dp"
-                android:minHeight="52dp"
-                android:text="停止全部（悬浮窗 / 识别 / 朗读）"
-                android:visibility="gone" />
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:orientation="horizontal">
+
+                    <Button
+                        android:id="@+id/btnStartOverlay"
+                        android:layout_width="0dp"
+                        android:layout_height="match_parent"
+                        android:layout_weight="3.1"
+                        android:background="@android:color/transparent"
+                        android:contentDescription="启动悬浮窗与屏幕识别"
+                        android:ellipsize="none"
+                        android:includeFontPadding="false"
+                        android:minWidth="0dp"
+                        android:paddingStart="8dp"
+                        android:paddingEnd="4dp"
+                        android:singleLine="true"
+                        android:stateListAnimator="@null"
+                        android:text="启动悬浮窗与屏幕识别"
+                        android:textColor="@color/text_1"
+                        android:textSize="15sp"
+                        android:textStyle="bold" />
+
+                    <Button
+                        android:id="@+id/btnShellSummon"
+                        android:layout_width="0dp"
+                        android:layout_height="match_parent"
+                        android:layout_weight="1"
+                        android:background="@android:color/transparent"
+                        android:contentDescription="召唤空壳悬浮窗，不共享屏幕"
+                        android:ellipsize="none"
+                        android:includeFontPadding="false"
+                        android:minWidth="0dp"
+                        android:paddingStart="2dp"
+                        android:paddingEnd="8dp"
+                        android:singleLine="true"
+                        android:stateListAnimator="@null"
+                        android:text="＋ 空壳"
+                        android:textColor="#6FE3E0"
+                        android:textSize="14sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+            </com.example.englishoverlay.common.GlassCapsuleBar>
         </LinearLayout>
 
         <!-- 状态网格 2 列 -->
