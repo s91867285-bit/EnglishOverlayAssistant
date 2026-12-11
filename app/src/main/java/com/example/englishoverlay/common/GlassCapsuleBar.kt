@@ -188,7 +188,9 @@ class GlassCapsuleBar @JvmOverloads constructor(
     /** 通知背景内容已变化（如切页落定），下帧透镜重新采样背景。 */
     fun invalidateBackdrop() {
         backdropDirty = true
-        if (lensAlpha > 0.01f) invalidateLens()
+        // V7.1 整栏失效：旧版只脏透镜区域，栏其余部分保留旧快照
+        // 绘制结果，滚动后旧文字残留在胶囊上（印字）。
+        invalidate()
     }
 
     /** 当前弹簧是否在驱动 scrub 过渡（仅滑动松手/回退/回选中段收尾）。 */
@@ -489,8 +491,8 @@ class GlassCapsuleBar @JvmOverloads constructor(
     private val backdropSrcRect = Rect()
     private val backdropDstRect = RectF()
     /** 简化档降采样模糊位图（栏 1/4、滑块 1/2 分开复用防互相重建）。 */
-    private var blurBitmapBar: Bitmap? = null
-    private var blurBitmapLens: Bitmap? = null
+    /** V7.1 级联降采样中间位图（1/2、1/4、1/8 逐级减半平均）。 */
+    private val blurCascade = arrayOfNulls<Bitmap>(3)
     private val blurCanvas = Canvas()
 
     init {
@@ -553,8 +555,7 @@ class GlassCapsuleBar @JvmOverloads constructor(
         // 尺寸变化：背景/程序化/模糊位图失效，下次绘制按新尺寸重建采样
         backdropDirty = true
         proceduralBitmap = null
-        blurBitmapBar = null
-        blurBitmapLens = null
+        blurCascade.fill(null)
     }
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
@@ -847,7 +848,9 @@ class GlassCapsuleBar @JvmOverloads constructor(
         val edgeBandDp = if (isLens) maxOf(settings.glassEdgeBandDp, 20f)
             else settings.glassEdgeBandDp
         val blurDp = if (isLens) {
-            (settings.glassBlurDp * 0.2f).coerceIn(0f, 2f) * (1f - lift)
+            // V7.1 滑块模糊下限 0.8dp：旧版可为 0，放大 1.08 后
+            // 滑块下整字锐利印入；抬起时仍按规格归 0 变清澈。
+            maxOf((settings.glassBlurDp * 0.2f).coerceIn(0f, 2f), 0.8f) * (1f - lift)
         } else settings.glassBlurDp
         val rimWidthDp = if (isLens) LiquidGlassTuning.LENS_RIM_WIDTH_DP
             else LiquidGlassTuning.RIM_WIDTH_DP
@@ -866,7 +869,11 @@ class GlassCapsuleBar @JvmOverloads constructor(
                     rimStrength = rimStrength,
                     magnify = if (isLens) settings.glassMagnify else 1f,
                     saturation = if (isLens) 1.25f else 1.6f,
-                    brightness = if (isLens) 0.02f else 0.04f
+                    brightness = if (isLens) 0.02f else 0.04f,
+                    // V7.1 防印字对比度压制：栏 0.45、滑块 0.28，
+                    // 随色调设置微调（色调越大压制越强）。
+                    suppress = (if (isLens) 0.28f else 0.45f) +
+                        settings.glassTintOpacity * 0.5f
                 ),
                 backdrop, backdropMarginPx(settings)
             )
@@ -897,17 +904,15 @@ class GlassCapsuleBar @JvmOverloads constructor(
             path.addRoundRect(rect, corner, corner, Path.Direction.CW)
         }
         canvas.clipPath(path)
-        // 降采样：栏 1/4（模糊约 glassBlurDp 量级）、滑块 1/2（近乎不糊）
-        val divisor = if (isLens) 2 else 4
+        // V7.1 降采样倍率随模糊设置：栏模糊越大降得越狠
+        // （默认 10dp -> 1/8），滑块保持 1/2 更清澈。
+        val divisor = if (isLens) 2 else when {
+            settings.glassBlurDp <= 2f -> 2
+            settings.glassBlurDp <= 6f -> 4
+            else -> 8
+        }
         val smallW = (backdrop.width / divisor).coerceAtLeast(1)
         val smallH = (backdrop.height / divisor).coerceAtLeast(1)
-        var small = if (isLens) blurBitmapLens else blurBitmapBar
-        if (small == null || small.width != smallW || small.height != smallH) {
-            small = runCatching {
-                Bitmap.createBitmap(smallW, smallH, Bitmap.Config.ARGB_8888)
-            }.getOrNull()
-            if (isLens) blurBitmapLens = small else blurBitmapBar = small
-        }
         saturationMatrix.setSaturation(if (isLens) 1.25f else 1.6f)
         val bright = if (isLens) 5f else 10f // 约 +2% / +4%（0–255 偏移）
         saturationMatrix.postConcat(
@@ -920,12 +925,38 @@ class GlassCapsuleBar @JvmOverloads constructor(
         )
         backdropPaint.colorFilter = ColorMatrixColorFilter(saturationMatrix)
         backdropPaint.alpha = (alpha * 255f).toInt().coerceIn(0, 255)
-        if (small != null) {
-            blurCanvas.setBitmap(small)
-            backdropSrcRect.set(0, 0, backdrop.width, backdrop.height)
-            backdropDstRect.set(0f, 0f, smallW.toFloat(), smallH.toFloat())
-            blurCanvas.drawBitmap(backdrop, backdropSrcRect, backdropDstRect, backdropPaint)
+        // V7.1 级联减半降采样：旧版单步 1/4 双线性只抽稀疏像素、
+        // 不做面积平均，粗笔画文字混叠成锐利残影透过（印字主因）。
+        // 逐级 1/2->1/4->1/8 每级平均，笔画真正抹开；饱和度矩阵
+        // 只在第一级应用，避免逐级叠加过饱和。
+        var level: Bitmap? = backdrop
+        var levelDivisor = 1
+        var cascadeOk = true
+        while (levelDivisor < divisor) {
+            val nextDivisor = levelDivisor * 2
+            val idx = when (nextDivisor) { 2 -> 0; 4 -> 1; else -> 2 }
+            val tw = (backdrop.width / nextDivisor).coerceAtLeast(1)
+            val th = (backdrop.height / nextDivisor).coerceAtLeast(1)
+            var target = blurCascade[idx]
+            if (target == null || target.width != tw || target.height != th) {
+                target = runCatching {
+                    Bitmap.createBitmap(tw, th, Bitmap.Config.ARGB_8888)
+                }.getOrNull()
+                blurCascade[idx] = target
+            }
+            val src = level
+            if (target == null || src == null) { cascadeOk = false; break }
+            blurCanvas.setBitmap(target)
+            backdropSrcRect.set(0, 0, src.width, src.height)
+            backdropDstRect.set(0f, 0f, tw.toFloat(), th.toFloat())
+            if (levelDivisor > 1) backdropPaint.colorFilter = null
+            blurCanvas.drawBitmap(src, backdropSrcRect, backdropDstRect, backdropPaint)
             blurCanvas.setBitmap(null)
+            level = target
+            levelDivisor = nextDivisor
+        }
+        val small = if (cascadeOk) level else null
+        if (small != null && small !== backdrop) {
             backdropSrcRect.set(0, 0, smallW, smallH)
             backdropDstRect.set(-margin, -margin, width + margin, height + margin)
             backdropPaint.colorFilter = null
@@ -936,8 +967,15 @@ class GlassCapsuleBar @JvmOverloads constructor(
             canvas.drawBitmap(backdrop, backdropSrcRect, backdropDstRect, backdropPaint)
             backdropPaint.colorFilter = null
         }
-        // 叠白（栏 glassTintOpacity / 滑块 10%）
+        // V7.1 深色压制层：旧版只有叠白 7%，白字对比度几乎不降、
+        // 印字清晰；先压一层底色把背景文字对比打下来，再叠白提亮
+        // 玻璃感（栏 0.40、滑块 0.24，随色调设置微调）。
         fillPaint.shader = null
+        fillPaint.color = 0xFF0B1020.toInt()
+        fillPaint.alpha = (alpha * ((if (isLens) 0.24f else 0.40f) +
+            settings.glassTintOpacity * 0.5f) * 255f).toInt().coerceIn(0, 255)
+        canvas.drawRect(rect, fillPaint)
+        // 叠白（栏 glassTintOpacity / 滑块 10%）
         fillPaint.color = Color.WHITE
         fillPaint.alpha = (alpha * (if (isLens) 0.10f else settings.glassTintOpacity) * 255f)
             .toInt().coerceIn(0, 255)

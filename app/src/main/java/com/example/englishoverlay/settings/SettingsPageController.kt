@@ -16,6 +16,7 @@ import android.os.Build
 import android.os.SystemClock
 import android.view.Choreographer
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.HapticFeedbackConstants
 import android.view.View
 import android.view.inputmethod.EditorInfo
@@ -25,6 +26,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.TextView
+import android.widget.ScrollView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -35,6 +37,8 @@ import com.example.englishoverlay.R
 import com.example.englishoverlay.common.AppSettings
 import com.example.englishoverlay.common.AppState
 import com.example.englishoverlay.common.Settings
+import com.example.englishoverlay.common.GlassScrollBarView
+import com.example.englishoverlay.common.LiquidGlassMath
 import com.example.englishoverlay.common.ThemeAccent
 import com.example.englishoverlay.common.applyPressFeedback
 import com.example.englishoverlay.ocr.OcrDebugActivity
@@ -121,7 +125,15 @@ class SettingsPageController(
     private val glassPreview = GlassPreviewDrawable(activity.resources.displayMetrics.density)
     private var springPreviewCallback: Choreographer.FrameCallback? = null
 
+    /** 右侧竖向玻璃胶囊滚动条（V7.1）。 */
+    private val glassScrollBar: GlassScrollBarView? =
+        root.findViewById(R.id.settingsGlassScrollBar)
+
     init {
+        // 竖条与设置页滚动双向同步（监听走 viewTreeObserver，
+        // 不覆盖宿主的背景快照滚动监听）。
+        val settingsScroll = root.findViewById<ScrollView>(R.id.settingsScroll)
+        if (settingsScroll != null) glassScrollBar?.attachTo(settingsScroll)
         setupGlassPreview()
         setupAccentPresets()
         setupHueSlider()
@@ -152,6 +164,8 @@ class SettingsPageController(
         destroyed = true
         springPreviewCallback?.let { Choreographer.getInstance().removeFrameCallback(it) }
         springPreviewCallback = null
+        cancelPreviewSpring()
+        glassScrollBar?.detach()
         collectJob?.cancel()
         collectJob = null
     }
@@ -406,19 +420,171 @@ class SettingsPageController(
             "应用色 ${hexText(settings.accentColor)} · 悬浮窗色 ${hexText(overlayAccent)}" +
             if (settings.overlayFollowApp) "（跟随）" else "（独立）"
         refreshGlassPreview(settings)
+        glassScrollBar?.refresh()
     }
 
     // ------------------------------------------------------------------
     // 玻璃效果预览（顶部预览卡内，仅预览不可拨动，参数实时跟随）
     // ------------------------------------------------------------------
 
+    // ---- 玻璃预览拖动状态（V7.1：Lens 可拖，1:1 跟手+弹簧吸附） ----
+    private var previewDragging = false
+    private var previewGrabOffsetPx = 0f
+    private var previewVelocityPx = 0f
+    private var previewLastX = 0f
+    private var previewLastMs = 0L
+    private var previewSpringCallback: Choreographer.FrameCallback? = null
+    private val previewSpringOut = FloatArray(2)
+
     private fun setupGlassPreview() {
         glassPreviewCanvas.tag = ThemeAccent.TAG_SKIP
         glassPreviewCanvas.background = glassPreview
-        glassPreviewCanvas.isClickable = false
-        glassPreviewCanvas.isFocusable = false
-        glassPreviewCanvas.contentDescription = "玻璃效果预览，仅预览不可拨动"
-        glassPreviewCanvas.setOnTouchListener { _, _ -> true }
+        glassPreviewCanvas.isClickable = true
+        glassPreviewCanvas.isFocusable = true
+        glassPreviewCanvas.contentDescription = "玻璃效果预览，可左右拖动透镜"
+        glassPreviewCanvas.setOnTouchListener { view, event ->
+            handlePreviewTouch(view, event)
+        }
+    }
+
+    /**
+     * 预览 Lens 拖动（V7.1）：按下抬起放大、1:1 跟手（抓取偏移保留，
+     * 两端橡皮筋）、速度形变、松手按位置+速度投影吸附到六段之一
+     * （与底部栏同段数同弹簧参数），折射/色散随参数实时变。
+     * 父级 ScrollView 不拦截横向拖动。
+     */
+    private fun handlePreviewTouch(view: View, event: MotionEvent): Boolean {
+        if (destroyed) return false
+        val w = view.width.toFloat()
+        if (w <= 0f) return false
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                cancelPreviewSpring()
+                springPreviewCallback?.let {
+                    Choreographer.getInstance().removeFrameCallback(it)
+                }
+                springPreviewCallback = null
+                glassPreview.springOffsetDp = 0f
+                previewDragging = true
+                view.parent?.requestDisallowInterceptTouchEvent(true)
+                val cx = glassPreview.lensCenterPx(w)
+                // 抓在 Lens 上保留偏移；点轨道空白处 Lens 中心跳到手指。
+                previewGrabOffsetPx = if (kotlin.math.abs(event.x - cx) <=
+                    glassPreview.lensWidthPx(w) / 2f) cx - event.x else 0f
+                previewVelocityPx = 0f
+                previewLastX = event.x
+                previewLastMs = event.eventTime
+                glassPreview.pressScale = 1.14f
+                movePreviewLens(event.x + previewGrabOffsetPx, w, rubber = true)
+                if (AppSettings.current.hapticsEnabled) {
+                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                }
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (!previewDragging) return false
+                val dt = ((event.eventTime - previewLastMs) / 1000f)
+                    .coerceIn(0.001f, 0.1f)
+                val v = (event.x - previewLastX) / dt
+                previewVelocityPx = previewVelocityPx * 0.6f + v * 0.4f
+                previewLastX = event.x
+                previewLastMs = event.eventTime
+                // 速度形变：横向拉伸、纵向体积守恒（同底部栏公式）。
+                val stretch = 1f + (kotlin.math.abs(previewVelocityPx) /
+                    (w.coerceAtLeast(1f))).coerceIn(0f, 0.22f)
+                glassPreview.stretch = stretch
+                movePreviewLens(event.x + previewGrabOffsetPx, w, rubber = true)
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if (!previewDragging) return false
+                previewDragging = false
+                view.parent?.requestDisallowInterceptTouchEvent(false)
+                startPreviewSpring(w)
+            }
+            else -> return false
+        }
+        view.invalidate()
+        return true
+    }
+
+    private fun movePreviewLens(centerPx: Float, w: Float, rubber: Boolean) {
+        val minCx = glassPreview.minCenterPx(w)
+        val maxCx = glassPreview.maxCenterPx(w)
+        val cx = if (rubber) {
+            LiquidGlassMath.rubberBand(centerPx, minCx, maxCx)
+        } else {
+            centerPx.coerceIn(minCx, maxCx)
+        }
+        glassPreview.lensFraction = glassPreview.centerToFraction(cx, w)
+    }
+
+    /** 松手弹簧吸附：目标=位置+速度投影最近的六段中心，参数读设置。 */
+    private fun startPreviewSpring(w: Float) {
+        cancelPreviewSpring()
+        val settings = AppSettings.current
+        val minCx = glassPreview.minCenterPx(w)
+        val maxCx = glassPreview.maxCenterPx(w)
+        val span = (maxCx - minCx).coerceAtLeast(1f)
+        val projected = glassPreview.lensCenterPx(w) + previewVelocityPx * 0.12f
+        val segFloat = ((projected - minCx) / span * 5f).coerceIn(0f, 5f)
+        val targetCx = minCx + (segFloat.roundToInt() / 5f) * span
+        var x = glassPreview.lensCenterPx(w)
+        var velocity = previewVelocityPx
+        var stretch = glassPreview.stretch
+        var stretchVelocity = 0f
+        var press = glassPreview.pressScale
+        var pressVelocity = 0f
+        var lastNanos = 0L
+        lateinit var callback: Choreographer.FrameCallback
+        callback = Choreographer.FrameCallback { frameNanos ->
+            if (destroyed) return@FrameCallback
+            val dt = if (lastNanos == 0L) 1f / 60f else
+                ((frameNanos - lastNanos) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
+            lastNanos = frameNanos
+            LiquidGlassMath.springStep(
+                x, velocity, targetCx,
+                settings.glassSpringStiffness, settings.glassSpringDamping,
+                dt, previewSpringOut
+            )
+            x = previewSpringOut[0]; velocity = previewSpringOut[1]
+            LiquidGlassMath.springStep(
+                stretch, stretchVelocity, 1f,
+                settings.glassSpringStiffness, settings.glassSpringDamping,
+                dt, previewSpringOut
+            )
+            stretch = previewSpringOut[0]; stretchVelocity = previewSpringOut[1]
+            LiquidGlassMath.springStep(
+                press, pressVelocity, 1f, 350f, 0.55f, dt, previewSpringOut
+            )
+            press = previewSpringOut[0]; pressVelocity = previewSpringOut[1]
+            glassPreview.lensFraction = glassPreview.centerToFraction(
+                x.coerceIn(minCx - span * 0.1f, maxCx + span * 0.1f), w)
+            glassPreview.stretch = stretch
+            glassPreview.pressScale = press
+            glassPreviewCanvas.invalidate()
+            val settled = kotlin.math.abs(x - targetCx) < 0.5f &&
+                kotlin.math.abs(velocity) < 8f &&
+                kotlin.math.abs(stretch - 1f) < 0.002f &&
+                kotlin.math.abs(press - 1f) < 0.002f
+            if (settled) {
+                glassPreview.lensFraction =
+                    glassPreview.centerToFraction(targetCx, w)
+                glassPreview.stretch = 1f
+                glassPreview.pressScale = 1f
+                glassPreviewCanvas.invalidate()
+                previewSpringCallback = null
+            } else {
+                Choreographer.getInstance().postFrameCallback(callback)
+            }
+        }
+        previewSpringCallback = callback
+        Choreographer.getInstance().postFrameCallback(callback)
+    }
+
+    private fun cancelPreviewSpring() {
+        previewSpringCallback?.let {
+            Choreographer.getInstance().removeFrameCallback(it)
+        }
+        previewSpringCallback = null
     }
 
     /** 本机实际生效档位：完整需 API 33+ 真折射，低版本自动/完整都降简化。 */
@@ -460,7 +626,7 @@ class SettingsPageController(
                 "按系统自动选：本机 Android $androidVer 低于 13，用简化"
             }
         }
-        tvGlassPreviewMeta.text = when (effective) {
+        tvGlassPreviewMeta.text = "拖动透镜试手感 · " + when (effective) {
             3 -> "关闭档：88% 不透明纯色，无折射/模糊/高光边；下方参数仍保存，切回后生效"
             2 -> "简化档：无折射示意（条纹不弯折）；色调 " +
                 "${(settings.glassTintOpacity * 100).roundToInt()}% · 高光边 " +
@@ -931,6 +1097,23 @@ class SettingsPageController(
         private var accent: Int = Settings.DEFAULT_ACCENT
         private var effectiveMode: Int = 1
         var springOffsetDp: Float = 0f
+        /** V7.1 Lens 中心位置 0..1（轨道可用行程内），可拖动。 */
+        var lensFraction: Float = 0.34f
+        /** 速度形变横向拉伸（纵向体积守恒）。 */
+        var stretch: Float = 1f
+        /** 按下抬起放大。 */
+        var pressScale: Float = 1f
+
+        fun lensWidthPx(w: Float): Float = (w - dp(24f)) * 0.42f
+        fun minCenterPx(w: Float): Float = dp(12f) + lensWidthPx(w) / 2f
+        fun maxCenterPx(w: Float): Float = w - dp(12f) - lensWidthPx(w) / 2f
+        fun lensCenterPx(w: Float): Float =
+            minCenterPx(w) + lensFraction.coerceIn(0f, 1f) *
+                (maxCenterPx(w) - minCenterPx(w))
+        fun centerToFraction(cx: Float, w: Float): Float {
+            val span = (maxCenterPx(w) - minCenterPx(w)).coerceAtLeast(1f)
+            return ((cx - minCenterPx(w)) / span).coerceIn(-0.1f, 1.1f)
+        }
 
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
         private val path = Path()
@@ -969,9 +1152,10 @@ class SettingsPageController(
             val trackH = dp(46f)
             val trackTop = (h - trackH) / 2f
             rect.set(dp(12f), trackTop, w - dp(12f), trackTop + trackH)
-            val lensW = rect.width() * 0.42f
-            val lensH = (dp(40f) * settings.glassMagnify).coerceAtMost(trackH)
-            val lensCx = rect.left + rect.width() * 0.34f + dp(springOffsetDp)
+            val lensW = rect.width() * 0.42f * stretch * pressScale
+            val lensH = ((dp(40f) * settings.glassMagnify).coerceAtMost(trackH) *
+                pressScale / stretch.coerceAtLeast(0.5f)).coerceAtMost(trackH)
+            val lensCx = lensCenterPx(w) + dp(springOffsetDp)
             lens.set(
                 lensCx - lensW / 2f, h / 2f - lensH / 2f,
                 lensCx + lensW / 2f, h / 2f + lensH / 2f

@@ -659,10 +659,24 @@ class MainActivity : AppCompatActivity() {
      * 并唤醒亮度采样。滚动高频调用在此节流：120ms 内合并为一次失效
      * （栏动画帧期间本来就逐帧采样，节流不影响滑动跟随）。
      */
+    /** 节流窗口内被合并的尾帧刷新是否已排期（V7.1 防印字残留）。 */
+    private var backdropTrailingScheduled = false
+
     private fun markBackdropDirty(throttle: Boolean = false) {
         if (!::navCapsule.isInitialized || isDestroyed) return
         val now = System.currentTimeMillis()
         if (throttle && now - lastBackdropMarkMs < BACKDROP_SAMPLE_INTERVAL_MS) {
+            // V7.1 尾帧补刷：旧版节流直接丢弃，滚动停在窗口内时
+            // 快照停在旧位置，旧文字残留印在胶囊上。合并排期一次
+            // 尾帧，窗口结束按最终滚动位置重采样。
+            if (!backdropTrailingScheduled) {
+                backdropTrailingScheduled = true
+                val delay = BACKDROP_SAMPLE_INTERVAL_MS - (now - lastBackdropMarkMs)
+                pageRefreshHandler.postDelayed({
+                    backdropTrailingScheduled = false
+                    markBackdropDirty()
+                }, delay.coerceAtLeast(1L))
+            }
             return
         }
         lastBackdropMarkMs = now
@@ -1303,11 +1317,20 @@ class MainActivity : AppCompatActivity() {
             }
             val barParams = bottomBar.layoutParams
             parent.removeViewAt(index)
+            // V7.1 修 AI页空白：scrim 高度不能 MATCH_PARENT。父级是
+            // 纵向 LinearLayout，wrapper 高度 wrap_content 时
+            // MATCH_PARENT 子视图按整页可用高度测量，wrapper 吃光
+            // 全部高度、ScrollView(weight=1) 分到 0，表单整页空白、
+            // 操作栏被顶到标题下方。改为显式高度：初始只占探出区
+            // 40dp 且 topMargin=-40dp 对 wrapper 高度贡献为 0，
+            // wrapper 高度由操作栏决定；layout 后再把 scrim 高度
+            // 补到 wrapper 高度+40dp 覆盖操作栏全高（见下方监听，
+            // 固定点：scrimH+topMargin=wrapperH，不振荡）。
             wrapper.addView(
                 scrim,
                 FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.MATCH_PARENT,
-                    FrameLayout.LayoutParams.MATCH_PARENT
+                    scrimHeightPx
                 ).apply { topMargin = -scrimHeightPx }
             )
             wrapper.addView(
@@ -1318,12 +1341,19 @@ class MainActivity : AppCompatActivity() {
                 )
             )
             parent.addView(wrapper, index, barParams)
-            // 实际高度已知后修正渐变停靠点：85% 恰落在操作栏顶边。
-            if (android.os.Build.VERSION.SDK_INT >=
-                android.os.Build.VERSION_CODES.Q
-            ) {
-                wrapper.addOnLayoutChangeListener { _, _, top, _, bottom, _, _, _, _ ->
-                    val barH = (bottom - top).coerceAtLeast(1)
+            // 实际高度已知后：补齐 scrim 高度并修正渐变停靠点
+            // （85% 恰落在操作栏顶边）。
+            wrapper.addOnLayoutChangeListener { _, _, top, _, bottom, _, _, _, _ ->
+                val barH = (bottom - top).coerceAtLeast(1)
+                val wantScrimH = barH + scrimHeightPx
+                val lp = scrim.layoutParams
+                if (lp.height != wantScrimH) {
+                    lp.height = wantScrimH
+                    scrim.layoutParams = lp
+                }
+                if (android.os.Build.VERSION.SDK_INT >=
+                    android.os.Build.VERSION_CODES.Q
+                ) {
                     val fraction = scrimHeightPx.toFloat() /
                         (scrimHeightPx + barH).toFloat()
                     (scrim.background as? GradientDrawable)?.setColors(
@@ -2210,7 +2240,8 @@ class MainActivity : AppCompatActivity() {
         private const val BACKDROP_DOWNSAMPLE = 0.5f
 
         /** V7.0 亮度采样间隔 / 背景失效节流窗口（ms）。 */
-        private const val BACKDROP_SAMPLE_INTERVAL_MS = 120L
+        // V7.1 120->48ms：滚动中快照跟随更紧，减少旧字残留印字（尾帧补刷兜底）。
+        private const val BACKDROP_SAMPLE_INTERVAL_MS = 48L
 
         /** V7.0 亮背景自适应叠白上限（18%）。 */
         private const val BACKDROP_TINT_MAX_ALPHA = 0.18f

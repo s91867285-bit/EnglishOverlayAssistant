@@ -37,7 +37,9 @@ data class GlassDrawParams(
     /** 饱和度倍率（栏 1.6，滑块更清澈取 1.25）。 */
     val saturation: Float = 1.6f,
     /** 亮度增益（栏 +4%）。 */
-    val brightness: Float = 0.04f
+    val brightness: Float = 0.04f,
+    /** 背景对比度压制 0..1（V7.1 防印字：向深色底色混合，栏强、滑块弱）。 */
+    val suppress: Float = 0f
 )
 
 /**
@@ -104,13 +106,14 @@ class LiquidGlassRefraction(private val density: Float) {
         alpha: Float,
         params: GlassDrawParams,
         backdrop: Bitmap,
-        backdropOffsetPx: Float
+        backdropOffsetPx: Float,
+        backdropOffsetYPx: Float = backdropOffsetPx
     ): Boolean {
         if (Build.VERSION.SDK_INT < 33) return false
         val runtimeShader = shaderOrNull() ?: return false
         if (backdrop.isRecycled || backdrop.width == 0 || backdrop.height == 0) return false
         return try {
-            bindAndDraw(runtimeShader, canvas, rect, cornerRadius, alpha, params, backdrop, backdropOffsetPx)
+            bindAndDraw(runtimeShader, canvas, rect, cornerRadius, alpha, params, backdrop, backdropOffsetPx, backdropOffsetYPx)
             true
         } catch (t: Throwable) {
             shaderFailed = true
@@ -127,7 +130,8 @@ class LiquidGlassRefraction(private val density: Float) {
         alpha: Float,
         params: GlassDrawParams,
         backdrop: Bitmap,
-        backdropOffsetPx: Float
+        backdropOffsetPx: Float,
+        backdropOffsetYPx: Float
     ) {
         if (boundBitmap !== backdrop) {
             // BitmapShader CLAMP：采样点弯出位图边缘时钳到边像素不露黑。
@@ -151,9 +155,10 @@ class LiquidGlassRefraction(private val density: Float) {
         runtimeShader.setFloatUniform("magnify", params.magnify.coerceAtLeast(1f))
         runtimeShader.setFloatUniform("saturation", params.saturation)
         runtimeShader.setFloatUniform("brightness", params.brightness)
+        runtimeShader.setFloatUniform("suppress", params.suppress.coerceIn(0f, 1f))
         runtimeShader.setFloatUniform("softGlowPx", 3f * density)
         runtimeShader.setFloatUniform("alphaScale", alpha.coerceIn(0f, 1f))
-        runtimeShader.setFloatUniform("backdropOffset", backdropOffsetPx)
+        runtimeShader.setFloatUniform("backdropOffset", backdropOffsetPx, backdropOffsetYPx)
         runtimeShader.setFloatUniform(
             "backdropSize", backdrop.width.toFloat(), backdrop.height.toFloat())
         paint.shader = runtimeShader
@@ -185,9 +190,10 @@ class LiquidGlassRefraction(private val density: Float) {
             uniform float magnify;
             uniform float saturation;
             uniform float brightness;
+            uniform float suppress;
             uniform float softGlowPx;
             uniform float alphaScale;
-            uniform float backdropOffset;
+            uniform float2 backdropOffset;
             uniform float2 backdropSize;
 
             float sdRoundBox(float2 p, float2 b, float r) {
@@ -204,24 +210,35 @@ class LiquidGlassRefraction(private val density: Float) {
                 if (blurPx < 0.5) {
                     return sampleBackdrop(coord).rgb;
                 }
-                // 两圈 8 向 tap 近似高斯：内圈 0.5r 权重高、外圈 r 权重低。
-                half3 sum = sampleBackdrop(coord).rgb * half(0.28);
+                // V7.1 三圈 24 tap 近似高斯（权重和=1）：旧版 17 tap
+                // 中心权重 0.28 且圈间稀疏，粗笔画文字混叠透过印字；
+                // 降中心权重、补 0.75r 圈与外圈对角，笔画被真正抹开。
+                half3 sum = sampleBackdrop(coord).rgb * half(0.16);
                 float r1 = blurPx * 0.5;
+                float rm = blurPx * 0.75;
                 float r2 = blurPx;
                 float d1 = r1 * 0.7071;
                 float d2 = r2 * 0.7071;
-                sum += sampleBackdrop(coord + float2(r1, 0.0)).rgb * half(0.09);
-                sum += sampleBackdrop(coord - float2(r1, 0.0)).rgb * half(0.09);
-                sum += sampleBackdrop(coord + float2(0.0, r1)).rgb * half(0.09);
-                sum += sampleBackdrop(coord - float2(0.0, r1)).rgb * half(0.09);
-                sum += sampleBackdrop(coord + float2(d1, d1)).rgb * half(0.045);
-                sum += sampleBackdrop(coord - float2(d1, d1)).rgb * half(0.045);
-                sum += sampleBackdrop(coord + float2(d1, -d1)).rgb * half(0.045);
-                sum += sampleBackdrop(coord - float2(d1, -d1)).rgb * half(0.045);
-                sum += sampleBackdrop(coord + float2(r2, 0.0)).rgb * half(0.045);
-                sum += sampleBackdrop(coord - float2(r2, 0.0)).rgb * half(0.045);
-                sum += sampleBackdrop(coord + float2(0.0, r2)).rgb * half(0.045);
-                sum += sampleBackdrop(coord - float2(0.0, r2)).rgb * half(0.045);
+                sum += sampleBackdrop(coord + float2(r1, 0.0)).rgb * half(0.07);
+                sum += sampleBackdrop(coord - float2(r1, 0.0)).rgb * half(0.07);
+                sum += sampleBackdrop(coord + float2(0.0, r1)).rgb * half(0.07);
+                sum += sampleBackdrop(coord - float2(0.0, r1)).rgb * half(0.07);
+                sum += sampleBackdrop(coord + float2(d1, d1)).rgb * half(0.035);
+                sum += sampleBackdrop(coord - float2(d1, d1)).rgb * half(0.035);
+                sum += sampleBackdrop(coord + float2(d1, -d1)).rgb * half(0.035);
+                sum += sampleBackdrop(coord - float2(d1, -d1)).rgb * half(0.035);
+                sum += sampleBackdrop(coord + float2(rm, 0.0)).rgb * half(0.05);
+                sum += sampleBackdrop(coord - float2(rm, 0.0)).rgb * half(0.05);
+                sum += sampleBackdrop(coord + float2(0.0, rm)).rgb * half(0.05);
+                sum += sampleBackdrop(coord - float2(0.0, rm)).rgb * half(0.05);
+                sum += sampleBackdrop(coord + float2(r2, 0.0)).rgb * half(0.03);
+                sum += sampleBackdrop(coord - float2(r2, 0.0)).rgb * half(0.03);
+                sum += sampleBackdrop(coord + float2(0.0, r2)).rgb * half(0.03);
+                sum += sampleBackdrop(coord - float2(0.0, r2)).rgb * half(0.03);
+                sum += sampleBackdrop(coord + float2(d2, d2)).rgb * half(0.025);
+                sum += sampleBackdrop(coord - float2(d2, d2)).rgb * half(0.025);
+                sum += sampleBackdrop(coord + float2(d2, -d2)).rgb * half(0.025);
+                sum += sampleBackdrop(coord - float2(d2, -d2)).rgb * half(0.025);
                 return sum;
             }
 
@@ -250,13 +267,18 @@ class LiquidGlassRefraction(private val density: Float) {
                 // RGB 分通道采样：红往外、蓝往里（色散只在边缘带内）
                 half3 rgb = blurSample(sampleCoord);
                 if (dispersionPx > 0.01 && bend > 0.001) {
-                    rgb.r = sampleBackdrop(sampleCoord + disp).r;
-                    rgb.b = sampleBackdrop(sampleCoord - disp).b;
+                    // V7.1 色散通道也走模糊采样：旧版采未模糊原图，
+                    // 红/蓝通道把锐利字边原样印进边缘带。
+                    rgb.r = blurSample(sampleCoord + disp).r;
+                    rgb.b = blurSample(sampleCoord - disp).b;
                 }
                 // 饱和度 + 亮度（玻璃后的内容更鲜活）
                 half luma = dot(rgb, half3(0.2126, 0.7152, 0.0722));
                 rgb = mix(half3(luma), rgb, half(saturation));
                 rgb *= half(1.0 + brightness);
+                // V7.1 对比度压制：向深夜词典底色混合，背景文字
+                // 只剩色块氛围、不成字形（栏 suppress 大、滑块小）。
+                rgb = mix(rgb, half3(0.043, 0.063, 0.125), half(suppress));
                 // 填充叠白（栏 glassTintOpacity / 滑块 10%）
                 rgb = mix(rgb, half3(1.0), half(fillWhite));
                 // 顶部 35% 极柔反光：纵向渐变，无椭圆高光斑

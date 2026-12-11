@@ -2,14 +2,22 @@
 <!-- 设置页 V7.0：玻璃效果分区（四档+九滑杆+顶部玻璃预览）；V6.8：照「系统键盘美化」结构——效果预览卡 / 分组小标题 /
      标题+说明+右侧数值+滑杆行 / 开关行 / 色值输入框 / 恢复默认行。
      保留深夜词典深色与主题色体系，全部设置项真生效。 -->
-<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+<!-- V7.1 外层 FrameLayout：右侧竖向玻璃胶囊滚动条叠在滚动内容上，
+     不遮挡底部胶囊（底部留 96dp），只占右侧 28dp 触摸区。 -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/bg_base">
+
+<ScrollView
     android:id="@+id/settingsScroll"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="@color/bg_base"
     android:clipToPadding="false"
-    android:fillViewport="true">
+    android:fillViewport="true"
+    android:scrollbars="none">
 
     <LinearLayout
         android:id="@+id/settingsContentRoot"
@@ -141,7 +149,7 @@
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
-                    android:text="玻璃胶囊预览 · 仅预览，不可拨动"
+                    android:text="玻璃胶囊预览 · 可拖动"
                     android:textColor="@color/text_1"
                     android:textSize="14sp" />
 
@@ -162,7 +170,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="80dp"
                 android:layout_marginTop="8dp"
-                android:contentDescription="玻璃效果预览，仅预览不可拨动" />
+                android:contentDescription="玻璃效果预览，可左右拖动透镜" />
 
             <TextView
                 android:id="@+id/tvGlassPreviewMeta"
@@ -2497,3 +2505,14 @@
 
     </LinearLayout>
 </ScrollView>
+
+    <com.example.englishoverlay.common.GlassScrollBarView
+        android:id="@+id/settingsGlassScrollBar"
+        android:layout_width="28dp"
+        android:layout_height="match_parent"
+        android:layout_gravity="end|center_vertical"
+        android:layout_marginTop="96dp"
+        android:layout_marginBottom="96dp"
+        android:contentDescription="设置页滚动条，可上下拖动快速滚动" />
+
+</FrameLayout>
