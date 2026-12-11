@@ -2,6 +2,6 @@
 <!-- V5.5 旧版玻璃悬浮球底：半透明径向透镜渐变（左上偏高光、边缘加深模拟折射）
      + 白色细描边；双描边/焦散/高光由 GlassBallLayout 绘制。 -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="oval">
-    <gradient android:type="radial" android:gradientRadius="72dp" android:centerX="0.35" android:centerY="0.3" android:startColor="#CCBFD4EE" android:centerColor="#803D5A7A" android:endColor="#8C101C2E"/>
+    <gradient android:type="radial" android:gradientRadius="72dp" android:centerX="0.35" android:centerY="0.3" android:startColor="#CC3A4A6E" android:centerColor="#B31A2238" android:endColor="#E60B1020"/>
     <stroke android:width="1dp" android:color="#99FFFFFF"/>
 </shape>

@@ -305,7 +305,7 @@ class LiquidGlassRefraction(private val density: Float) {
         """
 
         /**
-         * 模拟用程序化背景：墨蓝对角渐变 + 顶部微光。悬浮窗无真实
+         * 模拟用程序化背景：深色墨蓝对角渐变（#1B2742→#131A2C→#0B1020，与深夜词典一致）+ 顶部极微光。悬浮窗无真实
          * 背景像素时喂给同一 shader，折射/色散作用在渐变上产生
          * 边缘弯曲与彩边（模拟，非真折射）。尺寸变化时由调用方重建，
          * 静止不重绘。
@@ -318,13 +318,13 @@ class LiquidGlassRefraction(private val density: Float) {
                 val paint = Paint()
                 paint.shader = LinearGradient(
                     0f, 0f, width.toFloat(), height.toFloat(),
-                    intArrayOf(0xFF46587A.toInt(), 0xFF2E3D57.toInt(), 0xFF101A2C.toInt()),
+                    intArrayOf(0xFF1B2742.toInt(), 0xFF131A2C.toInt(), 0xFF0B1020.toInt()),
                     floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP
                 )
                 canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), paint)
                 paint.shader = null
                 paint.color = 0xFFFFFFFF.toInt()
-                paint.alpha = 26
+                paint.alpha = 14
                 canvas.drawRect(0f, 0f, width.toFloat(), maxOf(1f, height * 0.30f), paint)
                 bitmap
             } catch (t: Throwable) {

@@ -157,6 +157,21 @@ class GlassCapsuleBar @JvmOverloads constructor(
     var hapticsEnabled: Boolean = true
 
     /**
+     * V7.2 悬浮窗双层裁切跟随（默认关，应用内常驻模式不依赖此开关）：
+     * 开启后滑块可见期间（滑动/弹簧/淡出）子 View 底层以未选中
+     * 白 72% 绘制、上层裁切到滑块内以各段原语义色放大重绘，
+     * 选中点亮严格跟随滑块位置；滑块淡出后恢复原色原样。
+     * 不改变触发语义：滑到哪松手立即触发该段（容差横 ±24dp/
+     * 纵 ±28dp），不等弹簧落定、不需停留，弹簧与触发并行。
+     */
+    var lensDualLayerFollow: Boolean = false
+        set(value) {
+            if (field == value) return
+            field = value
+            invalidate()
+        }
+
+    /**
      * 真折射背景采样回调（默认 null = 程序化渐变模拟，悬浮窗用）。
      * 应用内设置后，透镜绘制前把胶囊下方页面内容画进背景位图：
      * 参数为目标 Canvas（位图与胶囊同尺寸同坐标）与需采样区域
@@ -1186,7 +1201,12 @@ class GlassCapsuleBar @JvmOverloads constructor(
      * 代价：常驻模式每帧子 View 绘制两遍（栏面积小，静止零重绘）。
      */
     override fun dispatchDraw(canvas: Canvas) {
-        if (!persistentSelection || segmentViews.isEmpty()) {
+        // V7.2：常驻模式恒双层；悬浮窗 lensDualLayerFollow 时滑块
+        // 可见期间双层（上层保留各段语义色，不统一染 accent）。
+        val dualLayer = segmentViews.isNotEmpty() &&
+            (persistentSelection ||
+                (lensDualLayerFollow && lensAlpha > 0.01f && computeLensRect()))
+        if (!dualLayer) {
             super.dispatchDraw(canvas)
             return
         }
@@ -1195,11 +1215,18 @@ class GlassCapsuleBar @JvmOverloads constructor(
         super.dispatchDraw(canvas)
         canvas.restoreToCount(baseLayer)
         if (!computeLensRect()) return
-        val accent = accentColor ?: settings.accentColor
-        if (accent != selectedTintColor) {
-            selectedTintColor = accent
-            selectedTintPaint.colorFilter =
-                PorterDuffColorFilter(accent, PorterDuff.Mode.SRC_IN)
+        if (persistentSelection) {
+            val accent = accentColor ?: settings.accentColor
+            if (accent != selectedTintColor) {
+                selectedTintColor = accent
+                selectedTintPaint.colorFilter =
+                    PorterDuffColorFilter(accent, PorterDuff.Mode.SRC_IN)
+            }
+        } else {
+            // 悬浮窗：上层原样语义色（朗读白/记忆青/背诵黄/关闭粉），
+            // 只放大点亮，不改色。
+            selectedTintPaint.colorFilter = null
+            selectedTintColor = 0
         }
         selectedTintPaint.alpha =
             (lensAlpha.coerceIn(0f, 1f) * 255f).toInt().coerceIn(0, 255)

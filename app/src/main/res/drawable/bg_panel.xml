@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- V7.0 悬浮面板外壳：rim 角度渐变高光边（1.2dp）+ 半透明墨蓝渐变填充
+<!-- V7.0 悬浮面板外壳：rim 角度渐变高光边（1.2dp）+ 深色墨蓝玻璃填充（#1A2238→#131A2C→#0B1020，V7.2 去 pale 灰青）
      （外壳保留透感，文字区由 bg_glass_box 保底 92%）+ 内发光/表面反光层。
      圆角/不透明度/rim 主题色/玻璃档位由 OverlayService 运行时逐层调整；
      玻璃关闭档位时填充改纯色不透明（代码切换，不靠本文件）。 -->
@@ -15,8 +15,8 @@
     <item android:left="1.2dp" android:top="1.2dp" android:right="1.2dp" android:bottom="1.2dp">
         <shape android:shape="rectangle">
             <corners android:radius="22.8dp" />
-            <gradient android:angle="270" android:startColor="#B35A6E8C"
-                android:centerColor="#992E3D57" android:endColor="#A6141E30"
+            <gradient android:angle="270" android:startColor="#E61A2238"
+                android:centerColor="#E6131A2C" android:endColor="#F20B1020"
                 android:type="linear" />
         </shape>
     </item>
