@@ -194,7 +194,7 @@ class GlassSeekBar @JvmOverloads constructor(
         paint.style = Paint.Style.FILL
         paint.shader = null
         paint.color = 0x38000000
-        innerRect.set(trackRect).apply { offset(0f, dp(1.5f)) }
+        innerRect.set(trackRect); innerRect.offset(0f, dp(1.5f))
         canvas.drawRoundRect(innerRect, trackRadius, trackRadius, paint)
         // 轨道本体：深墨蓝纵向玻璃渐变
         paint.shader = LinearGradient(
@@ -284,7 +284,7 @@ class GlassSeekBar @JvmOverloads constructor(
         paint.strokeWidth = dp(1f)
         paint.color = 0x40FFFFFF
         canvas.drawRoundRect(trackRect, trackRadius, trackRadius, paint)
-        innerRect.set(trackRect).apply { inset(dp(1.2f), dp(1.2f)) }
+        innerRect.set(trackRect); innerRect.inset(dp(1.2f), dp(1.2f))
         paint.color = 0x1AFFFFFF
         canvas.drawRoundRect(innerRect, trackRadius - dp(1.2f), trackRadius - dp(1.2f), paint)
         // 轨道顶部反光带
@@ -316,7 +316,7 @@ class GlassSeekBar @JvmOverloads constructor(
         val lift = ((pressScale - 1f) / 0.14f).coerceIn(0f, 1f)
         paint.style = Paint.Style.FILL
         paint.color = ColorUtils.setAlphaComponent(Color.BLACK, (64 + 40 * lift).toInt())
-        innerRect.set(lensRect).apply { offset(0f, dp(2f + 2f * lift)) }
+        innerRect.set(lensRect); innerRect.offset(0f, dp(2f + 2f * lift))
         canvas.drawRoundRect(innerRect, lensRadius, lensRadius, paint)
         // 本体：对角玻璃渐变（左上亮 → 色调 → 右下暗）
         paint.shader = LinearGradient(
@@ -334,7 +334,7 @@ class GlassSeekBar @JvmOverloads constructor(
         paint.style = Paint.Style.STROKE
         paint.strokeWidth = dp(3f)
         paint.color = 0x26FFFFFF
-        innerRect.set(lensRect).apply { inset(dp(1.8f), dp(1.8f)) }
+        innerRect.set(lensRect); innerRect.inset(dp(1.8f), dp(1.8f))
         canvas.drawRoundRect(
             innerRect, (lensRadius - dp(1.8f)).coerceAtLeast(0f),
             (lensRadius - dp(1.8f)).coerceAtLeast(0f), paint)
@@ -371,7 +371,7 @@ class GlassSeekBar @JvmOverloads constructor(
         paint.strokeWidth = dp(1.2f)
         paint.color = 0xB3FFFFFF.toInt()
         canvas.drawRoundRect(lensRect, lensRadius, lensRadius, paint)
-        innerRect.set(lensRect).apply { inset(dp(1.6f), dp(1.6f)) }
+        innerRect.set(lensRect); innerRect.inset(dp(1.6f), dp(1.6f))
         paint.strokeWidth = dp(1f)
         paint.color = ColorUtils.setAlphaComponent(lensTint, 0xB3)
         canvas.drawRoundRect(
