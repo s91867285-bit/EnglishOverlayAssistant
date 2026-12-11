@@ -968,10 +968,12 @@ class OverlayService : Service() {
                     }
                     1 -> { // 填充（关闭档位已整换纯色，不走此处）
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            // V7.6 深墨蓝压深：旧 #1A2238/#131A2C 在真机
+                            // 叠反光后灰蓝发闷，与效果图差距明显。
                             layer.colors = intArrayOf(
-                                0xE61A2238.toInt(),
-                                0xE6131A2C.toInt(),
-                                0xF20B1020.toInt()
+                                0xF20D1628.toInt(),
+                                0xF2081020.toInt(),
+                                0xFA040814.toInt()
                             )
                         }
                         layer.alpha = shellAlpha
@@ -993,9 +995,10 @@ class OverlayService : Service() {
             glass.glassModeEffective = glassMode
             glass.glassTintOpacity = settings.glassTintOpacity
             glass.glassRimStrength = settings.glassRimStrength
+            // V7.6 简化档不再减半：用户真机在简化档，玻璃层 alpha
+            // 减半后只剩 bg_panel 灰蓝底，改动肉眼看不见（根因）。
             glass.glassAlphaScale = when (glassMode) {
                 3 -> 0f
-                2 -> settings.panelOpacity * 0.5f
                 else -> settings.panelOpacity
             }
         }
@@ -1023,7 +1026,7 @@ class OverlayService : Service() {
         // 绘制与动效时直读 AppSettings，设置变化强制重绘实时反映。
         panel.invalidate()
         ballCore?.invalidate()
-        vPlayProgress?.setBackgroundColor(accent())
+        vPlayProgress?.setBackgroundColor(0xFF4FD1A1.toInt())
         tvExpand?.setTextColor(accent())
 
         // 依赖主题色/紧凑文案的状态刷新（模式与内容不变，只重绘）。
@@ -1684,14 +1687,15 @@ class OverlayService : Service() {
             on -> "结束记忆"
             else -> "开始记忆"
         }
-        // 记忆是主题色主强调：常态主题色、激活提亮 pressed + 段底/描边主题色。
+        // V7.6 语义色：开始记忆青、激活提亮青 + 青段底/描边，
+        // 不再用主题黄铜（与朗读/背诵撞色全黄）。
         btnMemory?.setTextColor(when {
-            blocked -> 0xFF8A93A6.toInt(); on -> accentPressed(); else -> accent()
+            blocked -> 0xFF8A93A6.toInt(); on -> 0xFF9FF5F0.toInt(); else -> 0xFF6FE3E0.toInt()
         })
         btnMemory?.alpha = if (blocked) 0.45f else 1f
         capsuleBar?.setSegmentStyle(1,
-            fill = if (on) ThemeAccent.withAlpha(accent(), 0x33) else null,
-            stroke = if (on) ThemeAccent.withAlpha(accent(), 0x99) else null)
+            fill = if (on) 0x336FE3E0 else null,
+            stroke = if (on) 0x996FE3E0.toInt() else null)
         capsuleBar?.setSegmentDisabled(1, blocked)
     }
 
@@ -1700,9 +1704,10 @@ class OverlayService : Service() {
         val speech = runCatching { SpeechHub.manager }.getOrNull()
         val speaking = speech?.isSpeaking?.value == true
         val paused = speech?.isPaused?.value == true
-        // 玻璃胶囊：朗读段主题色强调、无段底，状态只变文案（紧凑排版短文案）。
+        // V7.6 语义色优先于主题色：朗读绿（旧版 accent 黄铜与
+        // 记忆/背诵同为黄色，六按钮单调）。点亮只放大加亮不改色。
         capsuleBar?.setSegmentStyle(0, fill = null, stroke = null)
-        btn.setTextColor(accent())
+        btn.setTextColor(0xFF4FD1A1.toInt())
         val compact = compactButtons
         when {
             AppState.recitationMode.value -> {
@@ -3034,7 +3039,7 @@ class GlassPanelLayout @JvmOverloads constructor(
         topGradient = LinearGradient(
             0f, 0f, 0f, h * 0.35f,
             intArrayOf(
-                ColorUtils.setAlphaComponent(Color.WHITE, 18),
+                ColorUtils.setAlphaComponent(Color.WHITE, 10),
                 Color.TRANSPARENT
             ),
             floatArrayOf(0f, 1f), Shader.TileMode.CLAMP
@@ -3042,9 +3047,9 @@ class GlassPanelLayout @JvmOverloads constructor(
         rimGradient = LinearGradient(
             0f, 0f, w.toFloat(), h.toFloat(),
             intArrayOf(
-                ColorUtils.setAlphaComponent(Color.WHITE, 178),
-                ColorUtils.setAlphaComponent(Color.WHITE, 20),
-                ColorUtils.setAlphaComponent(Color.WHITE, 89)
+                ColorUtils.setAlphaComponent(Color.WHITE, 225),
+                ColorUtils.setAlphaComponent(Color.WHITE, 36),
+                ColorUtils.setAlphaComponent(Color.WHITE, 130)
             ),
             floatArrayOf(0f, 0.5f, 1f), Shader.TileMode.CLAMP
         )
@@ -3083,13 +3088,13 @@ class GlassPanelLayout @JvmOverloads constructor(
                     edgeBandPx = dpF(maxOf(settings.glassEdgeBandDp, 16f)),
                     blurPx = dpF(settings.glassBlurDp * 0.6f),
                     dispersionPx = dpF(settings.glassDispersionDp),
-                    fillWhite = glassTintOpacity * 0.35f,
+                    fillWhite = 0f, // V7.6 叠白洗灰，面板完整档不叠白
                     rimWidthPx = dpF(LiquidGlassTuning.RIM_WIDTH_DP),
                     rimStrength = glassRimStrength,
                     magnify = settings.glassMagnify,
-                    saturation = 1.45f,
-                    brightness = -0.02f,
-                    suppress = 0.30f
+                    saturation = 1.65f,
+                    brightness = 0f,
+                    suppress = 0.12f
                 ),
                 backdrop = bitmap,
                 backdropOffsetPx = -highlightShiftPx * 0.5f,
@@ -3108,7 +3113,8 @@ class GlassPanelLayout @JvmOverloads constructor(
             fillPaint.alpha = 255
         }
         if (glassTintOpacity > 0.001f) {
-            fillPaint.color = rimPaint.color
+            // V7.6 色调叠冰蓝不叠主题黄铜（旧版整面板泛黄灰）。
+            fillPaint.color = 0xFF9CC3FF.toInt()
             fillPaint.alpha =
                 (glassTintOpacity * 255f * glassAlphaScale).toInt().coerceIn(0, 255)
             canvas.drawRect(rect, fillPaint)

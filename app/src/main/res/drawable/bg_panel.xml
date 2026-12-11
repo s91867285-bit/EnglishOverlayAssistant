@@ -15,15 +15,15 @@
     <item android:left="1.2dp" android:top="1.2dp" android:right="1.2dp" android:bottom="1.2dp">
         <shape android:shape="rectangle">
             <corners android:radius="22.8dp" />
-            <gradient android:angle="270" android:startColor="#E6121B31"
-                android:centerColor="#E60D1424" android:endColor="#F2070C18"
+            <gradient android:angle="270" android:startColor="#F20D1628"
+                android:centerColor="#F2081020" android:endColor="#FA040814"
                 android:type="linear" />
         </shape>
     </item>
     <item android:left="1.2dp" android:top="1.2dp" android:right="1.2dp" android:bottom="1.2dp">
         <shape android:shape="rectangle">
             <corners android:radius="22.8dp" />
-            <gradient android:angle="315" android:startColor="#40FFFFFF"
+            <gradient android:angle="315" android:startColor="#14FFFFFF"
                 android:centerColor="#00FFFFFF" android:endColor="#26000000"
                 android:type="linear" />
         </shape>
