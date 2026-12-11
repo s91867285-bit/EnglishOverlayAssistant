@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<selector xmlns:android="http://schemas.android.com/apk/res/android">
-    <item android:state_enabled="false" android:drawable="@drawable/bg_btn_primary_disabled"/>
-    <item android:state_pressed="true" android:drawable="@drawable/bg_btn_primary_pressed"/>
-    <item android:drawable="@drawable/bg_btn_primary_normal"/>
-</selector>
+<!-- ripple 以触点为中心扩散 = 触点光；内容层 selector 负责常态/按下/禁用玻璃面。 -->
+<ripple xmlns:android="http://schemas.android.com/apk/res/android"
+    android:color="#40FFFFFF">
+    <item android:drawable="@drawable/bg_btn_primary_selector" />
+</ripple>

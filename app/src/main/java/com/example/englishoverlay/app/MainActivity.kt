@@ -10,7 +10,17 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.animation.ObjectAnimator
 import android.animation.ValueAnimator
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.os.PowerManager
+import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
+import android.widget.ScrollView
+import android.widget.SeekBar
+import androidx.recyclerview.widget.RecyclerView
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Typeface
@@ -152,6 +162,41 @@ class MainActivity : AppCompatActivity() {
     private var pageTransitionGeneration = 0
     private var creatingMemoryPage = false
     private var creatingAiPage = false
+
+    // ---- V7.0 背景快照 / 自适应亮度 ----
+    /** 0.5x 降采样背景位图（采样区一半，复用；尺寸变化重建）。 */
+    private var backdropHalfBitmap: Bitmap? = null
+
+    /** 最近一次采样区（胶囊坐标系，可含负余量）原点，亮度采样映射用。 */
+    private var backdropCaptureLeft = 0f
+    private var backdropCaptureTop = 0f
+    private val backdropHalfCanvas = Canvas()
+    private val backdropUpscalePaint = Paint(Paint.FILTER_BITMAP_FLAG)
+
+    /** 背景内容版本：切页/滚动/主题/数据变化时递增，亮度采样据此判断是否需重算。 */
+    private var backdropContentVersion = 0
+    private var backdropSampledVersion = -1
+    private var lastBackdropMarkMs = 0L
+
+    /** 栏后平均亮度平滑值（0..1）与自适应白调因子（0..1，滞回开关）。 */
+    private var backdropLuminance = 0f
+    private var backdropTintFactor = 0f
+    private var backdropTintEngaged = false
+    private var backdropTintDrawable: GradientDrawable? = null
+    private var backdropTintAlphaApplied = -1
+    private var backdropSamplerRunning = false
+    private val backdropSampler = object : Runnable {
+        override fun run() {
+            backdropSamplerRunning = false
+            if (isDestroyed) return
+            val settled = sampleBackdropBrightness()
+            // 内容未变且平滑已落定则停表，静止零唤醒；下次 markBackdropDirty 再启动。
+            if (!settled) {
+                backdropSamplerRunning = true
+                pageRefreshHandler.postDelayed(this, BACKDROP_SAMPLE_INTERVAL_MS)
+            }
+        }
+    }
 
     /**
      * 页面数据刷新防抖：滑动预览只切可见性，记忆库 onResume/状态刷新
@@ -376,6 +421,14 @@ class MainActivity : AppCompatActivity() {
         if (currentPage == PAGE_SETTINGS) settingsController?.onResume()
         // 回到前台补换色：离开期间绑定的列表项/状态点可能还是默认黄铜。
         applyCurrentTheme()
+        // 回到前台背景可能已变（状态/列表刷新）：采样刷新一帧。
+        markBackdropDirty()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        pageRefreshHandler.removeCallbacks(backdropSampler)
+        backdropSamplerRunning = false
     }
 
     override fun onDestroy() {
@@ -384,6 +437,10 @@ class MainActivity : AppCompatActivity() {
         dragStartPage = -1
         scrubSettleTarget = -1
         pageRefreshHandler.removeCallbacks(pageRefreshRunnable)
+        pageRefreshHandler.removeCallbacks(backdropSampler)
+        backdropSamplerRunning = false
+        backdropHalfBitmap?.recycle()
+        backdropHalfBitmap = null
         if (::pageViews.isInitialized) {
             pageViews.forEach { it.animate().cancel() }
         }
@@ -396,12 +453,27 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
-    /** 系统移除动画（动画时长缩放为 0）时切页直接落定，不播过渡。 */
+    /** 系统移除动画（动画时长缩放为 0）。 */
     private fun reducedMotion(): Boolean = runCatching {
         Settings.Global.getFloat(
             contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f
         ) == 0f
     }.getOrDefault(false)
+
+    /** 系统省电模式（PowerManager.isPowerSaveMode，API21+）。 */
+    private fun powerSaveMode(): Boolean = runCatching {
+        (getSystemService(Context.POWER_SERVICE) as? PowerManager)
+            ?.isPowerSaveMode == true
+    }.getOrDefault(false)
+
+    /**
+     * V7.0 切页降级判定：省电模式或系统移除动画时，切页过渡降为
+     * 120ms 线性 fade-through（旧 50ms 淡出 + 新延迟 30ms 70ms 淡入，
+     * 无位移/缩放）。移除动画时系统动画时长缩放为 0，120ms 实际被
+     * 系统压到近乎瞬时，尊重用户移除动画意图的同时保留统一代码路径。
+     */
+    private fun degradedPageTransition(): Boolean =
+        powerSaveMode() || reducedMotion()
 
     /** 页面变换归位：不透明、无位移、无缩放、无抬升。 */
     private fun resetPageTransform(view: View) {
@@ -472,26 +544,53 @@ class MainActivity : AppCompatActivity() {
         navCapsule.onDragReverted = { revertDragPage() }
         navCapsule.onDragSettleFinished = { index -> onScrubSettleFinished(index) }
         navCapsule.onScrubInterrupted = { onScrubInterrupted() }
-        // V6.9 真折射：胶囊透镜采样其下方页面内容。只画六页（不画
-        // 胶囊自身防递归），clip 限定透镜区域靠快速剔除控成本；
-        // scrub 过渡中页面 alpha/translationX 手动复现，与屏幕一致。
+        // V6.9 真折射 + V7.0 背景快照优化：胶囊透镜采样其下方页面内容。
+        // 契约限制：目标位图尺寸由 GlassCapsuleBar 决定（胶囊+折射
+        // 余量），本侧只能改绘制内容——故页面先按 0.5x 绘入自有降
+        // 采样位图（栅格像素减 75%，双线性放大本身兼作轻模糊），再
+        // 放大回填目标 Canvas，坐标映射以原点平移+scale(2) 精确补偿。
+        // 采样范围在栏给的 clip 基础上再扩 32dp（clip 可含负余量，
+        // 不钳到胶囊 bounds），边缘折射不读上一帧残留像素。
+        // 只画六页（不画胶囊自身防递归）；scrub/过渡中页面
+        // alpha/translationX 手动复现，与屏幕一致。静止时栏侧复用
+        // 上一帧位图不回调本采样，内容变化经 markBackdropDirty 失效。
         val bgBaseColor = ContextCompat.getColor(this, R.color.bg_base)
         navCapsule.backdropCapture = { canvas, clipLeft, clipTop, clipRight, clipBottom ->
-            canvas.clipRect(clipLeft, clipTop, clipRight, clipBottom)
-            canvas.drawColor(bgBaseColor)
-            canvas.translate(-navCapsule.left.toFloat(), -navCapsule.top.toFloat())
-            for (page in pageViews) {
-                if (page.visibility != View.VISIBLE) continue
-                val saved = canvas.save()
-                canvas.translate(page.translationX, page.translationY)
-                if (page.alpha < 0.999f) {
-                    canvas.saveLayerAlpha(
-                        null, (page.alpha * 255f).toInt().coerceIn(0, 255))
-                }
-                page.draw(canvas)
-                canvas.restoreToCount(saved)
+            val expandPx = BACKDROP_EXPAND_DP * resources.displayMetrics.density
+            val left = clipLeft - expandPx
+            val top = clipTop - expandPx
+            val right = clipRight + expandPx
+            val bottom = clipBottom + expandPx
+            if (right > left && bottom > top) {
+                captureBackdropHalf(bgBaseColor, left, top, right, bottom)
+                    ?.let { half ->
+                        val saved = canvas.save()
+                        canvas.clipRect(left, top, right, bottom)
+                        canvas.translate(left, top)
+                        canvas.scale(
+                            1f / BACKDROP_DOWNSAMPLE, 1f / BACKDROP_DOWNSAMPLE
+                        )
+                        canvas.drawBitmap(half, 0f, 0f, backdropUpscalePaint)
+                        canvas.restoreToCount(saved)
+                    }
             }
         }
+        // 自适应亮度白调层：前景圆角矩形（栏自身未用 foreground）。
+        // 栏色调通道在 GlassCapsuleBar 侧，本侧只能以前景叠白近似
+        // （含图标文字一并提亮，最大 18% 且仅亮背景触发，见采样函数）。
+        backdropTintDrawable = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = 32f * resources.displayMetrics.density
+            setColor(Color.WHITE)
+            alpha = 0
+        }
+        navCapsule.foreground = backdropTintDrawable
+        backdropTintAlphaApplied = 0
+        // 滚动即背景变化：四页静态 ScrollView 挂监听（记忆/AI 懒加载页
+        // 在 ensure 时补挂）。节流合并在 markBackdropDirty 内。
+        attachBackdropScrollWatchers(findViewById(R.id.rootFrame))
+        // 滑杆：28dp 透镜拇指防裁切 padding + CLOCK_TICK 刻度震动。
+        attachSeekBarGlassFx(findViewById(R.id.rootFrame))
         val navIds = intArrayOf(
             R.id.navHome, R.id.navMemory, R.id.navTools,
             R.id.navAi, R.id.navGuide, R.id.navSettings
@@ -502,6 +601,239 @@ class MainActivity : AppCompatActivity() {
         navCapsule.post { navCapsule.setSelectedIndex(PAGE_HOME, animate = false) }
         updateNavColors(PAGE_HOME)
         preloadEmbeddedPages()
+    }
+
+    /**
+     * 把六页按 0.5x 绘入降采样位图（胶囊坐标系，[left]..[bottom] 为
+     * 扩边后的采样区）。位图复用、尺寸变化才重建；失败返回 null，
+     * 栏侧保留上一帧（不崩、不闪黑）。
+     */
+    private fun captureBackdropHalf(
+        bgBaseColor: Int, left: Float, top: Float, right: Float, bottom: Float
+    ): Bitmap? {
+        backdropCaptureLeft = left
+        backdropCaptureTop = top
+        val halfW = (((right - left) * BACKDROP_DOWNSAMPLE).toInt() + 1)
+            .coerceAtLeast(1)
+        val halfH = (((bottom - top) * BACKDROP_DOWNSAMPLE).toInt() + 1)
+            .coerceAtLeast(1)
+        var half = backdropHalfBitmap
+        if (half == null || half.width != halfW || half.height != halfH) {
+            half?.recycle()
+            half = runCatching {
+                Bitmap.createBitmap(halfW, halfH, Bitmap.Config.ARGB_8888)
+            }.getOrNull()
+            backdropHalfBitmap = half
+            if (half == null) return null
+        }
+        backdropHalfCanvas.setBitmap(half)
+        val saved = backdropHalfCanvas.save()
+        runCatching {
+            backdropHalfCanvas.drawColor(bgBaseColor)
+            backdropHalfCanvas.scale(BACKDROP_DOWNSAMPLE, BACKDROP_DOWNSAMPLE)
+            // 胶囊坐标 -> 页面坐标，并把采样区原点移到半图原点。
+            backdropHalfCanvas.translate(
+                -navCapsule.left.toFloat() - left,
+                -navCapsule.top.toFloat() - top
+            )
+            for (page in pageViews) {
+                if (page.visibility != View.VISIBLE) continue
+                val pageSaved = backdropHalfCanvas.save()
+                backdropHalfCanvas.translate(page.translationX, page.translationY)
+                if (page.alpha < 0.999f) {
+                    backdropHalfCanvas.saveLayerAlpha(
+                        null, (page.alpha * 255f).toInt().coerceIn(0, 255)
+                    )
+                }
+                page.draw(backdropHalfCanvas)
+                backdropHalfCanvas.restoreToCount(pageSaved)
+            }
+        }
+        backdropHalfCanvas.restoreToCount(saved)
+        backdropHalfCanvas.setBitmap(null)
+        return half
+    }
+
+    /**
+     * 背景内容已变化（切页/滚动/主题/数据刷新）：通知栏下一帧重采样，
+     * 并唤醒亮度采样。滚动高频调用在此节流：120ms 内合并为一次失效
+     * （栏动画帧期间本来就逐帧采样，节流不影响滑动跟随）。
+     */
+    private fun markBackdropDirty(throttle: Boolean = false) {
+        if (!::navCapsule.isInitialized || isDestroyed) return
+        val now = System.currentTimeMillis()
+        if (throttle && now - lastBackdropMarkMs < BACKDROP_SAMPLE_INTERVAL_MS) {
+            return
+        }
+        lastBackdropMarkMs = now
+        backdropContentVersion++
+        navCapsule.invalidateBackdrop()
+        // 强制栏下一帧重绘触发采样，亮度采样读到的不是旧帧。
+        navCapsule.invalidate()
+        if (!backdropSamplerRunning) {
+            backdropSamplerRunning = true
+            pageRefreshHandler.postDelayed(
+                backdropSampler, BACKDROP_SAMPLE_INTERVAL_MS
+            )
+        }
+    }
+
+    /**
+     * 自适应亮度采样（每 ~120ms 一次，内容未变且平滑落定后停表）：
+     * 在 0.5x 背景位图上取栏后区域 8x8 网格平均亮度，300ms 时间
+     * 常数指数平滑，滞回（>0.62  engage、<0.50 release）防抖，
+     * 亮背景时前景叠白至多 18%。玻璃关闭档位直接归零。
+     * 返回 true 表示已落定可停表。
+     * 通道限制：栏本体色调在 GlassCapsuleBar 侧无公开入口，本侧以
+     * foreground 叠白近似，会连图标文字一起提亮（幅度小、仅亮背景）。
+     */
+    private fun sampleBackdropBrightness(): Boolean {
+        val half = backdropHalfBitmap
+        val glassOff = AppSettings.current.glassMode == 3
+        if (half == null || glassOff) {
+            backdropTintFactor = 0f
+            backdropTintEngaged = false
+            applyBackdropTint()
+            return true
+        }
+        if (backdropContentVersion != backdropSampledVersion) {
+            backdropSampledVersion = backdropContentVersion
+            var sum = 0f
+            var count = 0
+            val grid = 8
+            // 栏后区域 = 胶囊 bounds，映射到半图坐标（减采样区原点）。
+            val originX = -backdropCaptureLeft * BACKDROP_DOWNSAMPLE
+            val originY = -backdropCaptureTop * BACKDROP_DOWNSAMPLE
+            val spanX = navCapsule.width * BACKDROP_DOWNSAMPLE
+            val spanY = navCapsule.height * BACKDROP_DOWNSAMPLE
+            for (gy in 0 until grid) {
+                val y = (originY + (gy + 0.5f) / grid * spanY).toInt()
+                    .coerceIn(0, half.height - 1)
+                for (gx in 0 until grid) {
+                    val x = (originX + (gx + 0.5f) / grid * spanX).toInt()
+                        .coerceIn(0, half.width - 1)
+                    val pixel = runCatching { half.getPixel(x, y) }
+                        .getOrDefault(Color.BLACK)
+                    sum += (0.2126f * Color.red(pixel) +
+                        0.7152f * Color.green(pixel) +
+                        0.0722f * Color.blue(pixel)) / 255f
+                    count++
+                }
+            }
+            val measured = if (count > 0) sum / count else 0f
+            // 300ms 平滑：alpha = 1 - exp(-120/300) ≈ 0.33
+            backdropLuminance += (measured - backdropLuminance) * 0.33f
+        }
+        if (!backdropTintEngaged && backdropLuminance > 0.62f) {
+            backdropTintEngaged = true
+        } else if (backdropTintEngaged && backdropLuminance < 0.50f) {
+            backdropTintEngaged = false
+        }
+        val target = if (backdropTintEngaged) {
+            ((backdropLuminance - 0.50f) / 0.25f).coerceIn(0f, 1f)
+        } else {
+            0f
+        }
+        backdropTintFactor += (target - backdropTintFactor) * 0.33f
+        if (kotlin.math.abs(target - backdropTintFactor) < 0.01f) {
+            backdropTintFactor = target
+        }
+        applyBackdropTint()
+        return backdropContentVersion == backdropSampledVersion &&
+            backdropTintFactor == target
+    }
+
+    /** 把自适应因子落到前景叠白 alpha（变化 <2 不重绘）。 */
+    private fun applyBackdropTint() {
+        val alpha = (backdropTintFactor * BACKDROP_TINT_MAX_ALPHA * 255f)
+            .toInt().coerceIn(0, 255)
+        if (alpha == backdropTintAlphaApplied) return
+        backdropTintAlphaApplied = alpha
+        backdropTintDrawable?.alpha = alpha
+        if (::navCapsule.isInitialized) navCapsule.invalidate()
+    }
+
+    /** 给子树内 ScrollView/RecyclerView 挂背景失效监听（重复挂载靠 tag 防重）。 */
+    private fun attachBackdropScrollWatchers(root: View) {
+        if (root.getTag(R.id.navCapsule) == BACKDROP_WATCH_TAG) return
+        when (root) {
+            is ScrollView -> {
+                root.setTag(R.id.navCapsule, BACKDROP_WATCH_TAG)
+                // rootScroll 若开启视差，setupHomeArt 后挂的监听会覆盖
+                // 本监听且其内同样包含 mark，不丢失效通知。
+                root.setOnScrollChangeListener { _, _, _, _, _ ->
+                    markBackdropDirty(throttle = true)
+                }
+            }
+            is RecyclerView -> {
+                root.setTag(R.id.navCapsule, BACKDROP_WATCH_TAG)
+                root.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+                    override fun onScrolled(
+                        recyclerView: RecyclerView, dx: Int, dy: Int
+                    ) {
+                        if (dx != 0 || dy != 0) markBackdropDirty(throttle = true)
+                    }
+                })
+            }
+        }
+        if (root is ViewGroup) {
+            for (i in 0 until root.childCount) {
+                attachBackdropScrollWatchers(root.getChildAt(i))
+            }
+        }
+    }
+
+    /**
+     * 滑杆玻璃反馈：28dp 透镜拇指需左右 padding ≥14dp 防极端位置裁切
+     * （布局原 10dp，运行时补齐，不改布局文件）；拖动跨刻度桶时
+     * CLOCK_TICK 轻震（尊重震动设置）。触摸监听返回 false，不替换
+     * 控制器已挂的 OnSeekBarChangeListener；预览滑杆（不可拨）跳过。
+     */
+    private fun attachSeekBarGlassFx(root: View) {
+        if (root is SeekBar && root.id != R.id.seekThemePreview &&
+            root.getTag(R.id.navCapsule) != BACKDROP_WATCH_TAG
+        ) {
+            root.setTag(R.id.navCapsule, BACKDROP_WATCH_TAG)
+            val minPad = (14f * resources.displayMetrics.density).toInt()
+            if (root.paddingStart < minPad || root.paddingEnd < minPad) {
+                root.setPaddingRelative(
+                    maxOf(root.paddingStart, minPad), root.paddingTop,
+                    maxOf(root.paddingEnd, minPad), root.paddingBottom
+                )
+            }
+            var lastBucket = Int.MIN_VALUE
+            root.setOnTouchListener { view, event ->
+                val seek = view as SeekBar
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
+                        val range = (seek.width - seek.paddingLeft -
+                            seek.paddingRight).coerceAtLeast(1)
+                        val fraction = ((event.x - seek.paddingLeft) / range)
+                            .coerceIn(0f, 1f)
+                        val step = maxOf(1, seek.max / 24)
+                        val bucket = (fraction * seek.max / step).toInt()
+                        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                            lastBucket = bucket
+                        } else if (bucket != lastBucket) {
+                            lastBucket = bucket
+                            if (AppSettings.current.hapticsEnabled) {
+                                seek.performHapticFeedback(
+                                    HapticFeedbackConstants.CLOCK_TICK
+                                )
+                            }
+                        }
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
+                        lastBucket = Int.MIN_VALUE
+                }
+                false
+            }
+        }
+        if (root is ViewGroup) {
+            for (i in 0 until root.childCount) {
+                attachSeekBarGlassFx(root.getChildAt(i))
+            }
+        }
     }
 
     /**
@@ -632,6 +964,7 @@ class MainActivity : AppCompatActivity() {
         if (::pageViews.isInitialized && index in pageViews.indices) {
             applyExactPage(index)
             schedulePageDataRefresh(PAGE_TAP_REFRESH_DEBOUNCE_MS)
+            markBackdropDirty()
         }
     }
 
@@ -667,6 +1000,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         updateNavColors(index)
+        markBackdropDirty()
     }
 
     /**
@@ -686,17 +1020,26 @@ class MainActivity : AppCompatActivity() {
         if (currentPage == PAGE_AI) aiController?.onResume()
         if (currentPage == PAGE_SETTINGS) settingsController?.onResume()
         refreshStatus()
+        // 数据刷新后栏后内容可能已变：采样刷新一帧。
+        markBackdropDirty()
     }
 
     /**
-     * 点按/返回键/程序化切换（V5.9 自然高级过渡）：
-     * 方向感知交叉过渡——新页自切换方向轻入（淡入 + 28dp 位移 +
-     * 0.992 微缩放，280ms），旧页反向轻退（淡出 + 18dp 位移 +
-     * 0.996 微缩放，260ms），PathInterpolator(0.2,0,0,1) 自然缓动，
-     * 与胶囊透镜弹簧同步；两页短暂共存交叉，不闪白不跳动。
-     * 新页在透镜下方抬升一层接收触摸，胶囊 elevation 更高不受影响。
-     * 快速点按打断：代次递增使旧 endAction 过期，取消全部页面动画后
-     * 从当前 alpha/位移状态接管（半透明页被点回不跳变），最后一次为准。
+     * 点按/返回键/程序化切换（V7.0 fade-through 去重影）：
+     * 旧页 90ms 淡出到 0 并 GONE，新页延迟 60ms 后 160ms 淡入 +
+     * 方向位移 10dp（PathInterpolator(0.2,0,0,1)）。时序上新页开始
+     * 淡入时旧页已淡出约 2/3（缓动前快后慢，实际 alpha <15%），
+     * 任一时刻两页不会同时 >30% 不透明，文字不叠影。吸底操作栏
+     * （AI 页 llBottomBar）是页面子视图，随页 alpha 一同淡出，其
+     * 背后渐变遮罩见 [installBottomBarScrim]。
+     * 拖动 scrub 不走本路径（scrubPage 实时跟随保留），松手落定走
+     * applyExactPage 精确单页，同样不重影。
+     * 快速连点/中断接管：代次递增使旧 endAction 过期，取消全部页面
+     * 动画（含未开始的延迟淡入）后以当前 alpha 为起点重新编排；
+     * 目标页若已 >30% 显示（点回当前页且仅剩残留淡出页）只清残留
+     * 不重启淡入，避免无谓闪烁。最后一次为准，不残留半透明。
+     * 省电/移除动画降级：120ms 线性（旧 50ms 出 + 新延迟 30ms
+     * 70ms 入，无位移缩放），见 [degradedPageTransition]。
      * 数据刷新合并防抖 150ms，页面立即切换不增加可感知延迟。
      * 滑动松手确认/点按当前段：页面已到位只确认，不重复过渡。
      */
@@ -744,20 +1087,19 @@ class MainActivity : AppCompatActivity() {
         updateNavColors(index)
         navCapsule.setSelectedIndex(index)
         schedulePageDataRefresh(PAGE_TAP_REFRESH_DEBOUNCE_MS)
-        if (reducedMotion()) {
-            applyExactPage(index)
-            return
-        }
+        markBackdropDirty()
         val density = resources.displayMetrics.density
-        val interpolator = PathInterpolator(0.2f, 0f, 0f, 1f)
-        // 被打断接管：目标页若正半透明显示（刚被切走又点回），
-        // 从当前 alpha/位移/缩放继续，不重置到 0 造成闪烁跳变。
-        val toWasVisible = to.visibility == View.VISIBLE
-        val toStartAlpha = if (toWasVisible) to.alpha.coerceIn(0f, 1f) else 0f
-        val toStartTx = if (toWasVisible) to.translationX else direction * 28f * density
-        val toStartScale = if (toWasVisible) to.scaleX.coerceIn(0.98f, 1f) else 0.992f
-        // 其余可见页（正常点按只有旧页；scrub 收尾被打断后点按
-        // 可能有两页半透明共存）全部交叉淡出，不瞬隐不跳变。
+        val degraded = degradedPageTransition()
+        val outMs = if (degraded) 50L else 90L
+        val inDelayMs = if (degraded) 30L else 60L
+        val inMs = if (degraded) 70L else 160L
+        val interpolator: android.view.animation.Interpolator =
+            if (degraded) LinearInterpolator() else PathInterpolator(0.2f, 0f, 0f, 1f)
+        // 目标页已基本显示（>30%）：只淡出残留页、目标页补满，
+        // 不走延迟淡入，避免点回当前页时整页闪一下。
+        val toAlreadyShown = to.visibility == View.VISIBLE && to.alpha > 0.3f
+        // 其余可见页（正常点按只有旧页；中断接管时可能有两页半透明
+        // 共存）全部在 outMs 内淡出到 0 并 GONE。
         pageViews.forEachIndexed { i, view ->
             if (i == index) return@forEachIndexed
             if (view.visibility != View.VISIBLE) {
@@ -767,9 +1109,11 @@ class MainActivity : AppCompatActivity() {
             view.translationZ = 1f * density
             view.animate()
                 .alpha(0f)
-                .translationX(-direction * 18f * density)
-                .scaleX(0.996f).scaleY(0.996f)
-                .setDuration(260L)
+                .translationX(if (degraded) view.translationX else -direction * 8f * density)
+                .scaleX(if (degraded) view.scaleX else 0.996f)
+                .scaleY(if (degraded) view.scaleY else 0.996f)
+                .setStartDelay(0L)
+                .setDuration(outMs)
                 .setInterpolator(interpolator)
                 .withEndAction {
                     if (generation == pageTransitionGeneration && !isDestroyed) {
@@ -780,23 +1124,50 @@ class MainActivity : AppCompatActivity() {
                 .start()
         }
         to.visibility = View.VISIBLE
-        to.alpha = toStartAlpha
-        to.translationX = toStartTx
-        to.scaleX = toStartScale
-        to.scaleY = toStartScale
         to.translationZ = 2f * density
-        to.animate()
-            .alpha(1f)
-            .translationX(0f)
-            .scaleX(1f).scaleY(1f)
-            .setDuration(280L)
-            .setInterpolator(interpolator)
-            .withEndAction {
-                if (generation == pageTransitionGeneration && !isDestroyed) {
-                    resetPageTransform(to)
+        if (toAlreadyShown) {
+            to.animate()
+                .alpha(1f)
+                .translationX(0f)
+                .scaleX(1f).scaleY(1f)
+                .setStartDelay(0L)
+                .setDuration(inMs)
+                .setInterpolator(interpolator)
+                .withEndAction {
+                    if (generation == pageTransitionGeneration && !isDestroyed) {
+                        resetPageTransform(to)
+                        markBackdropDirty()
+                    }
                 }
+                .start()
+        } else {
+            // fade-through：起点 alpha 钳到 ≤30%（中断接管时目标页
+            // 可能正半透明，钳制保证与淡出中的旧页不同时 >30%），
+            // 延迟期间保持起点，旧页先退场新页再入场。
+            val startAlpha = if (to.alpha in 0f..0.3f && fromIndex != index) {
+                to.alpha
+            } else {
+                0f
             }
-            .start()
+            to.alpha = startAlpha
+            to.translationX = if (degraded) 0f else direction * 10f * density
+            to.scaleX = if (degraded) 1f else 0.992f
+            to.scaleY = to.scaleX
+            to.animate()
+                .alpha(1f)
+                .translationX(0f)
+                .scaleX(1f).scaleY(1f)
+                .setStartDelay(inDelayMs)
+                .setDuration(inMs)
+                .setInterpolator(interpolator)
+                .withEndAction {
+                    if (generation == pageTransitionGeneration && !isDestroyed) {
+                        resetPageTransform(to)
+                        markBackdropDirty()
+                    }
+                }
+                .start()
+        }
     }
 
     /** 导航色只更新新旧两段（缓存视图/颜色，滑动帧零分配）。 */
@@ -844,6 +1215,7 @@ class MainActivity : AppCompatActivity() {
             memoryController = MemoryLibraryController(this, root, showBackButton = false) { showPage(PAGE_HOME) }
             // 懒加载页 inflate 后立即按当前主题色换色。
             ThemeAccent.applyToTree(root, AppSettings.current.accentColor)
+            attachBackdropScrollWatchers(root)
         }.onFailure {
             memoryController = null
             findViewById<FrameLayout>(R.id.pageMemory).removeAllViews()
@@ -868,12 +1240,99 @@ class MainActivity : AppCompatActivity() {
                 this, root, showBackButton = false, deferKeyFill = true
             ) { showPage(PAGE_HOME) }
             ThemeAccent.applyToTree(root, AppSettings.current.accentColor)
+            attachBackdropScrollWatchers(root)
+            attachSeekBarGlassFx(root)
+            installBottomBarScrim(root)
         }.onFailure {
             aiController = null
             findViewById<FrameLayout>(R.id.pageAi).removeAllViews()
             AppState.lastError.value = "AI设置页面创建失败，请重试"
         }
         creatingAiPage = false
+    }
+
+    /**
+     * V7.0 吸底操作栏渐变遮罩：AI 页 llBottomBar 在布局流内（滚动区
+     * 不从其下穿过），故运行时把操作栏包进 FrameLayout，遮罩层位于
+     * 操作栏之后、向上探出 40dp 覆盖滚动区底部，渐变透明→背景色
+     * 85%（在操作栏顶边处达 85%），滚动内容接近操作栏时渐隐。
+     * 操作栏与遮罩同为页面子视图，切页 fade-through 时随页 alpha
+     * 一同淡出/淡入。不改布局文件与 View ID；控制器持有的
+     * llBottomBar 引用与 insets 监听不受包装影响。失败静默跳过，
+     * 操作栏保持原样可用。
+     */
+    private fun installBottomBarScrim(root: View) {
+        runCatching {
+            val bottomBar = root.findViewById<View>(R.id.llBottomBar) ?: return
+            val parent = bottomBar.parent as? ViewGroup ?: return
+            if (parent.getTag(R.id.navCapsule) == BACKDROP_WATCH_TAG) return
+            val index = parent.indexOfChild(bottomBar)
+            val density = resources.displayMetrics.density
+            val scrimHeightPx = (40f * density).toInt()
+            val bg = ContextCompat.getColor(this, R.color.bg_base)
+            val bg85 = Color.argb(
+                (0.85f * 255f).toInt(), Color.red(bg), Color.green(bg), Color.blue(bg)
+            )
+            val scrim = View(this).apply {
+                isClickable = false
+                isFocusable = false
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                background = GradientDrawable(
+                    GradientDrawable.Orientation.TOP_BOTTOM,
+                    intArrayOf(Color.TRANSPARENT, bg85, bg85)
+                ).apply {
+                    // 三停靠点位置：探出区顶 0 → 操作栏顶边 85% → 底保持。
+                    // setColors(colors, positions) 为 API29+；低版本均匀
+                    // 分布近似（中点达 85%，探出区内渐变更陡，可接受）。
+                    if (android.os.Build.VERSION.SDK_INT >=
+                        android.os.Build.VERSION_CODES.Q
+                    ) {
+                        // 位置在 onLayout 后按实际高度修正，见下方监听；
+                        // 此处先给均匀分布占位。
+                        setColors(
+                            intArrayOf(Color.TRANSPARENT, bg85, bg85),
+                            floatArrayOf(0f, 0.5f, 1f)
+                        )
+                    }
+                }
+            }
+            val wrapper = FrameLayout(this).apply {
+                clipChildren = false
+                clipToPadding = false
+                setTag(R.id.navCapsule, BACKDROP_WATCH_TAG)
+            }
+            val barParams = bottomBar.layoutParams
+            parent.removeViewAt(index)
+            wrapper.addView(
+                scrim,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT
+                ).apply { topMargin = -scrimHeightPx }
+            )
+            wrapper.addView(
+                bottomBar,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT
+                )
+            )
+            parent.addView(wrapper, index, barParams)
+            // 实际高度已知后修正渐变停靠点：85% 恰落在操作栏顶边。
+            if (android.os.Build.VERSION.SDK_INT >=
+                android.os.Build.VERSION_CODES.Q
+            ) {
+                wrapper.addOnLayoutChangeListener { _, _, top, _, bottom, _, _, _, _ ->
+                    val barH = (bottom - top).coerceAtLeast(1)
+                    val fraction = scrimHeightPx.toFloat() /
+                        (scrimHeightPx + barH).toFloat()
+                    (scrim.background as? GradientDrawable)?.setColors(
+                        intArrayOf(Color.TRANSPARENT, bg85, bg85),
+                        floatArrayOf(0f, fraction, 1f)
+                    )
+                }
+            }
+        }
     }
 
     /** 设置页控制器（随主布局 inflate，六页预加载的一部分）。 */
@@ -890,6 +1349,8 @@ class MainActivity : AppCompatActivity() {
     private fun applyCurrentTheme(accent: Int = AppSettings.current.accentColor) {
         if (!::pageViews.isInitialized) return
         ThemeAccent.applyToTree(findViewById(R.id.rootFrame), accent)
+        // 主题色变化后栏后像素已变（色相拖动高频，节流合并）。
+        markBackdropDirty(throttle = true)
         navAccentColor = accent
         navColoredIndex = -1
         updateNavColors(currentPage)
@@ -901,10 +1362,17 @@ class MainActivity : AppCompatActivity() {
      * 语速/音调由 SpeechManager 朗读前同步，悬浮窗由其服务订阅。
      */
     private fun observeSettings() {
+        var lastGlassMode = AppSettings.current.glassMode
         lifecycleScope.launch {
             AppSettings.settings.collect { settings ->
                 if (::navCapsule.isInitialized) {
                     navCapsule.hapticsEnabled = settings.hapticsEnabled
+                }
+                // 玻璃档位变化：背景采样与自适应亮度立即按新档位刷新
+                // （关闭档位采样函数会把叠白归零）。
+                if (settings.glassMode != lastGlassMode) {
+                    lastGlassMode = settings.glassMode
+                    markBackdropDirty()
                 }
                 if (settings.keepScreenOn) {
                     window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -1314,6 +1782,7 @@ class MainActivity : AppCompatActivity() {
             findViewById<View>(R.id.rootScroll)?.let { scroll ->
                 scroll.setOnScrollChangeListener { _, _, scrollY, _, _ ->
                     image.translationY = (scrollY * 0.04f).coerceIn(-12f, 12f)
+                    markBackdropDirty(throttle = true)
                 }
             }
         }
@@ -1733,6 +2202,21 @@ class MainActivity : AppCompatActivity() {
 
         /** 点按切页数据刷新合并窗口：只延后重活，页面立即切换。 */
         private const val PAGE_TAP_REFRESH_DEBOUNCE_MS = 150L
+
+        /** V7.0 背景采样扩边（dp，钳到胶囊 bounds 内）。 */
+        private const val BACKDROP_EXPAND_DP = 32f
+
+        /** V7.0 背景降采样倍率（0.5x）。 */
+        private const val BACKDROP_DOWNSAMPLE = 0.5f
+
+        /** V7.0 亮度采样间隔 / 背景失效节流窗口（ms）。 */
+        private const val BACKDROP_SAMPLE_INTERVAL_MS = 120L
+
+        /** V7.0 亮背景自适应叠白上限（18%）。 */
+        private const val BACKDROP_TINT_MAX_ALPHA = 0.18f
+
+        /** 滚动/滑杆监听防重挂标记（tag 值）。 */
+        private const val BACKDROP_WATCH_TAG = "backdrop_watch"
         /** 工具页快速翻译输入上限（字），防超长文本拖慢/超 AI 额度。 */
         private const val QUICK_TEXT_MAX_LENGTH = 1000
         private const val PREFS_MAIN_UI = "main_ui"

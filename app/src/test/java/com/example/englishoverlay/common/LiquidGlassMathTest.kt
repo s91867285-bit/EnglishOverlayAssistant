@@ -6,7 +6,7 @@ import org.junit.Test
 import kotlin.math.abs
 import kotlin.math.sqrt
 
-/** V6.9 液态玻璃 2.0：SDF/弯曲因子/弹簧纯数学验证。 */
+/** V7.0 液态玻璃：SDF/三次方弯曲/弹簧/形变/橡皮筋/滞回/投影/档位纯数学验证。 */
 class LiquidGlassMathTest {
 
     @Test
@@ -25,12 +25,13 @@ class LiquidGlassMathTest {
     }
 
     @Test
-    fun bendFactor_edgeFull_deepInsideZero_monotonic() {
-        val band = 26f
+    fun bendFactor_cubicDecay_edgeFull_centerZero() {
+        val band = 16f
         assertEquals(1f, LiquidGlassMath.bendFactor(0f, band), 0.001f)
         assertEquals(0f, LiquidGlassMath.bendFactor(-band, band), 0.001f)
         assertEquals(0f, LiquidGlassMath.bendFactor(-band * 2, band), 0.001f)
-        assertEquals(0.5f, LiquidGlassMath.bendFactor(-band / 2, band), 0.001f)
+        // 三次方衰减：带宽一半处 t=0.5 -> 0.125（中心不偏移、弯折集中边缘）
+        assertEquals(0.125f, LiquidGlassMath.bendFactor(-band / 2, band), 0.001f)
         var previous = 0f
         var d = -band
         while (d <= 0f) {
@@ -42,10 +43,10 @@ class LiquidGlassMathTest {
     }
 
     @Test
-    fun dampingCoefficient_matchesVideoParams() {
-        // k=300、ζ=0.5 -> c=2*0.5*sqrt(300)
+    fun dampingCoefficient_matchesSettingsDefaults() {
+        // k=380、ζ=0.72 -> c=2*0.72*sqrt(380)
         assertEquals(
-            sqrt(300f),
+            2f * 0.72f * sqrt(380f),
             LiquidGlassMath.dampingCoefficient(
                 LiquidGlassTuning.SPRING_STIFFNESS,
                 LiquidGlassTuning.SPRING_DAMPING_RATIO
@@ -55,47 +56,134 @@ class LiquidGlassMathTest {
     }
 
     @Test
-    fun spring_overshootsAndSettles_atVideoParams() {
-        // 按下 1.0 -> 0.94，ζ=0.5 应过冲到 0.94 以下再回稳
+    fun spring_clickOvershootUnder6Percent_andSettles() {
+        // 点击切换：0 -> 1 步阶，ζ=0.72 过冲应 <6% 且落定
         val out = FloatArray(2)
-        var x = 1f
+        var x = 0f
         var v = 0f
-        var minX = 1f
+        var maxX = 0f
         repeat(240) { // 4 秒 @60fps
             LiquidGlassMath.springStep(
-                x, v, 0.94f,
+                x, v, 1f,
                 LiquidGlassTuning.SPRING_STIFFNESS,
                 LiquidGlassTuning.SPRING_DAMPING_RATIO,
                 1f / 60f, out
             )
             x = out[0]
             v = out[1]
-            if (x < minX) minX = x
+            if (x > maxX) maxX = x
         }
-        assertTrue("应过冲: minX=$minX", minX < 0.94f)
-        assertTrue("应落定: x=$x v=$v", abs(x - 0.94f) < 0.001f && abs(v) < 0.01f)
+        assertTrue("轻过冲: maxX=$maxX", maxX > 1f)
+        assertTrue("过冲<6%: maxX=$maxX", maxX < 1.06f)
+        assertTrue("应落定: x=$x v=$v", abs(x - 1f) < 0.001f && abs(v) < 0.01f)
     }
 
     @Test
-    fun spring_nonUniformDamping_xSettlesBeforeY() {
-        // ζx=0.6 比 ζy=0.7 衰减慢（过冲更大），两者最终都落定
-        fun simulate(zeta: Float): Float {
+    fun spring_pressLiftAndRelease_settle() {
+        fun simulate(target: Float, k: Float, zeta: Float, from: Float): Float {
             val out = FloatArray(2)
-            var x = 1f
+            var x = from
             var v = 0f
-            var minX = 1f
             repeat(240) {
-                LiquidGlassMath.springStep(
-                    x, v, 0.94f, LiquidGlassTuning.SPRING_STIFFNESS, zeta, 1f / 60f, out)
+                LiquidGlassMath.springStep(x, v, target, k, zeta, 1f / 60f, out)
                 x = out[0]
                 v = out[1]
-                if (x < minX) minX = x
             }
-            assertTrue(abs(x - 0.94f) < 0.001f)
-            return minX
+            return x
         }
-        val minX = simulate(LiquidGlassTuning.DEFORM_DAMPING_X)
-        val minY = simulate(LiquidGlassTuning.DEFORM_DAMPING_Y)
-        assertTrue("横向过冲应大于纵向: $minX vs $minY", minX < minY)
+        // 按下抬起 1 -> 1.14（k=500/ζ=0.6）
+        assertEquals(
+            1.14f,
+            simulate(
+                LiquidGlassTuning.PRESS_LIFT_SCALE,
+                LiquidGlassTuning.PRESS_LIFT_STIFFNESS,
+                LiquidGlassTuning.PRESS_LIFT_DAMPING, 1f
+            ),
+            0.001f
+        )
+        // 松开回落 1.14 -> 1（k=350/ζ=0.55）
+        assertEquals(
+            1f,
+            simulate(
+                1f,
+                LiquidGlassTuning.PRESS_RELEASE_STIFFNESS,
+                LiquidGlassTuning.PRESS_RELEASE_DAMPING, 1.14f
+            ),
+            0.001f
+        )
+    }
+
+    @Test
+    fun velocityStretch_clampedAndVolumeConserved() {
+        val vMax = 1600f
+        assertEquals(1f, LiquidGlassMath.velocityStretch(0f, vMax), 0.001f)
+        assertEquals(1.11f, LiquidGlassMath.velocityStretch(vMax * 0.11f, vMax), 0.001f)
+        // 规格公式 clamp(|v|/vMax,0,0.22)：半速已饱和到 1.22
+        assertEquals(1.22f, LiquidGlassMath.velocityStretch(vMax / 2, vMax), 0.001f)
+        assertEquals(1.22f, LiquidGlassMath.velocityStretch(vMax, vMax), 0.001f)
+        // 超速钳制 0.22，负速度取绝对值
+        assertEquals(1.22f, LiquidGlassMath.velocityStretch(-vMax * 3, vMax), 0.001f)
+        // 体积守恒：scaleX * scaleY = 1
+        val sx = LiquidGlassMath.velocityStretch(vMax, vMax)
+        assertEquals(1f, sx * LiquidGlassMath.volumeScaleY(sx), 0.001f)
+    }
+
+    @Test
+    fun rubberBand_insideOneToOne_outside055() {
+        assertEquals(50f, LiquidGlassMath.rubberBand(50f, 0f, 100f), 0.001f)
+        assertEquals(0f, LiquidGlassMath.rubberBand(0f, 0f, 100f), 0.001f)
+        // 越界 20 只跟随 11
+        assertEquals(111f, LiquidGlassMath.rubberBand(120f, 0f, 100f), 0.001f)
+        assertEquals(-11f, LiquidGlassMath.rubberBand(-20f, 0f, 100f), 0.001f)
+    }
+
+    @Test
+    fun hysteresis_switchesOnlyBeyondBoundaryPlus10Percent() {
+        // 当前段 1：位置 1.55（越界 5%）不切，1.61（越界 11%）切到 2
+        assertEquals(1, LiquidGlassMath.hysteresisIndex(1.55f, 1, 6))
+        assertEquals(2, LiquidGlassMath.hysteresisIndex(1.61f, 1, 6))
+        // 回退同理：0.45 不切，0.39 切到 0
+        assertEquals(1, LiquidGlassMath.hysteresisIndex(0.45f, 1, 6))
+        assertEquals(0, LiquidGlassMath.hysteresisIndex(0.39f, 1, 6))
+        // 快速跨多段逐段推进，两端钳制
+        assertEquals(5, LiquidGlassMath.hysteresisIndex(5f, 0, 6))
+        assertEquals(0, LiquidGlassMath.hysteresisIndex(0f, 5, 6))
+        assertEquals(-1, LiquidGlassMath.hysteresisIndex(0f, 0, 0))
+    }
+
+    @Test
+    fun projectedIndex_positionPlusVelocity() {
+        val centers = floatArrayOf(0f, 100f, 200f, 300f)
+        // 静止松手：位置选段
+        assertEquals(1, LiquidGlassMath.projectedIndex(110f, 0f, centers))
+        // 快速右甩：110 + 1000*0.14=250 -> 第 2/3 段之间取近者（等距取先到）
+        assertEquals(2, LiquidGlassMath.projectedIndex(110f, 1000f, centers))
+        // 快速左甩回第 0 段
+        assertEquals(0, LiquidGlassMath.projectedIndex(110f, -1000f, centers))
+        // 投影越界钳到端段
+        assertEquals(3, LiquidGlassMath.projectedIndex(290f, 5000f, centers))
+        assertEquals(-1, LiquidGlassMath.projectedIndex(0f, 0f, FloatArray(0)))
+    }
+
+    @Test
+    fun glassTier_threeTiersAndDowngrade() {
+        // 自动/完整：33+ 完整，31-32 简化，<31 兜底
+        assertEquals(GlassTier.FULL, LiquidGlassMath.glassTier(0, 35, false, false, false))
+        assertEquals(GlassTier.FULL, LiquidGlassMath.glassTier(1, 33, false, false, false))
+        assertEquals(GlassTier.SIMPLIFIED, LiquidGlassMath.glassTier(0, 32, false, false, false))
+        assertEquals(GlassTier.SIMPLIFIED, LiquidGlassMath.glassTier(1, 31, false, false, false))
+        assertEquals(GlassTier.FALLBACK, LiquidGlassMath.glassTier(0, 30, false, false, false))
+        // 简化档强制简化（API 足够时），<31 兜底
+        assertEquals(GlassTier.SIMPLIFIED, LiquidGlassMath.glassTier(2, 35, false, false, false))
+        assertEquals(GlassTier.FALLBACK, LiquidGlassMath.glassTier(2, 30, false, false, false))
+        // 关闭/省电恒兜底
+        assertEquals(GlassTier.FALLBACK, LiquidGlassMath.glassTier(3, 35, false, false, false))
+        assertEquals(GlassTier.FALLBACK, LiquidGlassMath.glassTier(0, 35, true, false, false))
+        // shader 失败降简化；连续掉帧自动降一档
+        assertEquals(GlassTier.SIMPLIFIED, LiquidGlassMath.glassTier(0, 35, false, true, false))
+        assertEquals(GlassTier.SIMPLIFIED, LiquidGlassMath.glassTier(0, 35, false, false, true))
+        assertEquals(GlassTier.FALLBACK, LiquidGlassMath.glassTier(2, 35, false, false, true))
+        assertTrue(LiquidGlassMath.shouldAutoDowngrade(LiquidGlassTuning.SLOW_FRAME_LIMIT))
+        assertTrue(!LiquidGlassMath.shouldAutoDowngrade(LiquidGlassTuning.SLOW_FRAME_LIMIT - 1))
     }
 }

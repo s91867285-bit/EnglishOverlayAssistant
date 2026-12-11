@@ -51,7 +51,27 @@ data class Settings(
     /** 启动时默认进入记忆模式。 */
     val defaultMemoryMode: Boolean = false,
     /** 屏幕常亮：应用内窗口与悬浮窗面板展开时保持不熄。 */
-    val keepScreenOn: Boolean = false
+    val keepScreenOn: Boolean = false,
+    /** 玻璃效果档位：0 自动 / 1 完整 / 2 简化 / 3 关闭（兜底）。 */
+    val glassMode: Int = 0,
+    /** 折射强度 dp（0–24，底部栏基准，滑块 ×1.5）。 */
+    val glassRefractionDp: Float = 12f,
+    /** 折射边缘带宽 dp（6–32，底部栏基准，滑块约 20）。 */
+    val glassEdgeBandDp: Float = 16f,
+    /** 底部栏背景模糊强度 dp（0–20，滑块近乎不糊）。 */
+    val glassBlurDp: Float = 10f,
+    /** 色散量 dp（0–0.8，约 1px 上限，不彩虹）。 */
+    val glassDispersionDp: Float = 0.35f,
+    /** 玻璃色调不透明度（0–0.30，深色叠白比例）。 */
+    val glassTintOpacity: Float = 0.07f,
+    /** 高光边强度倍率（0–2）。 */
+    val glassRimStrength: Float = 1.0f,
+    /** 滑块中心放大倍率（1.0–1.16）。 */
+    val glassMagnify: Float = 1.08f,
+    /** 滑块弹簧刚度（120–700）。 */
+    val glassSpringStiffness: Float = 380f,
+    /** 滑块弹簧阻尼比（0.35–1.0）。 */
+    val glassSpringDamping: Float = 0.72f
 ) {
     /** 钳制全部字段到合法范围；颜色强制不透明。 */
     fun sanitized(): Settings = copy(
@@ -67,7 +87,17 @@ data class Settings(
         panelOpacity = panelOpacity.coerceIn(0.60f, 1.0f),
         speechRate = speechRate.coerceIn(0.5f, 2.0f),
         speechPitch = speechPitch.coerceIn(0.5f, 2.0f),
-        ocrIntervalMs = ocrIntervalMs.coerceIn(800, 4000)
+        ocrIntervalMs = ocrIntervalMs.coerceIn(800, 4000),
+        glassMode = glassMode.coerceIn(0, 3),
+        glassRefractionDp = glassRefractionDp.coerceIn(0f, 24f),
+        glassEdgeBandDp = glassEdgeBandDp.coerceIn(6f, 32f),
+        glassBlurDp = glassBlurDp.coerceIn(0f, 20f),
+        glassDispersionDp = glassDispersionDp.coerceIn(0f, 0.8f),
+        glassTintOpacity = glassTintOpacity.coerceIn(0f, 0.30f),
+        glassRimStrength = glassRimStrength.coerceIn(0f, 2f),
+        glassMagnify = glassMagnify.coerceIn(1.0f, 1.16f),
+        glassSpringStiffness = glassSpringStiffness.coerceIn(120f, 700f),
+        glassSpringDamping = glassSpringDamping.coerceIn(0.35f, 1.0f)
     )
 
     /** 悬浮窗实际生效的强调色：跟随时取应用色，否则取独立色。 */
@@ -150,6 +180,23 @@ object AppSettings {
         )
     }
 
+    /** 只恢复玻璃效果相关字段，其余设置保留。 */
+    fun resetGlass() = update { current ->
+        val d = Settings.DEFAULT
+        current.copy(
+            glassMode = d.glassMode,
+            glassRefractionDp = d.glassRefractionDp,
+            glassEdgeBandDp = d.glassEdgeBandDp,
+            glassBlurDp = d.glassBlurDp,
+            glassDispersionDp = d.glassDispersionDp,
+            glassTintOpacity = d.glassTintOpacity,
+            glassRimStrength = d.glassRimStrength,
+            glassMagnify = d.glassMagnify,
+            glassSpringStiffness = d.glassSpringStiffness,
+            glassSpringDamping = d.glassSpringDamping
+        )
+    }
+
     private fun readFrom(p: SharedPreferences): Settings {
         val d = Settings.DEFAULT
         return Settings(
@@ -171,7 +218,17 @@ object AppSettings {
             hapticsEnabled = p.getBoolean(KEY_HAPTICS, d.hapticsEnabled),
             autoExpandPanel = p.getBoolean(KEY_AUTO_EXPAND, d.autoExpandPanel),
             defaultMemoryMode = p.getBoolean(KEY_DEFAULT_MEMORY, d.defaultMemoryMode),
-            keepScreenOn = p.getBoolean(KEY_KEEP_SCREEN_ON, d.keepScreenOn)
+            keepScreenOn = p.getBoolean(KEY_KEEP_SCREEN_ON, d.keepScreenOn),
+            glassMode = p.getInt(KEY_GLASS_MODE, d.glassMode),
+            glassRefractionDp = p.getFloat(KEY_GLASS_REFRACTION, d.glassRefractionDp),
+            glassEdgeBandDp = p.getFloat(KEY_GLASS_EDGE_BAND, d.glassEdgeBandDp),
+            glassBlurDp = p.getFloat(KEY_GLASS_BLUR, d.glassBlurDp),
+            glassDispersionDp = p.getFloat(KEY_GLASS_DISPERSION, d.glassDispersionDp),
+            glassTintOpacity = p.getFloat(KEY_GLASS_TINT, d.glassTintOpacity),
+            glassRimStrength = p.getFloat(KEY_GLASS_RIM, d.glassRimStrength),
+            glassMagnify = p.getFloat(KEY_GLASS_MAGNIFY, d.glassMagnify),
+            glassSpringStiffness = p.getFloat(KEY_GLASS_STIFFNESS, d.glassSpringStiffness),
+            glassSpringDamping = p.getFloat(KEY_GLASS_DAMPING, d.glassSpringDamping)
         )
     }
 
@@ -196,6 +253,16 @@ object AppSettings {
             .putBoolean(KEY_AUTO_EXPAND, s.autoExpandPanel)
             .putBoolean(KEY_DEFAULT_MEMORY, s.defaultMemoryMode)
             .putBoolean(KEY_KEEP_SCREEN_ON, s.keepScreenOn)
+            .putInt(KEY_GLASS_MODE, s.glassMode)
+            .putFloat(KEY_GLASS_REFRACTION, s.glassRefractionDp)
+            .putFloat(KEY_GLASS_EDGE_BAND, s.glassEdgeBandDp)
+            .putFloat(KEY_GLASS_BLUR, s.glassBlurDp)
+            .putFloat(KEY_GLASS_DISPERSION, s.glassDispersionDp)
+            .putFloat(KEY_GLASS_TINT, s.glassTintOpacity)
+            .putFloat(KEY_GLASS_RIM, s.glassRimStrength)
+            .putFloat(KEY_GLASS_MAGNIFY, s.glassMagnify)
+            .putFloat(KEY_GLASS_STIFFNESS, s.glassSpringStiffness)
+            .putFloat(KEY_GLASS_DAMPING, s.glassSpringDamping)
             .apply()
     }
 
@@ -218,4 +285,14 @@ object AppSettings {
     private const val KEY_AUTO_EXPAND = "auto_expand_panel"
     private const val KEY_DEFAULT_MEMORY = "default_memory_mode"
     private const val KEY_KEEP_SCREEN_ON = "keep_screen_on"
+    private const val KEY_GLASS_MODE = "glass_mode"
+    private const val KEY_GLASS_REFRACTION = "glass_refraction_dp"
+    private const val KEY_GLASS_EDGE_BAND = "glass_edge_band_dp"
+    private const val KEY_GLASS_BLUR = "glass_blur_dp"
+    private const val KEY_GLASS_DISPERSION = "glass_dispersion_dp"
+    private const val KEY_GLASS_TINT = "glass_tint_opacity"
+    private const val KEY_GLASS_RIM = "glass_rim_strength"
+    private const val KEY_GLASS_MAGNIFY = "glass_magnify"
+    private const val KEY_GLASS_STIFFNESS = "glass_spring_stiffness"
+    private const val KEY_GLASS_DAMPING = "glass_spring_damping"
 }

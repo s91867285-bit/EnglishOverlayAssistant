@@ -7,8 +7,8 @@ import android.view.MotionEvent
 import android.view.View
 
 /**
- * 深夜词典按下反馈：scale 0.98 液态弹簧（V6.9：k=300、非等比
- * ζx=0.6/ζy=0.7，松手过冲回弹，见 [springPressTo]）+ accent_soft
+ * 深夜词典按下反馈：scale 0.98 液态弹簧（V7.0：刚度/阻尼读
+ * 设置 glassSpring*，松手过冲回弹，见 [springPressTo]）+ accent_soft
  * 提亮层。触摸监听返回 false，不拦截点击/长按等原有逻辑。
  * [cornerRadiusDp] 为提亮层圆角，与目标背景圆角对齐。
  */

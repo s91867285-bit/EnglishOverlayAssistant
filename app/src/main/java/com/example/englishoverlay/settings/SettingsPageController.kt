@@ -2,8 +2,19 @@ package com.example.englishoverlay.settings
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.PixelFormat
+import android.graphics.RectF
+import android.graphics.Shader
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.os.Build
+import android.os.SystemClock
+import android.view.Choreographer
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.View
@@ -33,8 +44,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 /**
- * 设置页控制器（底部胶囊内嵌页）：效果预览 / 颜色 / 外观 / 排版 / 朗读与识别 /
- * 其他 / 操作，结构照「系统键盘美化」设置页（分组小标题、数值滑杆行、
+ * 设置页控制器（底部胶囊内嵌页）：效果预览 / 玻璃效果 / 颜色 / 外观 / 排版 /
+ * 朗读与识别 / 其他 / 操作，结构照「系统键盘美化」设置页（分组小标题、数值滑杆行、
  * 开关行、色值输入框、恢复默认行），保留深夜词典深色。
  *
  * 全部控件真存取 [AppSettings]：改动即持久化并发流，本页订阅流回填 UI，
@@ -102,8 +113,16 @@ class SettingsPageController(
     private val tvPreviewSecond: TextView = root.findViewById(R.id.tvPreviewSecond)
     private val tvPreviewCapsule: TextView = root.findViewById(R.id.tvPreviewCapsule)
     private val tvPreviewMeta: TextView = root.findViewById(R.id.tvPreviewMeta)
+    private val glassPreviewCanvas: View = root.findViewById(R.id.glassPreviewCanvas)
+    private val tvGlassPreviewMode: TextView = root.findViewById(R.id.tvGlassPreviewMode)
+    private val tvGlassPreviewMeta: TextView = root.findViewById(R.id.tvGlassPreviewMeta)
+    private val tvGlassModeValue: TextView = root.findViewById(R.id.tvGlassModeValue)
+    private val tvGlassModeDesc: TextView = root.findViewById(R.id.tvGlassModeDesc)
+    private val glassPreview = GlassPreviewDrawable(activity.resources.displayMetrics.density)
+    private var springPreviewCallback: Choreographer.FrameCallback? = null
 
     init {
+        setupGlassPreview()
         setupAccentPresets()
         setupHueSlider()
         setupOverlayPresets()
@@ -131,6 +150,8 @@ class SettingsPageController(
 
     fun onDestroy() {
         destroyed = true
+        springPreviewCallback?.let { Choreographer.getInstance().removeFrameCallback(it) }
+        springPreviewCallback = null
         collectJob?.cancel()
         collectJob = null
     }
@@ -384,6 +405,115 @@ class SettingsPageController(
             "${(settings.panelOpacity * 100).roundToInt()}%\n" +
             "应用色 ${hexText(settings.accentColor)} · 悬浮窗色 ${hexText(overlayAccent)}" +
             if (settings.overlayFollowApp) "（跟随）" else "（独立）"
+        refreshGlassPreview(settings)
+    }
+
+    // ------------------------------------------------------------------
+    // 玻璃效果预览（顶部预览卡内，仅预览不可拨动，参数实时跟随）
+    // ------------------------------------------------------------------
+
+    private fun setupGlassPreview() {
+        glassPreviewCanvas.tag = ThemeAccent.TAG_SKIP
+        glassPreviewCanvas.background = glassPreview
+        glassPreviewCanvas.isClickable = false
+        glassPreviewCanvas.isFocusable = false
+        glassPreviewCanvas.contentDescription = "玻璃效果预览，仅预览不可拨动"
+        glassPreviewCanvas.setOnTouchListener { _, _ -> true }
+    }
+
+    /** 本机实际生效档位：完整需 API 33+ 真折射，低版本自动/完整都降简化。 */
+    private fun effectiveGlassMode(settings: Settings): Int = when (settings.glassMode) {
+        3 -> 3
+        2 -> 2
+        else -> if (Build.VERSION.SDK_INT >= 33) 1 else 2
+    }
+
+    private fun glassModeName(mode: Int): String = when (mode) {
+        1 -> "完整"
+        2 -> "简化"
+        3 -> "关闭"
+        else -> "自动"
+    }
+
+    private fun refreshGlassPreview(settings: Settings) {
+        val effective = effectiveGlassMode(settings)
+        glassPreview.update(settings, settings.accentColor, effective)
+        glassPreviewCanvas.invalidate()
+        val androidVer = Build.VERSION.RELEASE ?: Build.VERSION.SDK_INT.toString()
+        tvGlassPreviewMode.text = if (settings.glassMode == effective) {
+            glassModeName(effective)
+        } else {
+            "${glassModeName(settings.glassMode)}→${glassModeName(effective)}"
+        }
+        tvGlassModeValue.text = tvGlassPreviewMode.text
+        tvGlassModeDesc.text = when (settings.glassMode) {
+            1 -> if (effective == 1) {
+                "真折射＋色散＋高光边（本机 Android $androidVer，支持）"
+            } else {
+                "真折射需 Android 13（API 33）+，本机 Android $androidVer 实际降为简化"
+            }
+            2 -> "半透明＋高光边，无折射，省电"
+            3 -> "88% 不透明纯色兜底，无玻璃效果"
+            else -> if (effective == 1) {
+                "按系统自动选：本机 Android $androidVer 用完整"
+            } else {
+                "按系统自动选：本机 Android $androidVer 低于 13，用简化"
+            }
+        }
+        tvGlassPreviewMeta.text = when (effective) {
+            3 -> "关闭档：88% 不透明纯色，无折射/模糊/高光边；下方参数仍保存，切回后生效"
+            2 -> "简化档：无折射示意（条纹不弯折）；色调 " +
+                "${(settings.glassTintOpacity * 100).roundToInt()}% · 高光边 " +
+                String.format(Locale.US, "%.1f×", settings.glassRimStrength) +
+                " · 放大 " + String.format(Locale.US, "%.2f×", settings.glassMagnify) +
+                " · 弹簧 ${settings.glassSpringStiffness.roundToInt()}/" +
+                String.format(Locale.US, "%.2f", settings.glassSpringDamping)
+            else -> "完整档示意：折射 " +
+                String.format(Locale.US, "%.1f", settings.glassRefractionDp) +
+                "dp · 边缘带 ${settings.glassEdgeBandDp.roundToInt()}dp · 模糊 " +
+                String.format(Locale.US, "%.1f", settings.glassBlurDp) +
+                "dp · 色散 " + String.format(Locale.US, "%.2f", settings.glassDispersionDp) +
+                "dp · 色调 ${(settings.glassTintOpacity * 100).roundToInt()}% · 高光边 " +
+                String.format(Locale.US, "%.1f×", settings.glassRimStrength) +
+                " · 放大 " + String.format(Locale.US, "%.2f×", settings.glassMagnify) +
+                " · 弹簧 ${settings.glassSpringStiffness.roundToInt()}/" +
+                String.format(Locale.US, "%.2f", settings.glassSpringDamping) +
+                "（条纹弯折为参数示意，非真实背景折射）"
+        }
+    }
+
+    /**
+     * 拖弹簧刚度/阻尼时让预览透镜做一次阻尼振荡示意（解析解，时间放慢
+     * 便于看清；仅预览动画，不拨动真滑块）。新拖动打断旧动画。
+     */
+    private fun playSpringPreview() {
+        springPreviewCallback?.let { Choreographer.getInstance().removeFrameCallback(it) }
+        val settings = AppSettings.current
+        val omega = kotlin.math.sqrt(settings.glassSpringStiffness.toDouble())
+        val zeta = settings.glassSpringDamping.toDouble()
+        val startMs = SystemClock.uptimeMillis()
+        lateinit var callback: Choreographer.FrameCallback
+        callback = Choreographer.FrameCallback {
+            if (destroyed) return@FrameCallback
+            // 时间放慢 2.5 倍示意；振幅 14dp。
+            val t = (SystemClock.uptimeMillis() - startMs) / 1000.0 / 2.5
+            val decay = kotlin.math.exp(-zeta * omega * t)
+            glassPreview.springOffsetDp = if (decay < 0.01) {
+                0f
+            } else {
+                (14.0 * decay * kotlin.math.cos(
+                    omega * kotlin.math.sqrt(1.0 - zeta * zeta) * t
+                )).toFloat()
+            }
+            glassPreviewCanvas.invalidate()
+            if (decay >= 0.01) {
+                Choreographer.getInstance().postFrameCallback(callback)
+            } else {
+                springPreviewCallback = null
+            }
+        }
+        springPreviewCallback = callback
+        Choreographer.getInstance().postFrameCallback(callback)
     }
 
     // ------------------------------------------------------------------
@@ -412,6 +542,58 @@ class SettingsPageController(
     }
 
     private fun setupSliders() {
+        // 玻璃效果（步进与 XML max 对应，拖动即写 AppSettings 并发流回填）
+        bindSlider(
+            R.id.seekGlassRefraction, R.id.tvGlassRefractionValue,
+            toProgress = { (it.glassRefractionDp * 2).roundToInt() },
+            format = { String.format(Locale.US, "%.1fdp", it.glassRefractionDp) }
+        ) { p -> AppSettings.update { it.copy(glassRefractionDp = p / 2f) } }
+        bindSlider(
+            R.id.seekGlassEdgeBand, R.id.tvGlassEdgeBandValue,
+            toProgress = { it.glassEdgeBandDp.roundToInt() - 6 },
+            format = { "${it.glassEdgeBandDp.roundToInt()}dp" }
+        ) { p -> AppSettings.update { it.copy(glassEdgeBandDp = (p + 6).toFloat()) } }
+        bindSlider(
+            R.id.seekGlassBlur, R.id.tvGlassBlurValue,
+            toProgress = { (it.glassBlurDp * 2).roundToInt() },
+            format = { String.format(Locale.US, "%.1fdp", it.glassBlurDp) }
+        ) { p -> AppSettings.update { it.copy(glassBlurDp = p / 2f) } }
+        bindSlider(
+            R.id.seekGlassDispersion, R.id.tvGlassDispersionValue,
+            toProgress = { (it.glassDispersionDp / 0.05f).roundToInt() },
+            format = { String.format(Locale.US, "%.2fdp", it.glassDispersionDp) }
+        ) { p -> AppSettings.update { it.copy(glassDispersionDp = p * 0.05f) } }
+        bindSlider(
+            R.id.seekGlassTint, R.id.tvGlassTintValue,
+            toProgress = { (it.glassTintOpacity * 100).roundToInt() },
+            format = { "${(it.glassTintOpacity * 100).roundToInt()}%" }
+        ) { p -> AppSettings.update { it.copy(glassTintOpacity = p / 100f) } }
+        bindSlider(
+            R.id.seekGlassRim, R.id.tvGlassRimValue,
+            toProgress = { (it.glassRimStrength * 10).roundToInt() },
+            format = { String.format(Locale.US, "%.1f×", it.glassRimStrength) }
+        ) { p -> AppSettings.update { it.copy(glassRimStrength = p / 10f) } }
+        bindSlider(
+            R.id.seekGlassMagnify, R.id.tvGlassMagnifyValue,
+            toProgress = { ((it.glassMagnify - 1f) * 100).roundToInt() },
+            format = { String.format(Locale.US, "%.2f×", it.glassMagnify) }
+        ) { p -> AppSettings.update { it.copy(glassMagnify = 1f + p / 100f) } }
+        bindSlider(
+            R.id.seekGlassStiffness, R.id.tvGlassStiffnessValue,
+            toProgress = { ((it.glassSpringStiffness - 120f) / 10f).roundToInt() },
+            format = { "${it.glassSpringStiffness.roundToInt()}" }
+        ) { p ->
+            AppSettings.update { it.copy(glassSpringStiffness = 120f + p * 10f) }
+            playSpringPreview()
+        }
+        bindSlider(
+            R.id.seekGlassDamping, R.id.tvGlassDampingValue,
+            toProgress = { ((it.glassSpringDamping - 0.35f) * 100).roundToInt() },
+            format = { String.format(Locale.US, "%.2f", it.glassSpringDamping) }
+        ) { p ->
+            AppSettings.update { it.copy(glassSpringDamping = 0.35f + p / 100f) }
+            playSpringPreview()
+        }
         // 悬浮窗外观
         bindSlider(
             R.id.seekBallSize, R.id.tvBallSizeValue,
@@ -537,6 +719,13 @@ class SettingsPageController(
 
     private fun setupChips() {
         bindChips(
+            listOf(
+                R.id.chipGlassModeAuto, R.id.chipGlassModeFull,
+                R.id.chipGlassModeSimple, R.id.chipGlassModeOff
+            ),
+            get = { it.glassMode }
+        ) { index -> AppSettings.update { it.copy(glassMode = index) } }
+        bindChips(
             listOf(R.id.chipLayoutSingle, R.id.chipLayoutTwoRows, R.id.chipLayoutCompact),
             get = { it.buttonLayout }
         ) { index -> AppSettings.update { it.copy(buttonLayout = index) } }
@@ -557,6 +746,16 @@ class SettingsPageController(
                 haptic(it)
                 applyAccent(Settings.DEFAULT_ACCENT)
                 toast("已恢复默认黄铜")
+            }
+        }
+        root.findViewById<Button>(R.id.btnResetGlass).apply {
+            applyPressFeedback(cornerRadiusDp = 14f)
+            setOnClickListener {
+                haptic(it)
+                AppSettings.resetGlass()
+                // 已是默认时 update 不发流，显式回填保证本分区控件刷新。
+                refresh(AppSettings.current)
+                toast("玻璃效果已恢复默认")
             }
         }
         root.findViewById<Button>(R.id.btnResetOverlay).apply {
@@ -593,7 +792,7 @@ class SettingsPageController(
     private fun confirmResetAll() {
         val dialog = AlertDialog.Builder(activity)
             .setTitle("恢复全部默认")
-            .setMessage("主题色、悬浮窗外观、朗读与识别设置都会恢复默认，记忆库与 AI 配置不受影响。确定恢复？")
+            .setMessage("主题色、玻璃效果、悬浮窗外观、朗读与识别设置都会恢复默认，记忆库与 AI 配置不受影响。确定恢复？")
             .setNegativeButton("取消", null)
             .setPositiveButton("恢复") { _, _ ->
                 AppSettings.resetAll()
@@ -718,5 +917,226 @@ class SettingsPageController(
 
     private fun toast(message: String) {
         Toast.makeText(activity, message, Toast.LENGTH_SHORT).show()
+    }
+
+    /**
+     * 顶部玻璃胶囊预览绘制（参数示意，非真实背景折射）：彩色条纹底上
+     * 一条胶囊轨道 + 透镜滑块。完整档条纹在边缘带内按折射量错位、
+     * 中心按放大倍率缩放、红蓝边按色散错开、模糊用多重低透明叠绘
+     * 示意；简化档条纹不弯折；关闭档 88% 不透明纯色盖住条纹。
+     */
+    private class GlassPreviewDrawable(private val density: Float) : Drawable() {
+
+        private var settings: Settings = Settings.DEFAULT
+        private var accent: Int = Settings.DEFAULT_ACCENT
+        private var effectiveMode: Int = 1
+        var springOffsetDp: Float = 0f
+
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val path = Path()
+        private val rect = RectF()
+        private val lens = RectF()
+
+        fun update(settings: Settings, accent: Int, effectiveMode: Int) {
+            this.settings = settings
+            this.accent = accent
+            this.effectiveMode = effectiveMode
+        }
+
+        private fun dp(v: Float): Float = v * density
+
+        override fun draw(canvas: Canvas) {
+            val b = bounds
+            if (b.width() <= 0 || b.height() <= 0) return
+            val w = b.width().toFloat()
+            val h = b.height().toFloat()
+            // 底：墨蓝渐变 + 条纹（条纹是看折射错位的参照）
+            paint.shader = LinearGradient(
+                0f, 0f, 0f, h,
+                intArrayOf(0xFF1A2238.toInt(), 0xFF0B1020.toInt()),
+                null, Shader.TileMode.CLAMP
+            )
+            rect.set(0f, 0f, w, h)
+            canvas.drawRoundRect(rect, dp(16f), dp(16f), paint)
+            paint.shader = null
+            canvas.save()
+            path.reset()
+            path.addRoundRect(rect, dp(16f), dp(16f), Path.Direction.CW)
+            canvas.clipPath(path)
+            drawStripes(canvas, w, h, offsetX = 0f, alphaScale = 1f, scaleAboutX = -1f)
+
+            // 胶囊轨道 + 透镜几何
+            val trackH = dp(46f)
+            val trackTop = (h - trackH) / 2f
+            rect.set(dp(12f), trackTop, w - dp(12f), trackTop + trackH)
+            val lensW = rect.width() * 0.42f
+            val lensH = (dp(40f) * settings.glassMagnify).coerceAtMost(trackH)
+            val lensCx = rect.left + rect.width() * 0.34f + dp(springOffsetDp)
+            lens.set(
+                lensCx - lensW / 2f, h / 2f - lensH / 2f,
+                lensCx + lensW / 2f, h / 2f + lensH / 2f
+            )
+            val trackRadius = trackH / 2f
+            val lensRadius = lensH / 2f
+
+            when (effectiveMode) {
+                3 -> {
+                    // 关闭：88% 不透明纯色，条纹基本被盖住，无高光边
+                    paint.style = Paint.Style.FILL
+                    paint.color = Color.argb(224, 0x15, 0x1C, 0x30)
+                    canvas.drawRoundRect(rect, trackRadius, trackRadius, paint)
+                    paint.color = Color.argb(224, 0x1A, 0x22, 0x38)
+                    canvas.drawRoundRect(lens, lensRadius, lensRadius, paint)
+                    paint.style = Paint.Style.STROKE
+                    paint.strokeWidth = dp(1f)
+                    paint.color = 0xFF3A4668.toInt()
+                    canvas.drawRoundRect(rect, trackRadius, trackRadius, paint)
+                    canvas.drawRoundRect(lens, lensRadius, lensRadius, paint)
+                }
+                2 -> {
+                    // 简化：半透明色调 + 高光边，条纹原样透出、不弯折
+                    paint.style = Paint.Style.FILL
+                    paint.color = Color.argb(
+                        ((0.16f + settings.glassTintOpacity) * 255).roundToInt()
+                            .coerceIn(0, 255),
+                        255, 255, 255
+                    )
+                    canvas.drawRoundRect(rect, trackRadius, trackRadius, paint)
+                    paint.color = Color.argb(
+                        ((0.22f + settings.glassTintOpacity) * 255).roundToInt()
+                            .coerceIn(0, 255),
+                        255, 255, 255
+                    )
+                    canvas.drawRoundRect(lens, lensRadius, lensRadius, paint)
+                    drawRim(canvas, rect, trackRadius, 0.55f)
+                    drawRim(canvas, lens, lensRadius, 1f)
+                    drawTopHighlight(canvas, lens, lensRadius)
+                }
+                else -> {
+                    // 完整：轨道轻色调；透镜内条纹中心放大、边缘带错位折射
+                    paint.style = Paint.Style.FILL
+                    paint.color = Color.argb(
+                        ((0.10f + settings.glassTintOpacity) * 255).roundToInt()
+                            .coerceIn(0, 255),
+                        255, 255, 255
+                    )
+                    canvas.drawRoundRect(rect, trackRadius, trackRadius, paint)
+                    canvas.save()
+                    path.reset()
+                    path.addRoundRect(lens, lensRadius, lensRadius, Path.Direction.CW)
+                    canvas.clipPath(path)
+                    // 模糊示意：条纹多重错位低透明叠绘，量随模糊强度
+                    val blurPx = dp(settings.glassBlurDp) * 0.35f
+                    if (blurPx > 0.5f) {
+                        drawStripes(canvas, w, h, -blurPx, 0.35f, lensCx)
+                        drawStripes(canvas, w, h, blurPx, 0.35f, lensCx)
+                    }
+                    drawStripes(canvas, w, h, 0f, 0.9f, lensCx)
+                    // 边缘带折射：左右带内条纹向内错位，量随折射强度
+                    val band = dp(settings.glassEdgeBandDp)
+                        .coerceAtMost(lens.width() / 2f)
+                    val shift = dp(settings.glassRefractionDp) * 0.7f
+                    if (shift > 0.5f && band > 1f) {
+                        canvas.save()
+                        canvas.clipRect(lens.left, lens.top, lens.left + band, lens.bottom)
+                        drawStripes(canvas, w, h, shift, 1f, -1f)
+                        canvas.restore()
+                        canvas.save()
+                        canvas.clipRect(lens.right - band, lens.top, lens.right, lens.bottom)
+                        drawStripes(canvas, w, h, -shift, 1f, -1f)
+                        canvas.restore()
+                    }
+                    // 色调叠白
+                    paint.style = Paint.Style.FILL
+                    paint.color = Color.argb(
+                        (settings.glassTintOpacity * 255).roundToInt().coerceIn(0, 255),
+                        255, 255, 255
+                    )
+                    canvas.drawRect(lens, paint)
+                    canvas.restore()
+                    // 色散：红蓝边按色散量左右错开（放大示意倍率便于看清）
+                    val disp = dp(settings.glassDispersionDp) * 4f
+                    if (disp > 0.3f) {
+                        paint.style = Paint.Style.STROKE
+                        paint.strokeWidth = dp(1.2f)
+                        paint.color = Color.argb(160, 255, 90, 90)
+                        rect.set(lens.left - disp, lens.top, lens.right - disp, lens.bottom)
+                        canvas.drawRoundRect(rect, lensRadius, lensRadius, paint)
+                        paint.color = Color.argb(160, 90, 140, 255)
+                        rect.set(lens.left + disp, lens.top, lens.right + disp, lens.bottom)
+                        canvas.drawRoundRect(rect, lensRadius, lensRadius, paint)
+                    }
+                    drawRim(canvas, lens, lensRadius, 1f)
+                    drawTopHighlight(canvas, lens, lensRadius)
+                }
+            }
+            canvas.restore()
+            paint.style = Paint.Style.FILL
+            paint.alpha = 255
+        }
+
+        /** 参照条纹；scaleAboutX>=0 时绕该 x 按中心放大倍率横向缩放。 */
+        private fun drawStripes(
+            canvas: Canvas, w: Float, h: Float,
+            offsetX: Float, alphaScale: Float, scaleAboutX: Float
+        ) {
+            canvas.save()
+            if (scaleAboutX >= 0f && settings.glassMagnify > 1f) {
+                canvas.scale(settings.glassMagnify, 1f, scaleAboutX, h / 2f)
+            }
+            paint.style = Paint.Style.FILL
+            val step = dp(20f)
+            val barW = dp(7f)
+            var x = -step + offsetX % step
+            var i = 0
+            while (x < w + step) {
+                val base = when (i % 3) {
+                    0 -> accent
+                    1 -> 0xFF4FD1A1.toInt()
+                    else -> 0xFFEEF1F8.toInt()
+                }
+                val a = ((if (i % 3 == 2) 70 else 130) * alphaScale).roundToInt()
+                    .coerceIn(0, 255)
+                paint.color = Color.argb(a, Color.red(base), Color.green(base), Color.blue(base))
+                canvas.drawRect(x, 0f, x + barW, h, paint)
+                x += step
+                i++
+            }
+            canvas.restore()
+        }
+
+        private fun drawRim(canvas: Canvas, r: RectF, radius: Float, scale: Float) {
+            val strength = settings.glassRimStrength * scale
+            if (strength <= 0.01f) return
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = dp(1f + strength * 0.8f)
+            paint.color = Color.argb(
+                (strength * 150f).roundToInt().coerceIn(0, 255), 255, 255, 255
+            )
+            canvas.drawRoundRect(r, radius, radius, paint)
+        }
+
+        private fun drawTopHighlight(canvas: Canvas, r: RectF, radius: Float) {
+            val strength = settings.glassRimStrength
+            if (strength <= 0.01f) return
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = dp(1.5f)
+            paint.color = Color.argb(
+                (strength * 110f).roundToInt().coerceIn(0, 255), 255, 255, 255
+            )
+            rect.set(r.left + dp(10f), r.top + dp(2f), r.right - dp(10f), r.top + dp(2f))
+            canvas.drawLine(rect.left, rect.top, rect.right, rect.top, paint)
+        }
+
+        override fun setAlpha(alpha: Int) {
+            paint.alpha = alpha
+        }
+
+        override fun setColorFilter(colorFilter: android.graphics.ColorFilter?) {
+            paint.colorFilter = colorFilter
+        }
+
+        @Deprecated("Deprecated in Java")
+        override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
     }
 }

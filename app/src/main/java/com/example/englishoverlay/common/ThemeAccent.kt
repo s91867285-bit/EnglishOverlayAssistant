@@ -497,9 +497,14 @@ object ThemeAccent {
 
     private val knownDrawableRes: List<Int> = listOf(
         R.drawable.bg_btn_primary,
+        R.drawable.bg_btn_primary_selector,
         R.drawable.bg_btn_primary_normal,
         R.drawable.bg_btn_primary_pressed,
         R.drawable.bg_btn_primary_disabled,
+        R.drawable.bg_btn_secondary,
+        R.drawable.bg_btn_secondary_selector,
+        R.drawable.bg_btn_secondary_normal,
+        R.drawable.bg_btn_secondary_pressed,
         R.drawable.bg_accent_soft,
         R.drawable.bg_input_selector,
         R.drawable.bg_input_focused,

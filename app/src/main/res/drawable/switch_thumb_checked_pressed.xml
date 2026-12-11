@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 开关拇指小玻璃胶囊：固有尺寸恒 24dp（SwitchCompat 按测量时尺寸定 bounds，
+     状态切换不重测），按下靠减小左右内缩让可见胶囊横向拉长（20->24dp）并压扁 2dp，
+     是 drawable 状态近似，无真弹簧（弹簧需改 SwitchCompat 绘制，超出本任务范围）。 -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:left="0dp" android:top="1dp"
+        android:right="0dp" android:bottom="1dp">
+        <shape android:shape="rectangle">
+            <corners android:radius="12dp" />
+            <gradient android:angle="315" android:startColor="#FFFFFFFF"
+                android:centerColor="#FFFFFFFF" android:endColor="#B31A1204"
+                android:type="linear" />
+        
+            <size android:width="24dp" android:height="22dp" />
+        </shape>
+    </item>
+    <item android:left="1dp" android:top="2dp"
+        android:right="1dp" android:bottom="2dp">
+        <shape android:shape="rectangle">
+            <corners android:radius="11dp" />
+            <gradient android:angle="270" android:startColor="#4A380F"
+                android:centerColor="#2A1E08" android:endColor="@color/on_accent"
+                android:type="linear" />
+        
+            <size android:width="22dp" android:height="20dp" />
+        </shape>
+    </item>
+    <item android:left="1dp" android:top="2dp"
+        android:right="1dp" android:bottom="2dp">
+        <shape android:shape="rectangle">
+            <corners android:radius="11dp" />
+            <gradient android:angle="270" android:startColor="#59FFFFFF"
+                android:centerColor="#00FFFFFF" android:endColor="#26000000"
+                android:type="linear" />
+        
+            <size android:width="22dp" android:height="20dp" />
+        </shape>
+    </item>
+</layer-list>

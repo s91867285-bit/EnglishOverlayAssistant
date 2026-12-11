@@ -18,6 +18,8 @@ import android.graphics.RectF
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
+import android.os.PowerManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -531,7 +533,7 @@ class OverlayService : Service() {
         appliedButtonLayout = -1
         appliedTextOrder = -1
         contentScroll?.maxHeightPx = (screenHeight() * 0.40f).toInt()
-        view.elevation = dp(12).toFloat() // 玻璃面板柔和黑阴影（bg_panel ≥96% 不透明）
+        view.elevation = dp(12).toFloat() // 玻璃面板柔和黑阴影（文字区 bg_glass_box ≥92% 不透明）
 
         btnPlay?.setOnClickListener { onPlayClicked() }
         btnReRecognize?.setOnClickListener { forceReRecognize() }
@@ -683,6 +685,24 @@ class OverlayService : Service() {
     private val compactButtons: Boolean
         get() = currentSettings.buttonLayout == 2
 
+    /** 系统省电模式（自动玻璃档位降级判定用）。 */
+    private fun powerSaveMode(): Boolean = runCatching {
+        (getSystemService(Context.POWER_SERVICE) as? PowerManager)
+            ?.isPowerSaveMode == true
+    }.getOrDefault(false)
+
+    /**
+     * V7.0 玻璃档位折算：0 自动（省电/移除动画→2 简化，否则 1 完整）、
+     * 1 完整、2 简化、3 关闭（外壳纯色、无玻璃层、无 blur-behind）。
+     */
+    private fun effectiveGlassMode(settings: SettingsData): Int =
+        when (settings.glassMode) {
+            1 -> 1
+            2 -> 2
+            3 -> 3
+            else -> if (powerSaveMode() || reducedMotion()) 2 else 1
+        }
+
     /**
      * 把一份设置应用到悬浮球/面板（启动时与每次设置变化时调用）。
      * 全部原地改参数：窗口不重建，拖动位置/展开状态/模式/内容保持。
@@ -765,9 +785,42 @@ class OverlayService : Service() {
         params.width = panelWidth()
         params.x = params.x.coerceIn(0, (screenWidth() - params.width).coerceAtLeast(0))
         params.y = params.y.coerceIn(0, (screenHeight() - dp(160)).coerceAtLeast(0))
+        applyBlurBehind(params, settings)
         safeUpdateLayout(panel, params)
         refreshKeepScreenOn()
         if (isPanelVisible) publishPanelRect()
+    }
+
+    /**
+     * V7.0 系统 blur-behind（API31+）：半径取设置 glassBlurDp
+     * （简化档减半、关闭档清零），需系统跨窗模糊开启
+     * （WindowManager.isCrossWindowBlurEnabled）才生效；系统不允许
+     * 或低版本时静默无模糊，外壳靠着色玻璃 drawable 自身成立。
+     * 不用截屏做背景。注意系统按窗口矩形模糊，圆角外侧可能有
+     * 极淡模糊晕（系统限制，无形状掩膜 API）。
+     */
+    private fun applyBlurBehind(
+        params: WindowManager.LayoutParams, settings: SettingsData
+    ) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        val mode = effectiveGlassMode(settings)
+        val radiusDp = when (mode) {
+            1 -> settings.glassBlurDp
+            2 -> settings.glassBlurDp * 0.5f
+            else -> 0f
+        }
+        val systemAllows = runCatching {
+            windowManager.isCrossWindowBlurEnabled
+        }.getOrDefault(false)
+        if (radiusDp > 0f && systemAllows) {
+            params.flags = params.flags or
+                WindowManager.LayoutParams.FLAG_BLUR_BEHIND
+            params.blurBehindRadius = dp((radiusDp + 0.5f).toInt().coerceAtLeast(1))
+        } else {
+            params.flags = params.flags and
+                WindowManager.LayoutParams.FLAG_BLUR_BEHIND.inv()
+            params.blurBehindRadius = 0
+        }
     }
 
     /** keepScreenOn：仅面板展开时给面板窗口加常亮标志，收起/关闭设置即清。 */
@@ -827,26 +880,101 @@ class OverlayService : Service() {
             appliedTextOrder = settings.textOrder
         }
 
-        // 面板底：圆角 + 主题描边 + 不透明度（只调 alpha，渐变质感不变）。
-        (panel.background?.mutate() as? GradientDrawable)?.let { bg ->
-            bg.cornerRadius = dp(settings.panelCornerDp).toFloat()
-            bg.setStroke(
-                dp(1).coerceAtLeast(1),
-                ThemeAccent.withAlpha(accent(), 0x8C)
-            )
-            bg.alpha = (settings.panelOpacity * 255f).toInt().coerceIn(0, 255)
+        // V7.0 面板外壳（bg_panel 三层：rim 高光边 / 填充 / 内发光反光）：
+        // 逐层同步圆角（内层减 1.2dp rim 宽），rim 渐变中段换主题色
+        // （GradientDrawable.colors 为 API29+，低版本保持 XML 白 rim），
+        // 不透明度只作用外壳填充与反光层。玻璃关闭档位：填充改纯色
+        // 不透明、反光层隐藏、玻璃绘制层 alpha 归零（纯色外壳兜底）。
+        // 取舍：panelOpacity 不再降低文字区——原文/译文框 bg_glass_box
+        // 保底 92% 不透明（见 drawable），外壳可透、文字不透。
+        val glassMode = effectiveGlassMode(settings)
+        val shellAlpha = (settings.panelOpacity * 255f).toInt().coerceIn(0, 255)
+        // 关闭档位整换纯色 drawable（GradientDrawable.setColor 压不过
+        // 已有渐变停靠点）；恢复玻璃时重新inflate 资源再逐层调整。
+        if (glassMode == 3 && panel.background is LayerDrawable) {
+            panel.background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = settings.panelCornerDp *
+                    resources.displayMetrics.density
+                setColor(ContextCompat.getColor(
+                    this@OverlayService, R.color.panel_solid))
+                setStroke(
+                    dp(1).coerceAtLeast(1),
+                    ContextCompat.getColor(this@OverlayService, R.color.outline)
+                )
+            }
+        } else if (glassMode != 3 && panel.background !is LayerDrawable) {
+            panel.setBackgroundResource(R.drawable.bg_panel)
         }
-        // 玻璃绘制层：裁剪/rim 圆角同步，rim 光晕主题色，玻璃层 alpha 同步。
+        (panel.background?.mutate() as? LayerDrawable)?.let { shell ->
+            for (i in 0 until shell.numberOfLayers) {
+                val layer = shell.getDrawable(i) as? GradientDrawable
+                    ?: continue
+                val insetDp = if (i == 0) 0f else 1.2f
+                layer.cornerRadius = (settings.panelCornerDp - insetDp)
+                    .coerceAtLeast(0f) * resources.displayMetrics.density
+                when (i) {
+                    0 -> { // rim 高光边
+                        layer.alpha = if (glassMode == 3) 90 else 255
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            layer.colors = intArrayOf(
+                                0xD9FFFFFF.toInt(),
+                                ThemeAccent.withAlpha(accent(), 0x8C),
+                                0x4DFFFFFF
+                            )
+                        }
+                    }
+                    1 -> { // 填充（关闭档位已整换纯色，不走此处）
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            layer.colors = intArrayOf(
+                                0xB35A6E8C.toInt(),
+                                0x992E3D57.toInt(),
+                                0xA6141E30.toInt()
+                            )
+                        }
+                        layer.alpha = shellAlpha
+                    }
+                    else -> layer.alpha = if (glassMode == 3) 0 else shellAlpha
+                }
+            }
+        } ?: (panel.background?.mutate() as? GradientDrawable)?.let { bg ->
+            // 纯色外壳（关闭档位）/兜底单层：只同步圆角，恒不透明。
+            bg.cornerRadius = settings.panelCornerDp *
+                resources.displayMetrics.density
+            bg.alpha = 255
+        }
+        // 玻璃绘制层：裁剪/rim 圆角、rim 光晕主题色、色调/rim 强度/
+        // 档位同步；关闭档位 alpha 归零，简化档位减半。
         (panel as? GlassPanelLayout)?.let { glass ->
             glass.cornerRadiusDp = settings.panelCornerDp.toFloat()
             glass.rimColor = accent()
-            glass.glassAlphaScale = settings.panelOpacity
+            glass.glassModeEffective = glassMode
+            glass.glassTintOpacity = settings.glassTintOpacity
+            glass.glassRimStrength = settings.glassRimStrength
+            glass.glassAlphaScale = when (glassMode) {
+                3 -> 0f
+                2 -> settings.panelOpacity * 0.5f
+                else -> settings.panelOpacity
+            }
         }
-        // 状态徽章描边主题色（底色/圆角不变）。
-        (statusChip?.background?.mutate() as? GradientDrawable)?.setStroke(
-            dp(1).coerceAtLeast(1),
-            ThemeAccent.withAlpha(accent(), 0x73)
-        )
+        // 文字区保底：框背景 alpha 恒 255（drawable 内填充 ≥92%），
+        // 不随 panelOpacity 降低；关闭档位同样成立。
+        listOf(englishBox, translationBox, errorBar, skeletonBox)
+            .forEach { box -> box?.background?.alpha = 255 }
+        // 状态徽章 rim 主题色（bg_glass_chip layer 0，API29+ 换渐变；
+        // 低版本保持 XML 白 rim，不再 setStroke 以免压掉渐变边）。
+        (statusChip?.background?.mutate() as? LayerDrawable)?.let { chip ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                chip.numberOfLayers > 0
+            ) {
+                (chip.getDrawable(0) as? GradientDrawable)?.colors =
+                    intArrayOf(
+                        0xCCFFFFFF.toInt(),
+                        ThemeAccent.withAlpha(accent(), 0x66),
+                        0x40FFFFFF
+                    )
+            }
+        }
         capsuleBar?.accentColor = accent()
         capsuleBar2?.accentColor = accent()
         vPlayProgress?.setBackgroundColor(accent())
@@ -2591,10 +2719,14 @@ private class EqualizerDrawable(
 }
 
 /**
- * V5.2 玻璃面板容器（恢复 V4.6 质感）：深夜词典布局/配色不变，
- * 在内容之上绘制玻璃层——顶部高光渐变、随拖动速度移动的高光斑、
- * rimGlow 边缘发光、拖动开始/松手/展开收起的斜向扫光 sheen。
- * 面板底 bg_panel ≥96% 不透明，玻璃层 alpha 克制，文字不被压、不透字。
+ * V5.2 玻璃面板容器（恢复 V4.6 质感）+ V7.0 外壳增强：深夜词典
+ * 布局/配色不变，在内容之上绘制玻璃层——主题色调层（glassTintOpacity）、
+ * 顶部高光渐变、表面斜向反光带、随拖动速度移动的高光斑、内发光
+ * （多层内缩描边递减 alpha 模拟）、rim 高光边（glassRimStrength
+ * 缩放）+ 色散模拟、rimGlow 边缘发光、拖动/展开收起斜向扫光 sheen。
+ * 文字区 bg_glass_box ≥92% 不透明，玻璃层 alpha 克制，不透字。
+ * 档位：1 完整 / 2 简化（无高光斑/扫光/色散/反光带）/ 3 关闭
+ * （不绘玻璃层，外壳纯色由 OverlayService 切换）。
  * 无 ?attr 依赖（V5.1 闪退根因不重引入）；绘制零分配（Paint/Path/渐变缓存）。
  */
 class GlassPanelLayout @JvmOverloads constructor(
@@ -2628,6 +2760,32 @@ class GlassPanelLayout @JvmOverloads constructor(
     var glassAlphaScale: Float = 1f
         set(value) {
             field = value.coerceIn(0f, 1f)
+            invalidate()
+        }
+
+    /** V7.0 玻璃档位（已折算）：1 完整 / 2 简化 / 3 关闭。 */
+    var glassModeEffective: Int = 1
+        set(value) {
+            if (field == value) return
+            field = value
+            if (value == 3) {
+                sheenAnimator?.cancel()
+                sheenProgress = -1f
+            }
+            invalidate()
+        }
+
+    /** V7.0 玻璃色调不透明度（0–0.30，主题色叠层）。 */
+    var glassTintOpacity: Float = 0.07f
+        set(value) {
+            field = value.coerceIn(0f, 0.30f)
+            invalidate()
+        }
+
+    /** V7.0 高光边强度倍率（0–2，缩放 rim/内发光 alpha）。 */
+    var glassRimStrength: Float = 1.0f
+        set(value) {
+            field = value.coerceIn(0f, 2f)
             invalidate()
         }
 
@@ -2666,8 +2824,9 @@ class GlassPanelLayout @JvmOverloads constructor(
         invalidate()
     }
 
-    /** 斜向扫光（拖动开始/松手/展开/收起），约 520ms 扫过面板。 */
+    /** 斜向扫光（拖动开始/松手/展开/收起），约 520ms 扫过面板。简化/关闭档位不播。 */
     fun startSheen() {
+        if (glassModeEffective != 1) return
         sheenAnimator?.cancel()
         sheenAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = 520
@@ -2704,22 +2863,48 @@ class GlassPanelLayout @JvmOverloads constructor(
     override fun dispatchDraw(canvas: Canvas) {
         super.dispatchDraw(canvas)
         if (width == 0 || height == 0) return
+        if (glassModeEffective == 3 || glassAlphaScale <= 0.01f) return
+        val simplified = glassModeEffective == 2
         canvas.save()
         canvas.clipPath(clipPath)
+        // 主题色调层：accent 以 glassTintOpacity 叠满外壳（着色玻璃）。
+        if (glassTintOpacity > 0.001f) {
+            spotPaint.color = rimPaint.color
+            spotPaint.alpha =
+                (glassTintOpacity * 255f * glassAlphaScale).toInt()
+            canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), spotPaint)
+            spotPaint.color = Color.WHITE
+        }
         // 顶部玻璃高光渐变
         topPaint.shader = topGradient
         topPaint.alpha = (255f * glassAlphaScale).toInt()
         canvas.drawRect(0f, 0f, width.toFloat(), height * 0.55f, topPaint)
         topPaint.shader = null
-        // 高光斑：随拖动速度横移（静止在顶部中央微亮）
+        // 表面反光带：静态斜向柔带（左上入光），完整档位才绘。
+        if (!simplified) {
+            val bandW = width * 0.42f
+            val cx = width * 0.30f + highlightShiftPx * 0.5f
+            val skew = height * 0.35f
+            sheenPath.reset()
+            sheenPath.moveTo(cx - bandW / 2, height.toFloat())
+            sheenPath.lineTo(cx - bandW / 2 + skew, 0f)
+            sheenPath.lineTo(cx + bandW / 2 + skew, 0f)
+            sheenPath.lineTo(cx + bandW / 2, height.toFloat())
+            sheenPath.close()
+            sheenPaint.alpha = (16f * glassAlphaScale).toInt()
+            canvas.drawPath(sheenPath, sheenPaint)
+        }
+        // 高光斑：随拖动速度横移（静止在顶部中央微亮；简化档位跳过）
+        if (!simplified) {
         val spotHalf = width * 0.34f
         val spotCx = (width / 2f + highlightShiftPx)
             .coerceIn(spotHalf, width - spotHalf)
         rect.set(spotCx - spotHalf, -height * 0.18f, spotCx + spotHalf, height * 0.30f)
         spotPaint.alpha = ((26 + (rimGlow * 44f).toInt()) * glassAlphaScale).toInt()
         canvas.drawOval(rect, spotPaint)
-        // 斜向扫光带
-        if (sheenProgress in 0f..1f) {
+        }
+        // 斜向扫光带（简化档位不播，startSheen 已拦截）
+        if (!simplified && sheenProgress in 0f..1f) {
             val bandW = width * 0.36f
             val cx = -bandW + (width + bandW * 2) * sheenProgress
             val skew = height * 0.35f
@@ -2739,24 +2924,36 @@ class GlassPanelLayout @JvmOverloads constructor(
         // （红外蓝内，与胶囊 shader 同向），静止常驻、零额外重绘。
         val savedRimColor = rimPaint.color
         val savedRimWidth = rimPaint.strokeWidth
+        val rimScale = glassAlphaScale * glassRimStrength
         rimPaint.strokeWidth = dpF(LiquidGlassTuning.RIM_WIDTH_DP)
         rimPaint.color = Color.WHITE
-        rimPaint.alpha = (96f * glassAlphaScale).toInt()
+        rimPaint.alpha = (96f * rimScale).toInt().coerceIn(0, 255)
         rect.set(dpF(0.75f), dpF(0.75f), width - dpF(0.75f), height - dpF(0.75f))
         canvas.drawRoundRect(rect, dpF(cornerRadiusDp), dpF(cornerRadiusDp), rimPaint)
-        rimPaint.strokeWidth = dpF(1f)
-        rimPaint.color = 0xFFFF8A7A.toInt()
-        rimPaint.alpha = (44f * glassAlphaScale).toInt()
-        rect.set(dpF(2.4f), dpF(2.4f), width - dpF(2.4f), height - dpF(2.4f))
-        canvas.drawRoundRect(
-            rect, dpF(cornerRadiusDp - 1.65f).coerceAtLeast(0f),
-            dpF(cornerRadiusDp - 1.65f).coerceAtLeast(0f), rimPaint)
-        rimPaint.color = 0xFF7AB8FF.toInt()
-        rimPaint.alpha = (44f * glassAlphaScale).toInt()
-        rect.set(dpF(3.8f), dpF(3.8f), width - dpF(3.8f), height - dpF(3.8f))
-        canvas.drawRoundRect(
-            rect, dpF(cornerRadiusDp - 3.05f).coerceAtLeast(0f),
-            dpF(cornerRadiusDp - 3.05f).coerceAtLeast(0f), rimPaint)
+        // 内发光：三层内缩描边 alpha 递减模拟边缘内侧辉光（无真模糊）。
+        rimPaint.strokeWidth = dpF(1.5f)
+        for (i in 0..2) {
+            val inset = dpF(2f + i * 2.5f)
+            rimPaint.alpha = ((34 - i * 10) * rimScale).toInt().coerceIn(0, 255)
+            rect.set(inset, inset, width - inset, height - inset)
+            val r = dpF(cornerRadiusDp - (2f + i * 2.5f)).coerceAtLeast(0f)
+            canvas.drawRoundRect(rect, r, r, rimPaint)
+        }
+        if (!simplified) {
+            rimPaint.strokeWidth = dpF(1f)
+            rimPaint.color = 0xFFFF8A7A.toInt()
+            rimPaint.alpha = (44f * rimScale).toInt().coerceIn(0, 255)
+            rect.set(dpF(2.4f), dpF(2.4f), width - dpF(2.4f), height - dpF(2.4f))
+            canvas.drawRoundRect(
+                rect, dpF(cornerRadiusDp - 1.65f).coerceAtLeast(0f),
+                dpF(cornerRadiusDp - 1.65f).coerceAtLeast(0f), rimPaint)
+            rimPaint.color = 0xFF7AB8FF.toInt()
+            rimPaint.alpha = (44f * rimScale).toInt().coerceIn(0, 255)
+            rect.set(dpF(3.8f), dpF(3.8f), width - dpF(3.8f), height - dpF(3.8f))
+            canvas.drawRoundRect(
+                rect, dpF(cornerRadiusDp - 3.05f).coerceAtLeast(0f),
+                dpF(cornerRadiusDp - 3.05f).coerceAtLeast(0f), rimPaint)
+        }
         rimPaint.color = savedRimColor
         rimPaint.strokeWidth = savedRimWidth
         // rimGlow 边缘发光（拖动速度越快越亮）

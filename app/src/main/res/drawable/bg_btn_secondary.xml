@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<selector xmlns:android="http://schemas.android.com/apk/res/android">
-    <item android:state_pressed="true" android:drawable="@drawable/bg_surface2_pressed"/>
-    <item android:drawable="@drawable/bg_surface2"/>
-</selector>
+<!-- ripple 触点光（弱于主按钮）；内容层 selector 负责玻璃面状态。 -->
+<ripple xmlns:android="http://schemas.android.com/apk/res/android"
+    android:color="#26FFFFFF">
+    <item android:drawable="@drawable/bg_btn_secondary_selector" />
+</ripple>

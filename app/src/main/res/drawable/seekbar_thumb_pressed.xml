@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 按下可见 28dp = 常态 1.25 倍（固有尺寸不变，AbsSeekBar bounds 不跳变；
+     放大是状态瞬切近似，无弹簧动画——drawable 无动画通道）。 -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:left="0dp" android:top="0dp"
+        android:right="0dp" android:bottom="0dp">
+        <shape android:shape="oval">
+            <gradient android:angle="315" android:startColor="#FFFFFFFF"
+                android:centerColor="#FFFFFFFF" android:endColor="#B31A1204"
+                android:type="linear" />
+        
+            <size android:width="28dp" android:height="28dp" />
+        </shape>
+    </item>
+    <item android:left="1.2dp" android:top="1.2dp"
+        android:right="1.2dp" android:bottom="1.2dp">
+        <shape android:shape="oval">
+            <gradient android:angle="270" android:startColor="@color/accent_pressed"
+                android:centerColor="@color/accent_pressed" android:endColor="@color/accent"
+                android:type="linear" />
+        
+            <size android:width="25.6dp" android:height="25.6dp" />
+        </shape>
+    </item>
+    <item android:left="1.2dp" android:top="1.2dp"
+        android:right="1.2dp" android:bottom="1.2dp">
+        <shape android:shape="oval">
+            <gradient android:angle="270" android:startColor="#80FFFFFF"
+                android:centerColor="#00FFFFFF" android:endColor="#33000000"
+                android:type="linear" />
+        
+            <size android:width="25.6dp" android:height="25.6dp" />
+        </shape>
+    </item>
+</layer-list>

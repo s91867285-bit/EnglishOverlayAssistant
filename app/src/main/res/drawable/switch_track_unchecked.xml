@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 开关轨道着色玻璃：rim 角度渐变 + 填充渐变 + 顶部反光。 -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:left="0dp" android:top="0dp"
+        android:right="0dp" android:bottom="0dp">
+        <shape android:shape="rectangle">
+            <corners android:radius="16dp" />
+            <gradient android:angle="315" android:startColor="#40FFFFFF"
+                android:centerColor="@color/outline_strong" android:endColor="@color/outline"
+                android:type="linear" />
+        
+            <size android:width="52dp" android:height="32dp" />
+        </shape>
+    </item>
+    <item android:left="1dp" android:top="1dp"
+        android:right="1dp" android:bottom="1dp">
+        <shape android:shape="rectangle">
+            <corners android:radius="15dp" />
+            <gradient android:angle="270" android:startColor="@color/surface_2_pressed"
+                android:centerColor="@color/surface_2" android:endColor="@color/surface_1"
+                android:type="linear" />
+        
+            <size android:width="50dp" android:height="30dp" />
+        </shape>
+    </item>
+    <item android:left="1dp" android:top="1dp"
+        android:right="1dp" android:bottom="1dp">
+        <shape android:shape="rectangle">
+            <corners android:radius="15dp" />
+            <gradient android:angle="270" android:startColor="#40FFFFFF"
+                android:centerColor="#00FFFFFF" android:endColor="#26000000"
+                android:type="linear" />
+        
+            <size android:width="50dp" android:height="30dp" />
+        </shape>
+    </item>
+</layer-list>

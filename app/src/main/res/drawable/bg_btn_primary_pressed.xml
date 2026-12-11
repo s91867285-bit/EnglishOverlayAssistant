@@ -1,5 +1,32 @@
 <?xml version="1.0" encoding="utf-8"?>
-<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-    <corners android:radius="14dp"/>
-    <solid android:color="@color/accent_pressed"/>
-</shape>
+<!-- 主按钮按下：填充提亮、rim 更亮（按下 scale 由 PressFeedback 承担、触点光由 ripple 承担）。
+     着色玻璃（不采样背景）：外层角度渐变模拟 1.2dp 高光边（shape 描边无法渐变，
+     故用 rim 层 + 内缩 1.2dp 的 fill 层拼出），fill 纵向渐变，顶层白→透明→黑
+     渐变同时给顶部柔反光与底部内阴影。强调色停靠点用 accent/accent_pressed 及
+     同 RGB 不同 alpha 变体，ThemeAccent 换色可逐停靠点映射。 -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="rectangle">
+            <corners android:radius="14dp" />
+            <gradient android:angle="315" android:startColor="#FFFFFFFF"
+                android:centerColor="#FFFFFFFF" android:endColor="#B31A1204"
+                android:type="linear" />
+        </shape>
+    </item>
+    <item android:left="1.2dp" android:top="1.2dp" android:right="1.2dp" android:bottom="1.2dp">
+        <shape android:shape="rectangle">
+            <corners android:radius="12.8dp" />
+            <gradient android:angle="270" android:startColor="@color/accent_pressed"
+                android:centerColor="@color/accent_pressed" android:endColor="@color/accent"
+                android:type="linear" />
+        </shape>
+    </item>
+    <item android:left="1.2dp" android:top="1.2dp" android:right="1.2dp" android:bottom="1.2dp">
+        <shape android:shape="rectangle">
+            <corners android:radius="12.8dp" />
+            <gradient android:angle="270" android:startColor="#73FFFFFF"
+                android:centerColor="#00FFFFFF" android:endColor="#33000000"
+                android:type="linear" />
+        </shape>
+    </item>
+</layer-list>

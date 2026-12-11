@@ -1,7 +1,10 @@
 package com.example.englishoverlay.common
 
 import android.app.Activity
+import android.content.Context
+import android.os.PowerManager
 import android.provider.Settings
+import android.view.animation.LinearInterpolator
 import android.view.Choreographer
 import android.view.MotionEvent
 import android.view.View
@@ -11,12 +14,12 @@ import java.util.WeakHashMap
 import kotlin.math.abs
 
 /**
- * 按压反馈（V6.9 按液态玻璃 2.0 视频校准弹簧）：按下收缩、松手
- * 弹簧过冲回弹。刚度 k=300（[LiquidGlassTuning.SPRING_STIFFNESS]），
- * 非等比形变：scaleX 阻尼比 ζ=0.6、scaleY ζ=0.7，横纵回弹节奏
+ * 按压反馈（V7.0）：按下收缩、松手弹簧过冲回弹。刚度/阻尼读
+ * 设置 glassSpringStiffness/glassSpringDamping（默认 380/0.72，
+ * 过冲 <6%），非等比形变纵向阻尼比横向大 0.08，横纵回弹节奏
  * 不同步产生液态果冻感。纯 scale 变换，静止零动画零重绘，
- * 不消费触摸事件，点击照常触发。移除动画时直接定位无弹簧。
- * 悬浮窗玻璃绘制见 OverlayService 的 GlassPanelLayout/GlassBallLayout。
+ * 不消费触摸事件，点击照常触发。移除动画/省电时 120ms 线性
+ * 无形变（只做等比缩放过渡）。玻璃栏见 [GlassCapsuleBar]。
  */
 fun View.attachLiquidPress(pressedScale: Float = 0.94f) {
     setOnTouchListener { view, event ->
@@ -67,12 +70,13 @@ fun View.springPressTo(target: Float) {
     animate().cancel()
     val state = pressSprings.getOrPut(this) { PressSpringState() }
     state.target = target
-    if (reducedMotionEnabled()) {
+    if (reducedMotionEnabled() || powerSaveEnabled()) {
+        // 移除动画/省电：120ms 线性等比过渡，无弹簧形变
         state.running = false
         state.velocityX = 0f
         state.velocityY = 0f
-        scaleX = target
-        scaleY = target
+        animate().scaleX(target).scaleY(target)
+            .setDuration(120L).setInterpolator(LinearInterpolator()).start()
         return
     }
     if (state.running) return
@@ -99,16 +103,18 @@ private fun stepPressSpring(view: View, state: PressSpringState, frameNanos: Lon
         ((frameNanos - state.lastFrameNanos) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
     }
     state.lastFrameNanos = frameNanos
+    val settings = AppSettings.current
     LiquidGlassMath.springStep(
         view.scaleX, state.velocityX, state.target,
-        LiquidGlassTuning.SPRING_STIFFNESS, LiquidGlassTuning.DEFORM_DAMPING_X,
+        settings.glassSpringStiffness, settings.glassSpringDamping,
         dtSec, state.out
     )
     view.scaleX = state.out[0]
     state.velocityX = state.out[1]
     LiquidGlassMath.springStep(
         view.scaleY, state.velocityY, state.target,
-        LiquidGlassTuning.SPRING_STIFFNESS, LiquidGlassTuning.DEFORM_DAMPING_Y,
+        settings.glassSpringStiffness,
+        (settings.glassSpringDamping + 0.08f).coerceAtMost(1f),
         dtSec, state.out
     )
     view.scaleY = state.out[0]
@@ -129,7 +135,13 @@ private fun stepPressSpring(view: View, state: PressSpringState, frameNanos: Lon
     }
 }
 
-/** 系统移除动画（动画时长缩放为 0）时弹簧直接定位。 */
+/** 省电模式判定（120ms 线性无形变用）。 */
+private fun View.powerSaveEnabled(): Boolean = runCatching {
+    (context.getSystemService(Context.POWER_SERVICE) as? PowerManager)
+        ?.isPowerSaveMode == true
+}.getOrDefault(false)
+
+/** 系统移除动画（动画时长缩放为 0）时走 120ms 线性。 */
 private fun View.reducedMotionEnabled(): Boolean = runCatching {
     Settings.Global.getFloat(
         context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
