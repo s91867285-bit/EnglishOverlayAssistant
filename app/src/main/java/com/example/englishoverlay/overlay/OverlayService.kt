@@ -123,6 +123,10 @@ class OverlayService : Service() {
     private var branchView: View? = null
     private var branchParams: WindowManager.LayoutParams? = null
     private var shellCounter = 0
+    /** V8.1 空壳召唤去抖：800ms 内重复召唤只开一个。 */
+    private var lastShellCreateAtMs = 0L
+    /** V8.1 onCreate 已建空壳时吞掉紧随的 onStartCommand 召唤，防双开。 */
+    private var suppressNextShellSummon = false
     private val shells = mutableListOf<ShellWindow>()
 
     /** V7.9 完整悬浮窗（球/面板/分支钮）是否已建；空壳独立模式下为 false，
@@ -317,6 +321,7 @@ class OverlayService : Service() {
             pendingShellSummon = false
             runCatching { applySettings(currentSettings) }
                 .onFailure { Log.e(TAG, "applySettings(shell-only) failed", it) }
+            suppressNextShellSummon = true
             createShellWindow()
         } else {
             ensureFullOverlay()
@@ -381,7 +386,16 @@ class OverlayService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            ACTION_SUMMON_SHELL -> createShellWindow()
+            ACTION_SUMMON_SHELL -> {
+                // V8.1 双开根因：服务未运行时 summonShell 拉起服务，
+                // onCreate 已按 pendingShellSummon 建了一个空壳，
+                // 紧随的 onStartCommand 又建第二个。此处吞掉那一次。
+                if (suppressNextShellSummon) {
+                    suppressNextShellSummon = false
+                } else {
+                    createShellWindow()
+                }
+            }
             ACTION_START_FULL -> ensureFullOverlay()
             // 无 action（旧调用方）：空壳独立模式下视为正式启动升级；
             // 已完整时 ensureFullOverlay 幂等无操作。
@@ -752,10 +766,12 @@ class OverlayService : Service() {
             elevation = dp(10).toFloat()
             contentDescription = "复制一个空壳悬浮窗（不共享屏幕）"
             setOnClickListener {
-                if (currentSettings.hapticsEnabled) {
-                    performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                }
-                createShellWindow()
+                runCatching {
+                    if (currentSettings.hapticsEnabled) {
+                        performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    }
+                    createShellWindow()
+                }.onFailure { Log.e(TAG, "branch shell summon failed", it) }
             }
         }
         val params = baseParams(size, size)
@@ -787,6 +803,12 @@ class OverlayService : Service() {
     }
 
     private fun createShellWindow() {
+        // V8.1 去抖兜底：连体胶囊松手+点按双通道、召唤键与分支
+        // 小按钮重复触发、onStartCommand 重复处理，800ms 内只开一个；
+        // 间隔点击仍可多开（上限 8 个不变）。
+        val nowMs = SystemClock.elapsedRealtime()
+        if (nowMs - lastShellCreateAtMs < 800L) return
+        lastShellCreateAtMs = nowMs
         if (shells.size >= 8) {
             toast("空壳悬浮窗最多 8 个，先关闭几个")
             return
@@ -825,6 +847,7 @@ class OverlayService : Service() {
         }.onFailure { e ->
             // addView 等中途失败时清掉已登记的空壳，避免计数泄漏占满上限。
             shells.removeAll { it.panel.parent == null && it.ball == null }
+            lastShellCreateAtMs = 0L
             Log.e(TAG, "createShellWindow failed", e)
             toast("空壳悬浮窗创建失败")
         }
@@ -854,11 +877,14 @@ class OverlayService : Service() {
                 elevation = 0f
                 setCompoundDrawables(null, null, null, null)
                 setOnClickListener {
-                    when (id) {
-                        R.id.btnCollapse -> collapseShell(shell)
-                        R.id.btnClose -> closeShell(shell)
-                        else -> toast("空壳悬浮窗 · 未共享屏幕")
-                    }
+                    // V8.1 空壳按钮全包裹：收起/关闭任一步异常只降级不闪退。
+                    runCatching {
+                        when (id) {
+                            R.id.btnCollapse -> collapseShell(shell)
+                            R.id.btnClose -> closeShell(shell)
+                            else -> toast("空壳悬浮窗 · 未共享屏幕")
+                        }
+                    }.onFailure { Log.e(TAG, "shell button failed", it) }
                 }
             }
         }
@@ -969,6 +995,11 @@ class OverlayService : Service() {
 
     /** 空壳收起：面板隐藏，换同款玻璃悬浮球（点球重新展开空壳面板）。 */
     private fun collapseShell(shell: ShellWindow) {
+        runCatching { collapseShellInternal(shell) }
+            .onFailure { Log.e(TAG, "collapseShell failed", it) }
+    }
+
+    private fun collapseShellInternal(shell: ShellWindow) {
         shell.panel.visibility = View.GONE
         if (shell.ball == null) {
             val ball = overlayInflater().inflate(R.layout.layout_overlay_ball, null)
@@ -1007,6 +1038,11 @@ class OverlayService : Service() {
     }
 
     private fun expandShell(shell: ShellWindow) {
+        runCatching { expandShellInternal(shell) }
+            .onFailure { Log.e(TAG, "expandShell failed", it) }
+    }
+
+    private fun expandShellInternal(shell: ShellWindow) {
         shell.ball?.visibility = View.GONE
         shell.ballParams?.let { bp ->
             shell.panelParams.x = bp.x
@@ -1026,6 +1062,11 @@ class OverlayService : Service() {
     }
 
     private fun closeShell(shell: ShellWindow) {
+        runCatching { closeShellInternal(shell) }
+            .onFailure { Log.e(TAG, "closeShell failed", it) }
+    }
+
+    private fun closeShellInternal(shell: ShellWindow) {
         shells.remove(shell)
         runCatching { windowManager.removeView(shell.panel) }
         shell.ball?.let { runCatching { windowManager.removeView(it) } }
@@ -1053,6 +1094,9 @@ class OverlayService : Service() {
         var startY = 0
         var dragging = false
         val listener = View.OnTouchListener { view, event ->
+            // V8.1 空壳触摸全包裹：手刚放上就闪退的兜底，任一步
+            // 异常只吞掉本次触摸降级，绝不拖垮进程。
+            runCatching {
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     downRawX = event.rawX; downRawY = event.rawY
@@ -1084,6 +1128,11 @@ class OverlayService : Service() {
                     true
                 }
                 else -> false
+            }
+            }.getOrElse { e ->
+                Log.e(TAG, "shell touch failed", e)
+                dragging = false
+                true
             }
         }
         if (!panel) {

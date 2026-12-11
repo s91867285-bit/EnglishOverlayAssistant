@@ -22,6 +22,7 @@ import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings as AndroidSettings
 import android.util.AttributeSet
+import android.util.Log
 import android.view.Choreographer
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
@@ -351,7 +352,12 @@ class GlassCapsuleBar @JvmOverloads constructor(
     private var lastFrameTimeNanos = 0L
     private val frameCallback = Choreographer.FrameCallback { frameTimeNanos ->
         frameCallbackPosted = false
-        onAnimationFrame(frameTimeNanos)
+        // V8.1 帧循环全包裹：触摸后动画帧异常只停循环降级不闪退。
+        runCatching { onAnimationFrame(frameTimeNanos) }.onFailure { e ->
+            Log.e("GlassCapsuleBar", "animation frame failed", e)
+            frameLoopRunning = false
+            runCatching { endAnimationHints() }
+        }
     }
 
     /** 帧循环统一投递入口：已有一份在队列中则不重复投。 */
@@ -692,7 +698,8 @@ class GlassCapsuleBar @JvmOverloads constructor(
             return
         }
         val pad = dpF(18f)
-        val half = lensWidth * lensStretch / 2f
+        val half = lensWidth * lensStretch *
+            AppSettings.current.glassLensSize.coerceIn(0.70f, 1.30f) / 2f
         var left = lensCenterX - half - pad
         var right = lensCenterX + half + pad
         if (lastLensDirtyLeft >= 0f) {
@@ -1074,9 +1081,12 @@ class GlassCapsuleBar @JvmOverloads constructor(
     private fun computeLensRect(): Boolean {
         if (lensAlpha <= 0.01f || lensWidth <= 0f || width == 0 || height == 0) return false
         val stretch = if (linearMotion) 1f else lensStretch
-        val w = lensWidth * stretch * pressScale
-        val lensH = (height - dpF(8f)).coerceAtLeast(dpF(24f)) *
-            pressScale * LiquidGlassMath.volumeScaleY(stretch)
+        // V8.1 滑块大小：宽高同步缩放（70%–130%），高不超栏高。
+        val sizeScale = AppSettings.current.glassLensSize.coerceIn(0.70f, 1.30f)
+        val w = lensWidth * stretch * pressScale * sizeScale
+        val lensH = ((height - dpF(8f)).coerceAtLeast(dpF(24f)) *
+            pressScale * LiquidGlassMath.volumeScaleY(stretch) * sizeScale)
+            .coerceAtMost(height.toFloat())
         val lensTop = (height - lensH) / 2f
         lensRect.set(
             lensCenterX - w / 2f, lensTop,
@@ -1086,6 +1096,14 @@ class GlassCapsuleBar @JvmOverloads constructor(
     }
 
     override fun onDraw(canvas: Canvas) {
+        val savedCount = canvas.saveCount
+        runCatching { onDrawInternal(canvas) }.onFailure { e ->
+            Log.e("GlassCapsuleBar", "onDraw failed", e)
+            runCatching { canvas.restoreToCount(savedCount) }
+        }
+    }
+
+    private fun onDrawInternal(canvas: Canvas) {
         val frameStartNanos = if (animationHint.isActive) System.nanoTime() else 0L
         super.onDraw(canvas)
         if (width == 0 || height == 0) return
@@ -1205,6 +1223,16 @@ class GlassCapsuleBar @JvmOverloads constructor(
      * 代价：常驻模式每帧子 View 绘制两遍（栏面积小，静止零重绘）。
      */
     override fun dispatchDraw(canvas: Canvas) {
+        // V8.1 绘制全包裹：触摸后透镜长出走双层裁切绘制，异常降级普通绘制不闪退。
+        val savedCount = canvas.saveCount
+        runCatching { dispatchDrawInternal(canvas) }.onFailure { e ->
+            Log.e("GlassCapsuleBar", "dispatchDraw failed", e)
+            runCatching { canvas.restoreToCount(savedCount) }
+            runCatching { super.dispatchDraw(canvas) }
+        }
+    }
+
+    private fun dispatchDrawInternal(canvas: Canvas) {
         // V7.2：常驻模式恒双层；悬浮窗 lensDualLayerFollow 时滑块
         // 可见期间双层（上层保留各段语义色，不统一染 accent）。
         val dualLayer = segmentViews.isNotEmpty() &&
@@ -1885,7 +1913,16 @@ class GlassCapsuleBar @JvmOverloads constructor(
         return event.actionMasked == MotionEvent.ACTION_DOWN
     }
 
-    override fun onTouchEvent(event: MotionEvent): Boolean {
+    override fun onTouchEvent(event: MotionEvent): Boolean =
+        // V8.1 触摸全包裹：空壳胶囊手刚放上闪退兜底，异常只吞本次触摸。
+        runCatching { onTouchEventInternal(event) }.getOrElse { e ->
+            Log.e("GlassCapsuleBar", "onTouchEvent failed", e)
+            touching = false
+            sliding = false
+            true
+        }
+
+    private fun onTouchEventInternal(event: MotionEvent): Boolean {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 parent?.requestDisallowInterceptTouchEvent(true)

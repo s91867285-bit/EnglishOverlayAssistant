@@ -948,6 +948,11 @@ class SettingsPageController(
             toProgress = { (it.glassInertia * 100).roundToInt() },
             format = { "${(it.glassInertia * 100).roundToInt()}%" }
         ) { p -> AppSettings.update { it.copy(glassInertia = p / 100f) } }
+        bindSlider(
+            R.id.seekGlassLensSize, R.id.tvGlassLensSizeValue,
+            toProgress = { ((it.glassLensSize - 0.70f) * 100).roundToInt() },
+            format = { "${(it.glassLensSize * 100).roundToInt()}%" }
+        ) { p -> AppSettings.update { it.copy(glassLensSize = 0.70f + p / 100f) } }
         // 悬浮窗外观
         bindSlider(
             R.id.seekBallSize, R.id.tvBallSizeValue,
@@ -1293,7 +1298,8 @@ class SettingsPageController(
         /** 按下抬起放大。 */
         var pressScale: Float = 1f
 
-        fun lensWidthPx(w: Float): Float = (w - dp(24f)) * 0.42f
+        fun lensWidthPx(w: Float): Float =
+            (w - dp(24f)) * 0.42f * settings.glassLensSize.coerceIn(0.70f, 1.30f)
         fun minCenterPx(w: Float): Float = dp(12f) + lensWidthPx(w) / 2f
         fun maxCenterPx(w: Float): Float = w - dp(12f) - lensWidthPx(w) / 2f
         fun lensCenterPx(w: Float): Float =
@@ -1341,9 +1347,10 @@ class SettingsPageController(
             val trackH = dp(46f)
             val trackTop = (h - trackH) / 2f
             rect.set(dp(12f), trackTop, w - dp(12f), trackTop + trackH)
-            val lensW = rect.width() * 0.42f * stretch * pressScale
+            val sizeScale = settings.glassLensSize.coerceIn(0.70f, 1.30f)
+            val lensW = rect.width() * 0.42f * stretch * pressScale * sizeScale
             val lensH = ((dp(40f) * settings.glassMagnify).coerceAtMost(trackH) *
-                pressScale / stretch.coerceAtLeast(0.5f)).coerceAtMost(trackH)
+                pressScale / stretch.coerceAtLeast(0.5f) * sizeScale).coerceAtMost(trackH)
             val lensCx = lensCenterPx(w) + dp(springOffsetDp)
             lens.set(
                 lensCx - lensW / 2f, h / 2f - lensH / 2f,

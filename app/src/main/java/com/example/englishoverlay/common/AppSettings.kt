@@ -73,7 +73,9 @@ data class Settings(
     /** 滑块弹簧阻尼比（0.35–1.0）。 */
     val glassSpringDamping: Float = 0.72f,
     /** 滑块松手惯性倍率（0–1.5，默认 0.45；影响投影选段、初速度与过冲）。 */
-    val glassInertia: Float = 0.45f
+    val glassInertia: Float = 0.45f,
+    /** V8.1 滑块（透镜）大小倍率（0.70–1.30，默认 1.0；宽高同步缩放）。 */
+    val glassLensSize: Float = 1.0f
 ) {
     /** 钳制全部字段到合法范围；颜色强制不透明。 */
     fun sanitized(): Settings = copy(
@@ -100,7 +102,8 @@ data class Settings(
         glassMagnify = glassMagnify.coerceIn(1.0f, 1.16f),
         glassSpringStiffness = glassSpringStiffness.coerceIn(120f, 700f),
         glassSpringDamping = glassSpringDamping.coerceIn(0.35f, 1.0f),
-        glassInertia = glassInertia.coerceIn(0f, 1.5f)
+        glassInertia = glassInertia.coerceIn(0f, 1.5f),
+        glassLensSize = glassLensSize.coerceIn(0.70f, 1.30f)
     )
 
     /** 悬浮窗实际生效的强调色：跟随时取应用色，否则取独立色。 */
@@ -197,7 +200,8 @@ object AppSettings {
             glassMagnify = d.glassMagnify,
             glassSpringStiffness = d.glassSpringStiffness,
             glassSpringDamping = d.glassSpringDamping,
-            glassInertia = d.glassInertia
+            glassInertia = d.glassInertia,
+            glassLensSize = d.glassLensSize
         )
     }
 
@@ -233,7 +237,8 @@ object AppSettings {
             glassMagnify = p.getFloat(KEY_GLASS_MAGNIFY, d.glassMagnify),
             glassSpringStiffness = p.getFloat(KEY_GLASS_STIFFNESS, d.glassSpringStiffness),
             glassSpringDamping = p.getFloat(KEY_GLASS_DAMPING, d.glassSpringDamping),
-            glassInertia = p.getFloat(KEY_GLASS_INERTIA, d.glassInertia)
+            glassInertia = p.getFloat(KEY_GLASS_INERTIA, d.glassInertia),
+            glassLensSize = p.getFloat(KEY_GLASS_LENS_SIZE, d.glassLensSize)
         )
     }
 
@@ -269,6 +274,7 @@ object AppSettings {
             .putFloat(KEY_GLASS_STIFFNESS, s.glassSpringStiffness)
             .putFloat(KEY_GLASS_DAMPING, s.glassSpringDamping)
             .putFloat(KEY_GLASS_INERTIA, s.glassInertia)
+            .putFloat(KEY_GLASS_LENS_SIZE, s.glassLensSize)
             .apply()
     }
 
@@ -302,4 +308,5 @@ object AppSettings {
     private const val KEY_GLASS_STIFFNESS = "glass_spring_stiffness"
     private const val KEY_GLASS_DAMPING = "glass_spring_damping"
     private const val KEY_GLASS_INERTIA = "glass_inertia"
+    private const val KEY_GLASS_LENS_SIZE = "glass_lens_size"
 }
