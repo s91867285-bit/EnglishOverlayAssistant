@@ -215,6 +215,26 @@ object LiquidGlassMath {
      * 取距投影位置最近的段中心。快速甩动落到甩向的段，
      * 慢速松手等价于位置选段。[centers] 为各段中心 x（升序）。
      */
+    /**
+     * V7.5 松手触发容差：手指在胶囊附近（横向外扩 [tolX]、纵向
+     * 外扩 [tolY]）松手即算滑到该段立即触发；明显滑远才取消。
+     * 纯函数供单测逐段验证六按钮松手判定。
+     */
+    fun releaseInside(
+        x: Float, y: Float, width: Float, height: Float,
+        tolX: Float, tolY: Float
+    ): Boolean = x >= -tolX && x <= width + tolX &&
+        y >= -tolY && y <= height + tolY
+
+    /** 松手所在段：按段边界 [edges]（size=段数+1）判定，越界钳到端段。 */
+    fun releaseSegmentIndex(x: Float, edges: FloatArray): Int {
+        if (edges.size < 2) return -1
+        for (i in 0 until edges.size - 1) {
+            if (x >= edges[i] && x < edges[i + 1]) return i
+        }
+        return if (x < edges[0]) 0 else edges.size - 2
+    }
+
     fun projectedIndex(
         centerX: Float, velocityX: Float, centers: FloatArray,
         projectionSec: Float = LiquidGlassTuning.RELEASE_PROJECTION_SEC

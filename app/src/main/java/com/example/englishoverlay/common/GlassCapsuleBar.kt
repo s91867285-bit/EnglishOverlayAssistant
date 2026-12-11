@@ -1215,6 +1215,11 @@ class GlassCapsuleBar @JvmOverloads constructor(
             return
         }
         val settings = AppSettings.current
+        // V7.5：悬浮窗（非常驻）底层保留各段语义色不失色，
+        // 只有常驻导航底层才强制未选中白 72%。
+        baseTintPaint.colorFilter = if (persistentSelection) {
+            PorterDuffColorFilter(0xB8FFFFFF.toInt(), PorterDuff.Mode.SRC_IN)
+        } else null
         val baseLayer = canvas.saveLayer(null, baseTintPaint)
         super.dispatchDraw(canvas)
         canvas.restoreToCount(baseLayer)
@@ -1996,10 +2001,13 @@ class GlassCapsuleBar @JvmOverloads constructor(
                 // V5.5：松手判定只看手指当前所在区域，无停留/dwell/防抖。
                 // 容差放宽（横 ±24dp、纵 ±28dp）：滑动中拇指自然漂移/快速
                 // 滑动过冲端段仍算在胶囊内即时触发；明显滑出才取消。
-                val inside = event.x >= -dpF(24f) && event.x <= width + dpF(24f) &&
-                    event.y >= -dpF(28f) && event.y <= height + dpF(28f)
+                // V7.5 容差再放宽：快速滑动松手时拇指常越出胶囊边缘，
+                // 只要还在胶囊附近就按手指所在段立即触发，不吞触发；
+                // 明显滑远（横 >56dp / 纵 >44dp）才算取消。
+                val inside = LiquidGlassMath.releaseInside(
+                    event.x, event.y, width.toFloat(), height.toFloat(),
+                    dpF(56f), dpF(44f))
                 val releaseIndex = segmentIndexAt(event.x.coerceIn(0f, width.toFloat()))
-                val durationMs = SystemClock.elapsedRealtime() - downTimeMs
                 if (!sliding) {
                     // 点按判定：未超滑动阈值。长按静止（>500ms）不误触发，
                     // 按压反馈衰减即可；正常点按松手即时触发被点按钮，
@@ -2030,9 +2038,11 @@ class GlassCapsuleBar @JvmOverloads constructor(
                         if (!longPressFired) onDisabledSegment?.invoke(index)
                         settleLensToSelected()
                         startFrameLoop()
-                    } else if (inside && index >= 0 && durationMs <= 500L &&
+                    } else if (inside && index >= 0 &&
                         releaseIndex == index
                     ) {
+                        // V7.5 去掉 500ms 时长门：按住再松手也立即触发，
+                        // 不因停留久就吞掉（置灰段已在上分支只提示）。
                         tapIndex = index
                         tapX = event.x
                         tapY = event.y
@@ -2056,10 +2066,12 @@ class GlassCapsuleBar @JvmOverloads constructor(
                                     .coerceIn(-1600f, 1600f)
                             startSpringTo(index, initialVelocity)
                         }
+                        // V7.5 先触发后动画：松手立即响应，动画并行。
+                        segmentViews.getOrNull(index)?.performClick()
+                        if (!isAttachedToWindow) { performClick(); return true }
                         beginAnimationHints()
                         startFrameLoop()
                         invalidateSegment(index)
-                        segmentViews.getOrNull(index)?.performClick()
                     } else {
                         // 长按静止/滑出小范围松手：不触发不切页，按压高光
                         // 衰减，透镜弹簧回选中段（打断动画后也不僵住）。

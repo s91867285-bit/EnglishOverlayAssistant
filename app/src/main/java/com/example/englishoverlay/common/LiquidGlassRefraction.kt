@@ -318,13 +318,24 @@ class LiquidGlassRefraction(private val density: Float) {
                 val paint = Paint()
                 paint.shader = LinearGradient(
                     0f, 0f, width.toFloat(), height.toFloat(),
-                    intArrayOf(0xFF1B2742.toInt(), 0xFF131A2C.toInt(), 0xFF0B1020.toInt()),
+                    intArrayOf(0xFF16213C.toInt(), 0xFF0E1528.toInt(), 0xFF070C18.toInt()),
                     floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP
                 )
                 canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), paint)
                 paint.shader = null
+                // V7.5 效果图方向：深墨蓝底 + 左上冰蓝/右下黄铜极淡光晕，
+                // 边缘折射时有色彩流动、通透不发灰；中心仍深，文字可读。
+                paint.shader = android.graphics.RadialGradient(
+                    width * 0.12f, height * 0.05f, maxOf(width, height) * 0.75f,
+                    intArrayOf(0x2E3D6FB8, 0x00000000), null, Shader.TileMode.CLAMP)
+                canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), paint)
+                paint.shader = android.graphics.RadialGradient(
+                    width * 0.92f, height * 1.0f, maxOf(width, height) * 0.70f,
+                    intArrayOf(0x26F5B94C, 0x00000000), null, Shader.TileMode.CLAMP)
+                canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), paint)
+                paint.shader = null
                 paint.color = 0xFFFFFFFF.toInt()
-                paint.alpha = 14
+                paint.alpha = 8
                 canvas.drawRect(0f, 0f, width.toFloat(), maxOf(1f, height * 0.30f), paint)
                 bitmap
             } catch (t: Throwable) {

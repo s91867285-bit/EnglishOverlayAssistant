@@ -7,16 +7,16 @@
     <item>
         <shape android:shape="rectangle">
             <corners android:radius="24dp" />
-            <gradient android:angle="315" android:startColor="#D9FFFFFF"
-                android:centerColor="#8CF5B94C" android:endColor="#4DFFFFFF"
+            <gradient android:angle="315" android:startColor="#99FFFFFF"
+                android:centerColor="#59F5B94C" android:endColor="#4DFFFFFF"
                 android:type="linear" />
         </shape>
     </item>
     <item android:left="1.2dp" android:top="1.2dp" android:right="1.2dp" android:bottom="1.2dp">
         <shape android:shape="rectangle">
             <corners android:radius="22.8dp" />
-            <gradient android:angle="270" android:startColor="#E61A2238"
-                android:centerColor="#E6131A2C" android:endColor="#F20B1020"
+            <gradient android:angle="270" android:startColor="#E6121B31"
+                android:centerColor="#E60D1424" android:endColor="#F2070C18"
                 android:type="linear" />
         </shape>
     </item>

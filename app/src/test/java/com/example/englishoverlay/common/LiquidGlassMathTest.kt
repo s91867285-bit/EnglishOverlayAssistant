@@ -224,4 +224,21 @@ class LiquidGlassMathTest {
             0.001f
         )
     }
+
+    @Test
+    fun release_sixSegments_triggerByFingerPosition() {
+        // 六按钮等宽 100px：逐段中心松手必命中该段
+        val edges = floatArrayOf(0f, 100f, 200f, 300f, 400f, 500f, 600f)
+        for (i in 0 until 6) {
+            assertEquals(i, LiquidGlassMath.releaseSegmentIndex(i * 100f + 50f, edges))
+            // 段内靠边松手仍命中
+            assertEquals(i, LiquidGlassMath.releaseSegmentIndex(i * 100f + 2f, edges))
+            assertEquals(i, LiquidGlassMath.releaseSegmentIndex(i * 100f + 98f, edges))
+        }
+        // 容差内越界松手仍触发端段，明显滑远才取消
+        assertTrue(LiquidGlassMath.releaseInside(-50f, 30f, 600f, 60f, 56f, 44f))
+        assertTrue(LiquidGlassMath.releaseInside(650f, -40f, 600f, 60f, 56f, 44f))
+        assertTrue(!LiquidGlassMath.releaseInside(-80f, 30f, 600f, 60f, 56f, 44f))
+        assertTrue(!LiquidGlassMath.releaseInside(300f, 140f, 600f, 60f, 56f, 44f))
+    }
 }

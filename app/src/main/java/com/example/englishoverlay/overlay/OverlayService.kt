@@ -846,35 +846,23 @@ class OverlayService : Service() {
     }
 
     /**
-     * V7.0 系统 blur-behind（API31+）：半径取设置 glassBlurDp
-     * （简化档减半、关闭档清零），需系统跨窗模糊开启
-     * （WindowManager.isCrossWindowBlurEnabled）才生效；系统不允许
-     * 或低版本时静默无模糊，外壳靠着色玻璃 drawable 自身成立。
-     * 不用截屏做背景。注意系统按窗口矩形模糊，圆角外侧可能有
-     * 极淡模糊晕（系统限制，无形状掩膜 API）。
+     * V7.5 关闭 blur-behind：真机（vivo/OriginOS）上 FLAG_BLUR_BEHIND
+     * 实际把整屏背景都模糊了，只有悬浮窗/悬浮球清晰，面板外不可读。
+     * 故面板与悬浮球一律清除该标志、半径清零，面板外屏幕保持清晰
+     * 可读可点；玻璃质感靠面板自身 shader/着色层成立，不靠系统模糊。
+     * 不用截屏做背景。做不到直说：系统无只模糊窗口矩形的可靠口径，
+     * 因此宁可不用，也不全屏糊。
      */
     private fun applyBlurBehind(
         params: WindowManager.LayoutParams, settings: SettingsData
     ) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
-        val mode = effectiveGlassMode(settings)
-        val radiusDp = when (mode) {
-            1 -> settings.glassBlurDp
-            2 -> settings.glassBlurDp * 0.5f
-            else -> 0f
-        }
-        val systemAllows = runCatching {
-            windowManager.isCrossWindowBlurEnabled
-        }.getOrDefault(false)
-        if (radiusDp > 0f && systemAllows) {
-            params.flags = params.flags or
-                WindowManager.LayoutParams.FLAG_BLUR_BEHIND
-            params.blurBehindRadius = dp((radiusDp + 0.5f).toInt().coerceAtLeast(1))
-        } else {
-            params.flags = params.flags and
-                WindowManager.LayoutParams.FLAG_BLUR_BEHIND.inv()
-            params.blurBehindRadius = 0
-        }
+        params.flags = params.flags and
+            WindowManager.LayoutParams.FLAG_BLUR_BEHIND.inv()
+        params.flags = params.flags and
+            WindowManager.LayoutParams.FLAG_DIM_BEHIND.inv()
+        params.dimAmount = 0f
+        params.blurBehindRadius = 0
     }
 
     /** keepScreenOn：仅面板展开时给面板窗口加常亮标志，收起/关闭设置即清。 */
@@ -3095,13 +3083,13 @@ class GlassPanelLayout @JvmOverloads constructor(
                     edgeBandPx = dpF(maxOf(settings.glassEdgeBandDp, 16f)),
                     blurPx = dpF(settings.glassBlurDp * 0.6f),
                     dispersionPx = dpF(settings.glassDispersionDp),
-                    fillWhite = glassTintOpacity,
+                    fillWhite = glassTintOpacity * 0.35f,
                     rimWidthPx = dpF(LiquidGlassTuning.RIM_WIDTH_DP),
                     rimStrength = glassRimStrength,
                     magnify = settings.glassMagnify,
-                    saturation = 1.25f,
-                    brightness = 0f,
-                    suppress = 0.55f
+                    saturation = 1.45f,
+                    brightness = -0.02f,
+                    suppress = 0.30f
                 ),
                 backdrop = bitmap,
                 backdropOffsetPx = -highlightShiftPx * 0.5f,
