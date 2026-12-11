@@ -117,6 +117,22 @@ class OverlayService : Service() {
     private var ballParams: WindowManager.LayoutParams? = null
     private var panelParams: WindowManager.LayoutParams? = null
 
+    // ---- V7.8 空壳悬浮窗 ----
+    // 球右侧分支小按钮：点击复制一个外观一模一样的悬浮窗空壳，
+    // 不共享屏幕（不启动 MediaProjection、不 OCR、不朗读真实内容）。
+    private var branchView: View? = null
+    private var branchParams: WindowManager.LayoutParams? = null
+    private var shellCounter = 0
+    private val shells = mutableListOf<ShellWindow>()
+
+    private class ShellWindow(
+        val index: Int,
+        val panel: View,
+        val panelParams: WindowManager.LayoutParams,
+        var ball: View? = null,
+        var ballParams: WindowManager.LayoutParams? = null
+    )
+
     // 面板控件
     private var panelHeader: View? = null
     private var tvEnglish: TextView? = null
@@ -293,6 +309,8 @@ class OverlayService : Service() {
             panelView = null
             panelParams = null
         }
+        runCatching { createBranchButton() }
+            .onFailure { Log.e(TAG, "createBranchButton failed", it) }
         runCatching { observeState() }
             .onFailure { Log.e(TAG, "observeState failed", it) }
         // 按当前设置整体应用一次（尺寸/颜色/排版/朗读参数），再订阅变化实时生效；
@@ -345,6 +363,7 @@ class OverlayService : Service() {
                 safeUpdateLayout(view, p)
             }
         }
+        syncBranchButton()
         contentScroll?.maxHeightPx = (screenHeight() * 0.40f).toInt()
         saveBallPosition()
         savePanelPosition()
@@ -372,6 +391,11 @@ class OverlayService : Service() {
         equalizerAnimator?.cancel()
         ringAnimator?.cancel()
         runCatching { SpeechHub.manager.stop() }
+        // 原窗关闭（服务销毁）时空壳一并移除，不留无主窗口。
+        removeAllShells()
+        branchView?.let { runCatching { windowManager.removeView(it) } }
+        branchView = null
+        branchParams = null
         ballView?.let {
             HighRefresh.clearSurfaceFrameRate(it)
             runCatching { windowManager.removeView(it) }
@@ -643,6 +667,387 @@ class OverlayService : Service() {
             .onFailure { Log.e(TAG, "applySettings on new panel failed", it) }
     }
 
+
+    // ---------------- V7.8 空壳悬浮窗 ----------------
+    //
+    // 球右侧分支小按钮（+）→ 复制一个外观一模一样的悬浮窗空壳：
+    // 同一面板布局/玻璃参数/六按钮胶囊/大小排版/主题色，可拖动、
+    // 可收起成同款悬浮球、可关闭，可多次创建各自独立。
+    // 不共享屏幕：不启动 MediaProjection、不 OCR、不识别、不朗读，
+    // 原文/译文为占位文案，业务按钮只做外观反馈/提示。
+    // 原窗关闭（服务销毁）时空壳一并移除，不留无主窗口。
+
+    private fun createBranchButton() {
+        if (branchView != null || ballView == null) return
+        val size = dp(28)
+        val view = TextView(this).apply {
+            text = "+"
+            textSize = 17f
+            gravity = Gravity.CENTER
+            includeFontPadding = false
+            setTextColor(0xFFFFFFFF.toInt())
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                intArrayOf(0xE63A4A6E.toInt(), 0xD91A2238.toInt(), 0xF20B1020.toInt())
+            ).apply {
+                shape = GradientDrawable.OVAL
+                setStroke(
+                    dp(1).coerceAtLeast(1),
+                    ThemeAccent.withAlpha(accent(), 0xB3)
+                )
+            }
+            elevation = dp(10).toFloat()
+            contentDescription = "复制一个空壳悬浮窗（不共享屏幕）"
+            setOnClickListener {
+                if (currentSettings.hapticsEnabled) {
+                    performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                }
+                createShellWindow()
+            }
+        }
+        val params = baseParams(size, size)
+        branchView = view
+        branchParams = params
+        windowManager.addView(view, params)
+        syncBranchButton()
+    }
+
+    /** 分支小按钮跟随球：贴球右侧中部（靠右边缘时翻到左侧防出屏），面板展开时隐藏。 */
+    private fun syncBranchButton() {
+        val view = branchView ?: return
+        val params = branchParams ?: return
+        val bp = ballParams ?: return
+        val rootPx = dp(currentSettings.ballSizeDp + 12)
+        val size = dp(28)
+        var x = bp.x + rootPx - dp(12)
+        if (x + size > screenWidth()) x = bp.x - size + dp(12)
+        params.x = x.coerceIn(0, (screenWidth() - size).coerceAtLeast(0))
+        params.y = (bp.y + rootPx / 2 - size / 2)
+            .coerceIn(0, (screenHeight() - size).coerceAtLeast(0))
+        (view.background as? GradientDrawable)?.setStroke(
+            dp(1).coerceAtLeast(1), ThemeAccent.withAlpha(accent(), 0xB3)
+        )
+        view.visibility =
+            if (isPanelVisible || ballView?.visibility != View.VISIBLE) View.GONE
+            else View.VISIBLE
+        safeUpdateLayout(view, params)
+    }
+
+    private fun createShellWindow() {
+        if (shells.size >= 8) {
+            toast("空壳悬浮窗最多 8 个，先关闭几个")
+            return
+        }
+        runCatching {
+            val index = ++shellCounter
+            val view = overlayInflater().inflate(R.layout.layout_overlay_panel, null)
+            view.elevation = dp(12).toFloat()
+            // 占位文案与状态：明确不共享屏幕，不接任何真实业务。
+            view.findViewById<TextView>(R.id.tvTitle)?.text = "英语助手"
+            view.findViewById<TextView>(R.id.tvAiStatus)?.text = "空壳 · 未共享屏幕"
+            view.findViewById<TextView>(R.id.tvEnglish)?.text =
+                "空壳悬浮窗 · 未共享屏幕"
+            view.findViewById<TextView>(R.id.tvTranslation)?.text =
+                "不识别、不朗读，仅外观演示（空壳 $index）"
+            listOf<Int>(
+                R.id.vTopBar, R.id.errorBar, R.id.skeletonBox, R.id.tvExpand,
+                R.id.tvRawToggle, R.id.tvRecitationMeta, R.id.vPlayProgress
+            ).forEach { view.findViewById<View>(it)?.visibility = View.GONE }
+            val params = baseParams(panelWidth(), WindowManager.LayoutParams.WRAP_CONTENT)
+                .apply { dimAmount = 0f }
+            // 级联错位，避免多个空壳完全重叠；基准取原面板/球位置。
+            val offset = dp(24) * (shells.size % 5)
+            val baseX = panelParams?.x ?: ballParams?.x ?: dp(4)
+            val baseY = panelParams?.y ?: ballParams?.y ?: dp(180)
+            params.x = (baseX + offset)
+                .coerceIn(0, (screenWidth() - params.width).coerceAtLeast(0))
+            params.y = (baseY + offset)
+                .coerceIn(0, (screenHeight() - dp(240)).coerceAtLeast(0))
+            val shell = ShellWindow(index, view, params)
+            shells.add(shell)
+            setupShellPanel(shell)
+            windowManager.addView(view, params)
+            applyShellAppearance(shell)
+            toast("已创建空壳悬浮窗 $index（未共享屏幕）")
+        }.onFailure { e ->
+            Log.e(TAG, "createShellWindow failed", e)
+            toast("空壳悬浮窗创建失败")
+        }
+    }
+
+    private fun setupShellPanel(shell: ShellWindow) {
+        val view = shell.panel
+        val compact = compactButtons
+        val buttons = listOf<Pair<Int, String>>(
+            R.id.btnPlay to (if (compact) "▶" else "▶ 朗读"),
+            R.id.btnMemory to (if (compact) "记忆" else "开始记忆"),
+            R.id.btnRecitation to (if (compact) "背诵" else "背诵辅助"),
+            R.id.btnReRecognize to "↻",
+            R.id.btnCollapse to (if (compact) "▾" else "收起"),
+            R.id.btnClose to (if (compact) "✕" else "关闭")
+        )
+        val colors = listOf(
+            0xFF4FD1A1.toInt(), 0xFF6FE3E0.toInt(), 0xFFFFD34D.toInt(),
+            0xFFFFFFFF.toInt(), 0xFFFFFFFF.toInt(), 0xFFFF9EBB.toInt()
+        )
+        buttons.forEachIndexed { i, (id, label) ->
+            view.findViewById<Button>(id)?.apply {
+                text = label
+                setTextColor(colors[i])
+                background = null
+                stateListAnimator = null
+                elevation = 0f
+                setCompoundDrawables(null, null, null, null)
+                setOnClickListener {
+                    when (id) {
+                        R.id.btnCollapse -> collapseShell(shell)
+                        R.id.btnClose -> closeShell(shell)
+                        else -> toast("空壳悬浮窗 · 未共享屏幕")
+                    }
+                }
+            }
+        }
+        // 排版与原窗一致：两行三列时后三钮移第二行；文字顺序互换。
+        if (currentSettings.buttonLayout == 1) {
+            val row2 = view.findViewById<LinearLayout>(R.id.capsuleRow2)
+            listOf<Int>(R.id.btnReRecognize, R.id.btnCollapse, R.id.btnClose)
+                .forEach { id ->
+                    val btn = view.findViewById<Button>(id) ?: return@forEach
+                    (btn.parent as? ViewGroup)?.removeView(btn)
+                    btn.layoutParams = LinearLayout.LayoutParams(
+                        0, LinearLayout.LayoutParams.MATCH_PARENT, 1f
+                    )
+                    row2?.addView(btn)
+                }
+            view.findViewById<View>(R.id.capsuleBar2)?.visibility = View.VISIBLE
+        }
+        if (currentSettings.textOrder == 1) {
+            val column = view.findViewById<LinearLayout>(R.id.contentColumn)
+            val english = view.findViewById<View>(R.id.englishBox)
+            val translation = view.findViewById<View>(R.id.translationBox)
+            if (column != null && english != null && translation != null) {
+                column.removeView(english)
+                column.removeView(translation)
+                (translation.layoutParams as? LinearLayout.LayoutParams)?.topMargin = 0
+                (english.layoutParams as? LinearLayout.LayoutParams)?.topMargin = dp(8)
+                column.addView(translation, 1.coerceAtMost(column.childCount))
+                column.addView(english, 2.coerceAtMost(column.childCount))
+            }
+        }
+        listOf<Int>(R.id.capsuleBar, R.id.capsuleBar2).forEach { id ->
+            view.findViewById<GlassCapsuleBar>(id)?.apply {
+                lensDualLayerFollow = true
+                hapticsEnabled = currentSettings.hapticsEnabled
+                accentColor = accent()
+                layoutParams = layoutParams.apply {
+                    height = dp(currentSettings.capsuleHeightDp)
+                }
+            }
+        }
+        attachShellDrag(view, shell.panelParams, panel = true)
+    }
+
+    /** 空壳外观同步：玻璃档位/圆角/不透明度/主题色/字号与原窗一致。 */
+    private fun applyShellAppearance(shell: ShellWindow) {
+        val settings = currentSettings
+        val panel = shell.panel
+        val glassMode = effectiveGlassMode(settings)
+        (panel as? GlassPanelLayout)?.let { glass ->
+            glass.cornerRadiusDp = settings.panelCornerDp.toFloat()
+            glass.rimColor = accent()
+            glass.glassModeEffective = glassMode
+            glass.glassTintOpacity = settings.glassTintOpacity
+            glass.glassRimStrength = settings.glassRimStrength
+            glass.glassAlphaScale = if (glassMode == 3) 0f else settings.panelOpacity
+        }
+        (panel.background?.mutate() as? LayerDrawable)?.let { shellBg ->
+            val shellAlpha = (settings.panelOpacity * 255f).toInt().coerceIn(0, 255)
+            for (i in 0 until shellBg.numberOfLayers) {
+                val layer = shellBg.getDrawable(i) as? GradientDrawable ?: continue
+                val insetDp = if (i == 0) 0f else 1.2f
+                layer.cornerRadius = (settings.panelCornerDp - insetDp)
+                    .coerceAtLeast(0f) * resources.displayMetrics.density
+                when (i) {
+                    0 -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        layer.colors = intArrayOf(
+                            0xD9FFFFFF.toInt(),
+                            ThemeAccent.withAlpha(accent(), 0x8C),
+                            0x4DFFFFFF
+                        )
+                    }
+                    1 -> {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            layer.colors = intArrayOf(
+                                0xF20D1628.toInt(), 0xF2081020.toInt(), 0xFA040814.toInt()
+                            )
+                        }
+                        layer.alpha = shellAlpha
+                    }
+                    else -> layer.alpha = if (glassMode == 3) 0 else shellAlpha
+                }
+            }
+        }
+        val scale = settings.panelFontScale
+        panel.findViewById<TextView>(R.id.tvEnglish)
+            ?.setTextSize(TypedValue.COMPLEX_UNIT_SP, 19f * scale)
+        panel.findViewById<TextView>(R.id.tvTranslation)
+            ?.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f * scale)
+        panel.findViewById<TextView>(R.id.tvTitle)
+            ?.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f * scale)
+        listOf<Int>(R.id.capsuleBar, R.id.capsuleBar2).forEach { id ->
+            panel.findViewById<GlassCapsuleBar>(id)?.apply {
+                accentColor = accent()
+                hapticsEnabled = settings.hapticsEnabled
+            }
+        }
+        shell.ball?.let { ball ->
+            (ball.findViewById<View>(R.id.vBallCore) as? GlassBallLayout)?.let { core ->
+                core.glassModeEffective = glassMode
+                core.glassTintOpacity = settings.glassTintOpacity
+                core.glassRimStrength = settings.glassRimStrength
+                core.rimColor = accent()
+                core.invalidate()
+            }
+        }
+        panel.invalidate()
+    }
+
+    /** 空壳收起：面板隐藏，换同款玻璃悬浮球（点球重新展开空壳面板）。 */
+    private fun collapseShell(shell: ShellWindow) {
+        shell.panel.visibility = View.GONE
+        if (shell.ball == null) {
+            val ball = overlayInflater().inflate(R.layout.layout_overlay_ball, null)
+            val rootPx = dp(currentSettings.ballSizeDp + 12)
+            ball.layoutParams = FrameLayout.LayoutParams(rootPx, rootPx)
+            ball.findViewById<View>(R.id.vBallCore)?.layoutParams =
+                FrameLayout.LayoutParams(
+                    dp(currentSettings.ballSizeDp), dp(currentSettings.ballSizeDp),
+                    Gravity.CENTER
+                )
+            ball.contentDescription = "空壳悬浮窗，点按展开"
+            val params = baseParams(
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.WRAP_CONTENT
+            )
+            params.x = shell.panelParams.x
+                .coerceIn(0, (screenWidth() - rootPx).coerceAtLeast(0))
+            params.y = shell.panelParams.y
+                .coerceIn(0, (screenHeight() - rootPx).coerceAtLeast(0))
+            shell.ball = ball
+            shell.ballParams = params
+            attachShellDrag(ball, params, panel = false) { expandShell(shell) }
+            runCatching { windowManager.addView(ball, params) }
+                .onFailure { Log.e(TAG, "add shell ball failed", it) }
+            applyShellAppearance(shell)
+        } else {
+            shell.ballParams?.let { bp ->
+                bp.x = shell.panelParams.x
+                    .coerceIn(0, (screenWidth() - dp(currentSettings.ballSizeDp + 12)).coerceAtLeast(0))
+                bp.y = shell.panelParams.y
+                    .coerceIn(0, (screenHeight() - dp(currentSettings.ballSizeDp + 12)).coerceAtLeast(0))
+                shell.ball?.let { safeUpdateLayout(it, bp) }
+            }
+            shell.ball?.visibility = View.VISIBLE
+        }
+    }
+
+    private fun expandShell(shell: ShellWindow) {
+        shell.ball?.visibility = View.GONE
+        shell.ballParams?.let { bp ->
+            shell.panelParams.x = bp.x
+                .coerceIn(0, (screenWidth() - shell.panelParams.width).coerceAtLeast(0))
+            shell.panelParams.y = bp.y
+                .coerceIn(0, (screenHeight() - dp(240)).coerceAtLeast(0))
+            safeUpdateLayout(shell.panel, shell.panelParams)
+        }
+        shell.panel.visibility = View.VISIBLE
+        shell.panel.alpha = 0f
+        shell.panel.scaleX = 0.82f
+        shell.panel.scaleY = 0.82f
+        shell.panel.animate().alpha(1f).scaleX(1f).scaleY(1f)
+            .setDuration(if (reducedMotion()) 0 else 260)
+            .setInterpolator(OvershootInterpolator(1.4f))
+            .start()
+    }
+
+    private fun closeShell(shell: ShellWindow) {
+        shells.remove(shell)
+        runCatching { windowManager.removeView(shell.panel) }
+        shell.ball?.let { runCatching { windowManager.removeView(it) } }
+        toast("空壳悬浮窗 ${shell.index} 已关闭")
+    }
+
+    private fun removeAllShells() {
+        shells.toList().forEach { shell ->
+            runCatching { windowManager.removeView(shell.panel) }
+            shell.ball?.let { runCatching { windowManager.removeView(it) } }
+        }
+        shells.clear()
+    }
+
+    /** 空壳拖动：整面板/球 1:1 跟手、边界钳制；球点按展开。 */
+    private fun attachShellDrag(
+        root: View,
+        params: WindowManager.LayoutParams,
+        panel: Boolean,
+        onClick: (() -> Unit)? = null
+    ) {
+        var downRawX = 0f
+        var downRawY = 0f
+        var startX = 0
+        var startY = 0
+        var dragging = false
+        val listener = View.OnTouchListener { view, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downRawX = event.rawX; downRawY = event.rawY
+                    startX = params.x; startY = params.y
+                    dragging = false
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = event.rawX - downRawX
+                    val dy = event.rawY - downRawY
+                    if (!dragging && abs(dx) + abs(dy) > dp(5)) dragging = true
+                    if (dragging) {
+                        val clampW = if (params.width > 0) params.width else view.width
+                        val clampH = if (panel) {
+                            view.height.takeIf { it > 0 } ?: dp(240)
+                        } else view.height
+                        params.x = (startX + dx).toInt()
+                            .coerceIn(0, (screenWidth() - clampW).coerceAtLeast(0))
+                        params.y = (startY + dy).toInt()
+                            .coerceIn(0, (screenHeight() - clampH).coerceAtLeast(0))
+                        safeUpdateLayout(view, params)
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (!dragging && event.actionMasked == MotionEvent.ACTION_UP) {
+                        onClick?.invoke()
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
+        if (!panel) {
+            root.setOnTouchListener(listener)
+            return
+        }
+        fun bind(view: View) {
+            if (view is Button || view is ImageButton) return
+            if (view.id == R.id.capsuleBar || view.id == R.id.capsuleBar2) return
+            if (view.isClickable) return
+            view.setOnTouchListener(listener)
+            if (view is ViewGroup) {
+                for (i in 0 until view.childCount) bind(view.getChildAt(i))
+            }
+        }
+        bind(root)
+    }
+
+
     // ---------------- 状态观察 ----------------
 
     private fun observeState() {
@@ -766,6 +1171,8 @@ class OverlayService : Service() {
         capsuleBar?.lensDualLayerFollow = true
         capsuleBar2?.lensDualLayerFollow = true
         applyBallGlass(settings)
+        syncBranchButton()
+        shells.forEach { applyShellAppearance(it) }
         // 识别周期变化且面板展开中：重启周期定时器，新周期立即生效。
         if (settings.ocrIntervalMs != previous.ocrIntervalMs && isPanelVisible) {
             startRealtimeRecognize()
@@ -1874,6 +2281,7 @@ class OverlayService : Service() {
                 ball.scaleY = 1f
             }
             publishBallNorm()
+            syncBranchButton()
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                 OverlayTileService.requestUpdate(this)
             }
@@ -1898,6 +2306,7 @@ class OverlayService : Service() {
         cancelPanelSizeAnim()
         panelSizeAnimSuppressUntilMs = SystemClock.elapsedRealtime() + 450L
         isPanelVisible = true
+        syncBranchButton()
         refreshKeepScreenOn()
         // 球即将隐藏：停旋转环无限动画；面板骨架/均衡器按当前状态恢复。
         stopRingRotation()
@@ -2028,6 +2437,7 @@ class OverlayService : Service() {
         // 收起一开始就置不可见：收起动画期间点球能立即重新展开，
         // 不被「面板还算可见」吞掉点击；实时识别/排除矩形同步停。
         isPanelVisible = false
+        syncBranchButton()
         cancelPanelSizeAnim()
         panelSizeAnimSuppressUntilMs = SystemClock.elapsedRealtime() + 450L
         refreshKeepScreenOn()
@@ -2274,7 +2684,7 @@ class OverlayService : Service() {
             if (nx <= 0f || nx >= maxX) { nx = nx.coerceIn(0f, maxX.toFloat()); flingVx = 0f }
             if (ny <= 0f || ny >= maxY) { ny = ny.coerceIn(0f, maxY.toFloat()); flingVy = 0f }
             params.x = nx.toInt(); params.y = ny.toInt()
-            safeUpdateLayout(handle, params); publishBallNorm()
+            safeUpdateLayout(handle, params); publishBallNorm(); syncBranchButton()
             onDragVelocity?.invoke(flingVx, flingVy)
             if (kotlin.math.hypot(flingVx, flingVy) < 70f) stopFling(handle, true)
             else Choreographer.getInstance().postFrameCallback(flingCallback)
@@ -2312,7 +2722,7 @@ class OverlayService : Service() {
                             .coerceIn(0, (screenWidth() - clampW).coerceAtLeast(0))
                         params.y = (startY + dy).toInt()
                             .coerceIn(0, (screenHeight() - clampH).coerceAtLeast(0))
-                        if (onMoved != null) onMoved() else { safeUpdateLayout(view, params); publishBallNorm() }
+                        if (onMoved != null) onMoved() else { safeUpdateLayout(view, params); publishBallNorm(); syncBranchButton() }
                     }
                     true
                 }
