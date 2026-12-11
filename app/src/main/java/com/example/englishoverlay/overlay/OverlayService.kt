@@ -536,7 +536,9 @@ class OverlayService : Service() {
         }
     }
 
-    private fun baseParams(width: Int, height: Int): WindowManager.LayoutParams =
+    private fun baseParams(
+        width: Int, height: Int, highRefresh: Boolean = true
+    ): WindowManager.LayoutParams =
         WindowManager.LayoutParams(
             width, height, overlayType(),
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
@@ -547,7 +549,10 @@ class OverlayService : Service() {
             gravity = Gravity.TOP or Gravity.START
             // 144 帧优化：窗口高刷投票（实际申请 min(144, 设备最高刷新率)）。
             // 只是向系统投票，最终刷新率由系统调度/用户设置决定。
-            HighRefresh.applyPreferredRefreshRate(this, this@OverlayService)
+            // V8.4 空壳不投高刷票：少一条窗口级原生路径。
+            if (highRefresh) {
+                HighRefresh.applyPreferredRefreshRate(this, this@OverlayService)
+            }
         }
 
 /**
@@ -816,7 +821,12 @@ class OverlayService : Service() {
         runCatching {
             val index = ++shellCounter
             val view = overlayInflater().inflate(R.layout.layout_overlay_panel, null)
-            view.elevation = dp(12).toFloat()
+            // V8.4 空壳保守渲染：软件层绘制绕开 HWUI/RuntimeShader/
+            // 阴影/clipToOutline 原生路径（触摸闪退 runCatching 拦不住，
+            // 疑原生层）；无 elevation 阴影、不裁 outline。不崩优先。
+            view.setLayerType(View.LAYER_TYPE_SOFTWARE, null)
+            view.elevation = 0f
+            view.clipToOutline = false
             // 占位文案与状态：明确不共享屏幕，不接任何真实业务。
             view.findViewById<TextView>(R.id.tvTitle)?.text = "英语助手"
             view.findViewById<TextView>(R.id.tvAiStatus)?.text = "空壳 · 未共享屏幕"
@@ -828,7 +838,14 @@ class OverlayService : Service() {
                 R.id.vTopBar, R.id.errorBar, R.id.skeletonBox, R.id.tvExpand,
                 R.id.tvRawToggle, R.id.tvRecitationMeta, R.id.vPlayProgress
             ).forEach { view.findViewById<View>(it)?.visibility = View.GONE }
-            val params = baseParams(panelWidth(), WindowManager.LayoutParams.WRAP_CONTENT)
+            // V8.4 固定窗口高：先测量再 addView，避免 WRAP_CONTENT
+            // 触摸/重绘时窗口 relayout→onSizeChanged→位图重建链。
+            view.measure(
+                View.MeasureSpec.makeMeasureSpec(panelWidth(), View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+            )
+            val shellH = view.measuredHeight.takeIf { it > 0 } ?: dp(240)
+            val params = baseParams(panelWidth(), shellH, highRefresh = false)
                 .apply { dimAmount = 0f }
             // 级联错位，避免多个空壳完全重叠；基准取原面板/球位置。
             val offset = dp(24) * (shells.size % 5)
@@ -855,6 +872,9 @@ class OverlayService : Service() {
 
     private fun setupShellPanel(shell: ShellWindow) {
         val view = shell.panel
+        (view as? GlassPanelLayout)?.onDrawError = {
+            mainHandler.post { closeShell(shell) }
+        }
         val compact = compactButtons
         val buttons = listOf<Pair<Int, String>>(
             R.id.btnPlay to (if (compact) "▶" else "▶ 朗读"),
@@ -917,7 +937,12 @@ class OverlayService : Service() {
         }
         listOf<Int>(R.id.capsuleBar, R.id.capsuleBar2).forEach { id ->
             view.findViewById<GlassCapsuleBar>(id)?.apply {
-                lensDualLayerFollow = true
+                // V8.4 空壳胶囊保守渲染：关双层裁切 saveLayer、
+                // 强制 Canvas 兜底档（无 shader/背景位图采样）；
+                // 异常自动移除空壳保主进程（post 避开分发/绘制中途）。
+                lensDualLayerFollow = false
+                forceFallbackTier = true
+                onError = { mainHandler.post { closeShell(shell) } }
                 hapticsEnabled = currentSettings.hapticsEnabled
                 accentColor = accent()
                 layoutParams = layoutParams.apply {
@@ -932,7 +957,9 @@ class OverlayService : Service() {
     private fun applyShellAppearance(shell: ShellWindow) {
         val settings = currentSettings
         val panel = shell.panel
-        val glassMode = effectiveGlassMode(settings)
+        // V8.4 空壳面板/球强制简化档（Canvas 深底+高光边），
+        // 不走 RuntimeShader；用户关玻璃（3）仍尊重。
+        val glassMode = effectiveGlassMode(settings).let { if (it == 1) 2 else it }
         (panel as? GlassPanelLayout)?.let { glass ->
             glass.cornerRadiusDp = settings.panelCornerDp.toFloat()
             glass.rimColor = accent()
@@ -1003,6 +1030,9 @@ class OverlayService : Service() {
         shell.panel.visibility = View.GONE
         if (shell.ball == null) {
             val ball = overlayInflater().inflate(R.layout.layout_overlay_ball, null)
+            ball.setLayerType(View.LAYER_TYPE_SOFTWARE, null)
+            ball.elevation = 0f
+            ball.clipToOutline = false
             val rootPx = dp(currentSettings.ballSizeDp + 12)
             ball.layoutParams = FrameLayout.LayoutParams(rootPx, rootPx)
             ball.findViewById<View>(R.id.vBallCore)?.layoutParams =
@@ -1011,14 +1041,13 @@ class OverlayService : Service() {
                     Gravity.CENTER
                 )
             ball.contentDescription = "空壳悬浮窗，点按展开"
-            val params = baseParams(
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                WindowManager.LayoutParams.WRAP_CONTENT
-            )
+            val params = baseParams(rootPx, rootPx, highRefresh = false)
             params.x = shell.panelParams.x
                 .coerceIn(0, (screenWidth() - rootPx).coerceAtLeast(0))
             params.y = shell.panelParams.y
                 .coerceIn(0, (screenHeight() - rootPx).coerceAtLeast(0))
+            (ball.findViewById<View>(R.id.vBallCore) as? GlassBallLayout)
+                ?.onDrawError = { mainHandler.post { closeShell(shell) } }
             shell.ball = ball
             shell.ballParams = params
             attachShellDrag(ball, params, panel = false) { expandShell(shell) }
@@ -1109,15 +1138,21 @@ class OverlayService : Service() {
                     val dy = event.rawY - downRawY
                     if (!dragging && abs(dx) + abs(dy) > dp(5)) dragging = true
                     if (dragging) {
-                        val clampW = if (params.width > 0) params.width else view.width
-                        val clampH = if (panel) {
-                            view.height.takeIf { it > 0 } ?: dp(240)
-                        } else view.height
+                        // V8.4 拖动闪退根因：旧版监听逐子 View 挂载，
+                        // MOVE 里 safeUpdateLayout(view=子View, params)
+                        // 拿非窗口根 View 调 WindowManager.updateViewLayout
+                        // （子 View 不在 WindowManager 注册表），且钳制高
+                        // 用子 View 高度。单点/胶囊滑动不走此路故不崩，
+                        // 一拖面板必走。现统一更新窗口根 root、钳制用
+                        // root 尺寸（params 已固定宽高）。
+                        val clampW = if (params.width > 0) params.width else root.width
+                        val clampH = if (params.height > 0) params.height
+                            else root.height.takeIf { it > 0 } ?: dp(240)
                         params.x = (startX + dx).toInt()
                             .coerceIn(0, (screenWidth() - clampW).coerceAtLeast(0))
                         params.y = (startY + dy).toInt()
                             .coerceIn(0, (screenHeight() - clampH).coerceAtLeast(0))
-                        safeUpdateLayout(view, params)
+                        safeUpdateLayout(root, params)
                     }
                     true
                 }
@@ -1132,23 +1167,22 @@ class OverlayService : Service() {
             }.getOrElse { e ->
                 Log.e(TAG, "shell touch failed", e)
                 dragging = false
+                // V8.4 崩溃自保：触摸异常自动移除该空壳保主进程。
+                mainHandler.post {
+                    shells.firstOrNull { it.panel === root || it.ball === root }
+                        ?.let { closeShell(it) }
+                }
                 true
             }
         }
-        if (!panel) {
-            root.setOnTouchListener(listener)
-            return
+        // V8.4 只挂根 + 内容滚动区：旧版逐子 View 挂同一监听，
+        // 与 ScrollView/可点子 View 分发交错；根监听靠事件冒泡
+        // 覆盖空白区拖动，按钮/胶囊照常自己收触摸。
+        root.setOnTouchListener(listener)
+        if (panel) {
+            root.findViewById<View>(R.id.contentScroll)
+                ?.setOnTouchListener(listener)
         }
-        fun bind(view: View) {
-            if (view is Button || view is ImageButton) return
-            if (view.id == R.id.capsuleBar || view.id == R.id.capsuleBar2) return
-            if (view.isClickable) return
-            view.setOnTouchListener(listener)
-            if (view is ViewGroup) {
-                for (i in 0 until view.childCount) bind(view.getChildAt(i))
-            }
-        }
-        bind(root)
     }
 
 
@@ -3382,7 +3416,11 @@ class OverlayService : Service() {
         (value * resources.displayMetrics.density).toInt()
 
     private fun toast(message: String) {
-        mainHandler.post { Toast.makeText(this, message, Toast.LENGTH_SHORT).show() }
+        mainHandler.post {
+            runCatching {
+                Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+            }.onFailure { Log.e(TAG, "toast failed", it) }
+        }
     }
 
     // ---------------- 截帧前隐藏面板（V4.1） ----------------
@@ -3582,11 +3620,16 @@ class MaxHeightScrollView @JvmOverloads constructor(
         set(value) { field = value; requestLayout() }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        val capped = MeasureSpec.makeMeasureSpec(
-            minOf(MeasureSpec.getSize(heightMeasureSpec).takeIf { it > 0 } ?: maxHeightPx, maxHeightPx),
-            MeasureSpec.AT_MOST
-        )
-        super.onMeasure(widthMeasureSpec, capped)
+        // V8.4 此前未包裹的测量路径。
+        runCatching {
+            val capped = MeasureSpec.makeMeasureSpec(
+                minOf(MeasureSpec.getSize(heightMeasureSpec).takeIf { it > 0 } ?: maxHeightPx, maxHeightPx),
+                MeasureSpec.AT_MOST
+            )
+            super.onMeasure(widthMeasureSpec, capped)
+        }.onFailure {
+            runCatching { super.onMeasure(widthMeasureSpec, heightMeasureSpec) }
+        }
     }
 }
 
@@ -3701,6 +3744,9 @@ class GlassPanelLayout @JvmOverloads constructor(
 
     private val refraction = LiquidGlassRefraction(density)
     private var proceduralBitmap: Bitmap? = null
+
+    /** V8.4 绘制/尺寸异常回调（空壳据此自移除保主进程）。 */
+    var onDrawError: (() -> Unit)? = null
     private var sheenProgress = -1f
     private var sheenAnimator: ValueAnimator? = null
     private var touchLightX = 0f
@@ -3770,10 +3816,21 @@ class GlassPanelLayout @JvmOverloads constructor(
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        // V8.4 此前未包裹。
+        runCatching { onSizeChangedInternal(w, h, oldw, oldh) }
+            .onFailure { e ->
+                Log.e("OverlayService", "GlassPanelLayout onSizeChanged failed", e)
+                runCatching { onDrawError?.invoke() }
+            }
+    }
+
+    private fun onSizeChangedInternal(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         if (w == 0 || h == 0) return
         rebuildClipPath()
-        proceduralBitmap?.recycle()
+        // V8.4 不 recycle 旧位图：HWUI 显示列表/RuntimeShader 输入
+        // 可能仍引用它，回收后下一帧原生崩溃（runCatching 拦不住）。
+        // 只丢引用交 GC。球同理。
         proceduralBitmap = LiquidGlassRefraction.createProceduralBackdrop(w, h)
         topGradient = LinearGradient(
             0f, 0f, 0f, h * 0.35f,
@@ -3810,6 +3867,16 @@ class GlassPanelLayout @JvmOverloads constructor(
 
     /** 内容之下：深墨蓝玻璃外壳（完整档 shader 折射模拟 / 简化档深底）。 */
     override fun onDraw(canvas: Canvas) {
+        // V8.4 此前未包裹（shader/clipPath/位图绘制全在此）。
+        val saved = canvas.saveCount
+        runCatching { onDrawInternal(canvas) }.onFailure { e ->
+            Log.e("OverlayService", "GlassPanelLayout onDraw failed", e)
+            runCatching { canvas.restoreToCount(saved) }
+            runCatching { onDrawError?.invoke() }
+        }
+    }
+
+    private fun onDrawInternal(canvas: Canvas) {
         super.onDraw(canvas)
         if (width == 0 || height == 0) return
         if (glassModeEffective == 3 || glassAlphaScale <= 0.01f) return
@@ -3862,6 +3929,16 @@ class GlassPanelLayout @JvmOverloads constructor(
     }
 
     override fun dispatchDraw(canvas: Canvas) {
+        val saved = canvas.saveCount
+        runCatching { dispatchDrawInternal(canvas) }.onFailure { e ->
+            Log.e("OverlayService", "GlassPanelLayout dispatchDraw failed", e)
+            runCatching { canvas.restoreToCount(saved) }
+            runCatching { super.dispatchDraw(canvas) }
+            runCatching { onDrawError?.invoke() }
+        }
+    }
+
+    private fun dispatchDrawInternal(canvas: Canvas) {
         super.dispatchDraw(canvas)
         if (width == 0 || height == 0) return
         if (glassModeEffective == 3 || glassAlphaScale <= 0.01f) return
@@ -4022,6 +4099,9 @@ class GlassBallLayout @JvmOverloads constructor(
 
     private val refraction = LiquidGlassRefraction(density)
     private var proceduralBitmap: Bitmap? = null
+
+    /** V8.4 绘制/尺寸异常回调（空壳球据此自移除保主进程）。 */
+    var onDrawError: (() -> Unit)? = null
     private val clipPath = Path()
     private val sheenPath = Path()
     private val rect = RectF()
@@ -4099,12 +4179,19 @@ class GlassBallLayout @JvmOverloads constructor(
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        runCatching { onSizeChangedInternal(w, h, oldw, oldh) }
+            .onFailure { e ->
+                Log.e("OverlayService", "GlassBallLayout onSizeChanged failed", e)
+                runCatching { onDrawError?.invoke() }
+            }
+    }
+
+    private fun onSizeChangedInternal(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         if (w == 0 || h == 0) return
         rect.set(0f, 0f, w.toFloat(), h.toFloat())
         clipPath.reset()
         clipPath.addOval(rect, Path.Direction.CW)
-        proceduralBitmap?.recycle()
         proceduralBitmap = LiquidGlassRefraction.createProceduralBackdrop(w, h)
         topGradient = LinearGradient(
             0f, 0f, 0f, h * 0.35f,
@@ -4129,6 +4216,15 @@ class GlassBallLayout @JvmOverloads constructor(
 
     /** A 字之下：深墨蓝玻璃球体（完整档 shader / 简化档深底）。 */
     override fun onDraw(canvas: Canvas) {
+        val saved = canvas.saveCount
+        runCatching { onDrawInternal(canvas) }.onFailure { e ->
+            Log.e("OverlayService", "GlassBallLayout onDraw failed", e)
+            runCatching { canvas.restoreToCount(saved) }
+            runCatching { onDrawError?.invoke() }
+        }
+    }
+
+    private fun onDrawInternal(canvas: Canvas) {
         super.onDraw(canvas)
         if (width == 0 || height == 0 || glassModeEffective == 3) return
         val settings = AppSettings.current
@@ -4180,6 +4276,16 @@ class GlassBallLayout @JvmOverloads constructor(
     }
 
     override fun dispatchDraw(canvas: Canvas) {
+        val saved = canvas.saveCount
+        runCatching { dispatchDrawInternal(canvas) }.onFailure { e ->
+            Log.e("OverlayService", "GlassBallLayout dispatchDraw failed", e)
+            runCatching { canvas.restoreToCount(saved) }
+            runCatching { super.dispatchDraw(canvas) }
+            runCatching { onDrawError?.invoke() }
+        }
+    }
+
+    private fun dispatchDrawInternal(canvas: Canvas) {
         canvas.save()
         canvas.scale(dragStretchX, dragStretchY, width / 2f, height / 2f)
         super.dispatchDraw(canvas)

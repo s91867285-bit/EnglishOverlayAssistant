@@ -158,6 +158,22 @@ class GlassCapsuleBar @JvmOverloads constructor(
     var hapticsEnabled: Boolean = true
 
     /**
+     * V8.4 保守渲染（空壳悬浮窗专用）：强制兜底档 Canvas 玻璃，
+     * 不走 RuntimeShader、不采样背景位图。真机空壳触摸闪退且
+     * runCatching 拦不住（疑原生渲染层），空壳不崩优先于效果。
+     */
+    var forceFallbackTier: Boolean = false
+        set(value) {
+            if (field == value) return
+            field = value
+            backdropDirty = true
+            invalidate()
+        }
+
+    /** V8.4 触摸/绘制/帧循环异常回调（空壳据此自移除保主进程）。 */
+    var onError: (() -> Unit)? = null
+
+    /**
      * V7.2 悬浮窗双层裁切跟随（默认关，应用内常驻模式不依赖此开关）：
      * 开启后滑块可见期间（滑动/弹簧/淡出）子 View 底层以未选中
      * 白 72% 绘制、上层裁切到滑块内以各段原语义色放大重绘，
@@ -261,7 +277,7 @@ class GlassCapsuleBar @JvmOverloads constructor(
 
     /** 当前玻璃档位（设置 + API + 省电 + shader 失败 + 自动降档）。 */
     private fun effectiveTier(settings: Settings): GlassTier =
-        LiquidGlassMath.glassTier(
+        if (forceFallbackTier) GlassTier.FALLBACK else LiquidGlassMath.glassTier(
             settings.glassMode, Build.VERSION.SDK_INT, powerSave,
             refraction.shaderFailed, autoDowngraded
         )
@@ -357,6 +373,7 @@ class GlassCapsuleBar @JvmOverloads constructor(
             Log.e("GlassCapsuleBar", "animation frame failed", e)
             frameLoopRunning = false
             runCatching { endAnimationHints() }
+            runCatching { onError?.invoke() }
         }
     }
 
@@ -587,6 +604,15 @@ class GlassCapsuleBar @JvmOverloads constructor(
     }
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        // V8.4 此前未包裹：段缓存刷新异常只降级不闪退。
+        runCatching { onLayoutInternal(changed, left, top, right, bottom) }
+            .onFailure { e ->
+                Log.e("GlassCapsuleBar", "onLayout failed", e)
+                runCatching { onError?.invoke() }
+            }
+    }
+
+    private fun onLayoutInternal(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
         super.onLayout(changed, left, top, right, bottom)
         val row = getChildAt(0) as? ViewGroup ?: return
         if (segmentViews.size != row.childCount) {
@@ -1110,6 +1136,7 @@ class GlassCapsuleBar @JvmOverloads constructor(
         runCatching { onDrawInternal(canvas) }.onFailure { e ->
             Log.e("GlassCapsuleBar", "onDraw failed", e)
             runCatching { canvas.restoreToCount(savedCount) }
+            runCatching { onError?.invoke() }
         }
     }
 
@@ -1242,6 +1269,7 @@ class GlassCapsuleBar @JvmOverloads constructor(
             Log.e("GlassCapsuleBar", "dispatchDraw failed", e)
             runCatching { canvas.restoreToCount(savedCount) }
             runCatching { super.dispatchDraw(canvas) }
+            runCatching { onError?.invoke() }
         }
     }
 
@@ -1921,10 +1949,14 @@ class GlassCapsuleBar @JvmOverloads constructor(
 
     // ---------------- 触摸 ----------------
 
-    override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
-        // 胶囊统一处理按下/滑动/松手，按钮不直接收触摸（防误拖面板）。
-        return event.actionMasked == MotionEvent.ACTION_DOWN
-    }
+    override fun onInterceptTouchEvent(event: MotionEvent): Boolean =
+        // V8.4 此前未包裹的窗口级分发路径之一。
+        runCatching { event.actionMasked == MotionEvent.ACTION_DOWN }
+            .getOrElse { e ->
+                Log.e("GlassCapsuleBar", "onInterceptTouchEvent failed", e)
+                runCatching { onError?.invoke() }
+                true
+            }
 
     override fun onTouchEvent(event: MotionEvent): Boolean =
         // V8.1 触摸全包裹：空壳胶囊手刚放上闪退兜底，异常只吞本次触摸。
@@ -1932,6 +1964,7 @@ class GlassCapsuleBar @JvmOverloads constructor(
             Log.e("GlassCapsuleBar", "onTouchEvent failed", e)
             touching = false
             sliding = false
+            runCatching { onError?.invoke() }
             true
         }
 
@@ -2220,6 +2253,13 @@ class GlassCapsuleBar @JvmOverloads constructor(
     }
 
     override fun onAttachedToWindow() {
+        runCatching { onAttachedInternal() }.onFailure { e ->
+            Log.e("GlassCapsuleBar", "onAttached failed", e)
+            runCatching { onError?.invoke() }
+        }
+    }
+
+    private fun onAttachedInternal() {
         super.onAttachedToWindow()
         // V8.3：透镜可超出功能格与栏高向外溢出，近祖先不裁切
         var ancestor = parent
@@ -2250,6 +2290,12 @@ class GlassCapsuleBar @JvmOverloads constructor(
     }
 
     override fun onDetachedFromWindow() {
+        runCatching { onDetachedInternal() }.onFailure { e ->
+            Log.e("GlassCapsuleBar", "onDetached failed", e)
+        }
+    }
+
+    private fun onDetachedInternal() {
         settingsScope?.cancel()
         settingsScope = null
         stopFrameLoop()
