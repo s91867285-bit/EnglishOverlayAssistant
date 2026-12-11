@@ -17,6 +17,7 @@ import android.os.SystemClock
 import android.view.Choreographer
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.animation.PathInterpolator
 import android.view.HapticFeedbackConstants
 import android.view.View
 import android.view.inputmethod.EditorInfo
@@ -141,6 +142,8 @@ class SettingsPageController(
     private var pageAppearance: View? = null
     private var pageOverlayGlass: View? = null
     private var currentSubPage: View? = null
+    /** V8.6 进出动画代次：快速连点/连返时旧动画收尾不误藏新页。 */
+    private var subPageAnimGen = 0
     private val entryAccentViews = mutableListOf<TextView>()
 
     init {
@@ -332,6 +335,7 @@ class SettingsPageController(
             val chevron = subText("›", 24f, R.color.accent, bold = true)
             entryAccentViews += chevron
             addView(chevron)
+            applyPressFeedback(cornerRadiusDp = 16f)
             setOnClickListener { onClick() }
         }
 
@@ -414,20 +418,85 @@ class SettingsPageController(
         contentRoot.addView(entryOverlay, 3)
     }
 
-    /** 显示二级页（null=回设置主页）；玻璃滚动条跟随当前滚动区。 */
+    /**
+     * 显示二级页（null=回设置主页）；玻璃滚动条跟随当前滚动区。
+     * V8.6 进出动画：进入时二级页自右滑入+淡入+微缩放（0.985→1），
+     * 主页同步左移淡出；返回时反向（二级页右滑淡出、主页自左回位），
+     * 方向感一致不再生硬跳切。缓动用强调减速曲线，动画期开硬件层，
+     * 快速连点以代次守卫收尾，减动效时直接切换。
+     */
     private fun showSubPage(page: View?) {
+        val from = currentSubPage
+        if (from === page) return
         currentSubPage = page
-        pageAppearance?.visibility = if (page === pageAppearance) View.VISIBLE else View.GONE
-        pageOverlayGlass?.visibility = if (page === pageOverlayGlass) View.VISIBLE else View.GONE
-        homeScroll?.visibility = if (page == null) View.VISIBLE else View.GONE
+        val gen = ++subPageAnimGen
+        val entering = page != null
+        val incoming: View? = page ?: homeScroll
+        val outgoing: View? = if (entering) homeScroll else from
+        // 非参与动画的另一二级页直接隐藏并复位
+        listOf(pageAppearance, pageOverlayGlass).forEach { p ->
+            if (p != null && p !== incoming && p !== outgoing) {
+                p.animate().cancel()
+                p.visibility = View.GONE
+                p.alpha = 1f; p.translationX = 0f; p.scaleX = 1f; p.scaleY = 1f
+            }
+        }
         val targetScroll = (page?.tag as? ScrollView) ?: homeScroll
         if (targetScroll != null) glassScrollBar?.attachTo(targetScroll)
-        page?.apply {
-            alpha = 0f
-            translationX = dpPx(24f).toFloat()
-            animate().alpha(1f).translationX(0f).setDuration(180).start()
-        }
         refresh(AppSettings.current)
+
+        val reduced = runCatching {
+            android.provider.Settings.Global.getFloat(
+                activity.contentResolver,
+                android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f
+            ) == 0f
+        }.getOrDefault(false)
+        if (reduced || incoming == null) {
+            outgoing?.apply {
+                animate().cancel(); visibility = View.GONE
+                alpha = 1f; translationX = 0f; scaleX = 1f; scaleY = 1f
+            }
+            incoming?.apply {
+                animate().cancel(); visibility = View.VISIBLE
+                alpha = 1f; translationX = 0f; scaleX = 1f; scaleY = 1f
+            }
+            return
+        }
+
+        val ease = PathInterpolator(0.2f, 0f, 0f, 1f)
+        val inShift = dpPx(if (entering) 56f else -28f).toFloat()
+        val outShift = dpPx(if (entering) -28f else 56f).toFloat()
+
+        outgoing?.apply {
+            animate().cancel()
+            visibility = View.VISIBLE
+            animate().alpha(0f).translationX(outShift)
+                .scaleX(0.985f).scaleY(0.985f)
+                .setDuration(240).setInterpolator(ease).withLayer()
+                .withEndAction {
+                    if (gen == subPageAnimGen) {
+                        visibility = View.GONE
+                        alpha = 1f; translationX = 0f; scaleX = 1f; scaleY = 1f
+                    }
+                }
+                .start()
+        }
+        incoming.apply {
+            animate().cancel()
+            visibility = View.VISIBLE
+            alpha = 0f
+            translationX = inShift
+            scaleX = 0.985f; scaleY = 0.985f
+            animate().alpha(1f).translationX(0f)
+                .scaleX(1f).scaleY(1f)
+                .setDuration(320).setInterpolator(ease).withLayer()
+                .withEndAction {
+                    if (gen == subPageAnimGen) {
+                        alpha = 1f; translationX = 0f; scaleX = 1f; scaleY = 1f
+                    }
+                }
+                .start()
+        }
     }
 
     /** 系统返回：二级页先回设置主页。返回 true 表示已处理。 */

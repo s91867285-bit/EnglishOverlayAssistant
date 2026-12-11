@@ -406,6 +406,8 @@ object ThemeAccent {
                 }
             }
             view.thumb?.let { recolorDrawableTree(it, view, Role.BACKGROUND, ctx) }
+            // V8.6 玻璃滑杆自绘取 ThemeAccent.current，换色时只需重绘
+            if (view is GlassSeekBar) view.invalidate()
         }
 
         if (view is SwitchCompat) {

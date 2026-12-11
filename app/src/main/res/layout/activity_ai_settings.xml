@@ -576,7 +576,7 @@
                         android:textStyle="bold" />
                 </LinearLayout>
 
-                <SeekBar
+                <com.example.englishoverlay.common.GlassSeekBar
                     android:id="@+id/seekTemperature"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
@@ -584,9 +584,7 @@
                     android:max="20"
                     android:paddingStart="10dp"
                     android:paddingEnd="10dp"
-                    android:progress="3"
-                    android:progressDrawable="@drawable/seekbar_progress"
-                    android:thumb="@drawable/seekbar_thumb" />
+                    android:progress="3" />
 
                 <LinearLayout
                     android:layout_width="match_parent"

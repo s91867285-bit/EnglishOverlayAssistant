@@ -209,7 +209,7 @@
                     android:thumb="@drawable/switch_thumb"
                     android:track="@drawable/switch_track" />
 
-                <SeekBar
+                <com.example.englishoverlay.common.GlassSeekBar
                     android:id="@+id/seekThemePreview"
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
@@ -218,9 +218,7 @@
                     android:max="100"
                     android:paddingStart="10dp"
                     android:paddingEnd="10dp"
-                    android:progress="65"
-                    android:progressDrawable="@drawable/seekbar_progress"
-                    android:thumb="@drawable/seekbar_thumb" />
+                    android:progress="65" />
             </LinearLayout>
 
             <TextView
@@ -414,7 +412,7 @@
                 android:textColor="@color/text_2"
                 android:textSize="13sp" />
 
-            <SeekBar
+            <com.example.englishoverlay.common.GlassSeekBar
                 android:id="@+id/seekGlassRefraction"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -422,9 +420,7 @@
                 android:max="48"
                 android:paddingStart="10dp"
                 android:paddingEnd="10dp"
-                android:progress="24"
-                android:progressDrawable="@drawable/seekbar_progress"
-                android:thumb="@drawable/seekbar_thumb" />
+                android:progress="24" />
 
             <LinearLayout
                 android:layout_width="match_parent"
@@ -483,7 +479,7 @@
                 android:textColor="@color/text_2"
                 android:textSize="13sp" />
 
-            <SeekBar
+            <com.example.englishoverlay.common.GlassSeekBar
                 android:id="@+id/seekGlassEdgeBand"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -491,9 +487,7 @@
                 android:max="26"
                 android:paddingStart="10dp"
                 android:paddingEnd="10dp"
-                android:progress="10"
-                android:progressDrawable="@drawable/seekbar_progress"
-                android:thumb="@drawable/seekbar_thumb" />
+                android:progress="10" />
 
             <LinearLayout
                 android:layout_width="match_parent"
@@ -552,7 +546,7 @@
                 android:textColor="@color/text_2"
                 android:textSize="13sp" />
 
-            <SeekBar
+            <com.example.englishoverlay.common.GlassSeekBar
                 android:id="@+id/seekGlassBlur"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -560,9 +554,7 @@
                 android:max="40"
                 android:paddingStart="10dp"
                 android:paddingEnd="10dp"
-                android:progress="20"
-                android:progressDrawable="@drawable/seekbar_progress"
-                android:thumb="@drawable/seekbar_thumb" />
+                android:progress="20" />
 
             <LinearLayout
                 android:layout_width="match_parent"
@@ -621,7 +613,7 @@
                 android:textColor="@color/text_2"
                 android:textSize="13sp" />
 
-            <SeekBar
+            <com.example.englishoverlay.common.GlassSeekBar
                 android:id="@+id/seekGlassDispersion"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -629,9 +621,7 @@
                 android:max="16"
                 android:paddingStart="10dp"
                 android:paddingEnd="10dp"
-                android:progress="7"
-                android:progressDrawable="@drawable/seekbar_progress"
-                android:thumb="@drawable/seekbar_thumb" />
+                android:progress="7" />
 
             <LinearLayout
                 android:layout_width="match_parent"
@@ -690,7 +680,7 @@
                 android:textColor="@color/text_2"
                 android:textSize="13sp" />
 
-            <SeekBar
+            <com.example.englishoverlay.common.GlassSeekBar
                 android:id="@+id/seekGlassTint"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -698,9 +688,7 @@
                 android:max="30"
                 android:paddingStart="10dp"
                 android:paddingEnd="10dp"
-                android:progress="7"
-                android:progressDrawable="@drawable/seekbar_progress"
-                android:thumb="@drawable/seekbar_thumb" />
+                android:progress="7" />
 
             <LinearLayout
                 android:layout_width="match_parent"
@@ -759,7 +747,7 @@
                 android:textColor="@color/text_2"
                 android:textSize="13sp" />
 
-            <SeekBar
+            <com.example.englishoverlay.common.GlassSeekBar
                 android:id="@+id/seekGlassRim"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -767,9 +755,7 @@
                 android:max="20"
                 android:paddingStart="10dp"
                 android:paddingEnd="10dp"
-                android:progress="10"
-                android:progressDrawable="@drawable/seekbar_progress"
-                android:thumb="@drawable/seekbar_thumb" />
+                android:progress="10" />
 
             <LinearLayout
                 android:layout_width="match_parent"
@@ -828,7 +814,7 @@
                 android:textColor="@color/text_2"
                 android:textSize="13sp" />
 
-            <SeekBar
+            <com.example.englishoverlay.common.GlassSeekBar
                 android:id="@+id/seekGlassMagnify"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -836,9 +822,7 @@
                 android:max="16"
                 android:paddingStart="10dp"
                 android:paddingEnd="10dp"
-                android:progress="8"
-                android:progressDrawable="@drawable/seekbar_progress"
-                android:thumb="@drawable/seekbar_thumb" />
+                android:progress="8" />
 
             <LinearLayout
                 android:layout_width="match_parent"
@@ -897,7 +881,7 @@
                 android:textColor="@color/text_2"
                 android:textSize="13sp" />
 
-            <SeekBar
+            <com.example.englishoverlay.common.GlassSeekBar
                 android:id="@+id/seekGlassStiffness"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -905,9 +889,7 @@
                 android:max="58"
                 android:paddingStart="10dp"
                 android:paddingEnd="10dp"
-                android:progress="26"
-                android:progressDrawable="@drawable/seekbar_progress"
-                android:thumb="@drawable/seekbar_thumb" />
+                android:progress="26" />
 
             <LinearLayout
                 android:layout_width="match_parent"
@@ -966,7 +948,7 @@
                 android:textColor="@color/text_2"
                 android:textSize="13sp" />
 
-            <SeekBar
+            <com.example.englishoverlay.common.GlassSeekBar
                 android:id="@+id/seekGlassDamping"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -974,9 +956,7 @@
                 android:max="65"
                 android:paddingStart="10dp"
                 android:paddingEnd="10dp"
-                android:progress="37"
-                android:progressDrawable="@drawable/seekbar_progress"
-                android:thumb="@drawable/seekbar_thumb" />
+                android:progress="37" />
 
             <LinearLayout
                 android:layout_width="match_parent"
@@ -1035,7 +1015,7 @@
                 android:textColor="@color/text_2"
                 android:textSize="13sp" />
 
-            <SeekBar
+            <com.example.englishoverlay.common.GlassSeekBar
                 android:id="@+id/seekGlassInertia"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -1043,9 +1023,7 @@
                 android:max="150"
                 android:paddingStart="10dp"
                 android:paddingEnd="10dp"
-                android:progress="45"
-                android:progressDrawable="@drawable/seekbar_progress"
-                android:thumb="@drawable/seekbar_thumb" />
+                android:progress="45" />
 
             <LinearLayout
                 android:layout_width="match_parent"
@@ -1104,7 +1082,7 @@
                 android:textColor="@color/text_2"
                 android:textSize="13sp" />
 
-            <SeekBar
+            <com.example.englishoverlay.common.GlassSeekBar
                 android:id="@+id/seekGlassLensSize"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -1112,9 +1090,7 @@
                 android:max="110"
                 android:paddingStart="10dp"
                 android:paddingEnd="10dp"
-                android:progress="30"
-                android:progressDrawable="@drawable/seekbar_progress"
-                android:thumb="@drawable/seekbar_thumb" />
+                android:progress="30" />
 
             <LinearLayout
                 android:layout_width="match_parent"
@@ -1173,7 +1149,7 @@
                 android:textColor="@color/text_2"
                 android:textSize="13sp" />
 
-            <SeekBar
+            <com.example.englishoverlay.common.GlassSeekBar
                 android:id="@+id/seekGlassLensCorner"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -1181,9 +1157,7 @@
                 android:max="90"
                 android:paddingStart="10dp"
                 android:paddingEnd="10dp"
-                android:progress="45"
-                android:progressDrawable="@drawable/seekbar_progress"
-                android:thumb="@drawable/seekbar_thumb" />
+                android:progress="45" />
 
             <LinearLayout
                 android:layout_width="match_parent"
@@ -1320,7 +1294,7 @@
                     android:textSize="14sp" />
             </LinearLayout>
 
-            <SeekBar
+            <com.example.englishoverlay.common.GlassSeekBar
                 android:id="@+id/seekAccentHue"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -1328,9 +1302,7 @@
                 android:max="360"
                 android:paddingStart="10dp"
                 android:paddingEnd="10dp"
-                android:progress="39"
-                android:progressDrawable="@drawable/seekbar_progress"
-                android:thumb="@drawable/seekbar_thumb" />
+                android:progress="39" />
 
             <LinearLayout
                 android:layout_width="match_parent"
@@ -1577,7 +1549,7 @@
                 android:textColor="@color/text_2"
                 android:textSize="13sp" />
 
-            <SeekBar
+            <com.example.englishoverlay.common.GlassSeekBar
                 android:id="@+id/seekBallSize"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -1585,9 +1557,7 @@
                 android:max="32"
                 android:paddingStart="10dp"
                 android:paddingEnd="10dp"
-                android:progress="12"
-                android:progressDrawable="@drawable/seekbar_progress"
-                android:thumb="@drawable/seekbar_thumb" />
+                android:progress="12" />
 
             <LinearLayout
                 android:layout_width="match_parent"
@@ -1646,7 +1616,7 @@
                 android:textColor="@color/text_2"
                 android:textSize="13sp" />
 
-            <SeekBar
+            <com.example.englishoverlay.common.GlassSeekBar
                 android:id="@+id/seekPanelWidth"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -1654,9 +1624,7 @@
                 android:max="31"
                 android:paddingStart="10dp"
                 android:paddingEnd="10dp"
-                android:progress="17"
-                android:progressDrawable="@drawable/seekbar_progress"
-                android:thumb="@drawable/seekbar_thumb" />
+                android:progress="17" />
 
             <LinearLayout
                 android:layout_width="match_parent"
@@ -1715,7 +1683,7 @@
                 android:textColor="@color/text_2"
                 android:textSize="13sp" />
 
-            <SeekBar
+            <com.example.englishoverlay.common.GlassSeekBar
                 android:id="@+id/seekPanelFont"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -1723,9 +1691,7 @@
                 android:max="45"
                 android:paddingStart="10dp"
                 android:paddingEnd="10dp"
-                android:progress="15"
-                android:progressDrawable="@drawable/seekbar_progress"
-                android:thumb="@drawable/seekbar_thumb" />
+                android:progress="15" />
 
             <LinearLayout
                 android:layout_width="match_parent"
@@ -1784,7 +1750,7 @@
                 android:textColor="@color/text_2"
                 android:textSize="13sp" />
 
-            <SeekBar
+            <com.example.englishoverlay.common.GlassSeekBar
                 android:id="@+id/seekCapsuleHeight"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -1792,9 +1758,7 @@
                 android:max="20"
                 android:paddingStart="10dp"
                 android:paddingEnd="10dp"
-                android:progress="8"
-                android:progressDrawable="@drawable/seekbar_progress"
-                android:thumb="@drawable/seekbar_thumb" />
+                android:progress="8" />
 
             <LinearLayout
                 android:layout_width="match_parent"
@@ -1853,7 +1817,7 @@
                 android:textColor="@color/text_2"
                 android:textSize="13sp" />
 
-            <SeekBar
+            <com.example.englishoverlay.common.GlassSeekBar
                 android:id="@+id/seekPanelCorner"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -1861,9 +1825,7 @@
                 android:max="28"
                 android:paddingStart="10dp"
                 android:paddingEnd="10dp"
-                android:progress="16"
-                android:progressDrawable="@drawable/seekbar_progress"
-                android:thumb="@drawable/seekbar_thumb" />
+                android:progress="16" />
 
             <LinearLayout
                 android:layout_width="match_parent"
@@ -1922,7 +1884,7 @@
                 android:textColor="@color/text_2"
                 android:textSize="13sp" />
 
-            <SeekBar
+            <com.example.englishoverlay.common.GlassSeekBar
                 android:id="@+id/seekPanelOpacity"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -1930,9 +1892,7 @@
                 android:max="40"
                 android:paddingStart="10dp"
                 android:paddingEnd="10dp"
-                android:progress="40"
-                android:progressDrawable="@drawable/seekbar_progress"
-                android:thumb="@drawable/seekbar_thumb" />
+                android:progress="40" />
 
             <LinearLayout
                 android:layout_width="match_parent"
@@ -2164,7 +2124,7 @@
                 android:textColor="@color/text_2"
                 android:textSize="13sp" />
 
-            <SeekBar
+            <com.example.englishoverlay.common.GlassSeekBar
                 android:id="@+id/seekSpeechRate"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -2172,9 +2132,7 @@
                 android:max="30"
                 android:paddingStart="10dp"
                 android:paddingEnd="10dp"
-                android:progress="10"
-                android:progressDrawable="@drawable/seekbar_progress"
-                android:thumb="@drawable/seekbar_thumb" />
+                android:progress="10" />
 
             <LinearLayout
                 android:layout_width="match_parent"
@@ -2233,7 +2191,7 @@
                 android:textColor="@color/text_2"
                 android:textSize="13sp" />
 
-            <SeekBar
+            <com.example.englishoverlay.common.GlassSeekBar
                 android:id="@+id/seekSpeechPitch"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -2241,9 +2199,7 @@
                 android:max="30"
                 android:paddingStart="10dp"
                 android:paddingEnd="10dp"
-                android:progress="10"
-                android:progressDrawable="@drawable/seekbar_progress"
-                android:thumb="@drawable/seekbar_thumb" />
+                android:progress="10" />
 
             <LinearLayout
                 android:layout_width="match_parent"
@@ -2348,7 +2304,7 @@
                 android:textColor="@color/text_2"
                 android:textSize="13sp" />
 
-            <SeekBar
+            <com.example.englishoverlay.common.GlassSeekBar
                 android:id="@+id/seekOcrInterval"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -2356,9 +2312,7 @@
                 android:max="32"
                 android:paddingStart="10dp"
                 android:paddingEnd="10dp"
-                android:progress="6"
-                android:progressDrawable="@drawable/seekbar_progress"
-                android:thumb="@drawable/seekbar_thumb" />
+                android:progress="6" />
 
             <LinearLayout
                 android:layout_width="match_parent"
