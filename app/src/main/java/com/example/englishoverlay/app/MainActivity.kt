@@ -511,7 +511,10 @@ class MainActivity : AppCompatActivity() {
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        // 内嵌页按返回先回主控，再按才退出。
+        // 设置二级页按返回先回设置主页；内嵌页按返回先回主控，再按才退出。
+        if (currentPage == PAGE_SETTINGS && settingsController?.handleBack() == true) {
+            return
+        }
         if (currentPage != PAGE_HOME) {
             showPage(PAGE_HOME)
         } else {

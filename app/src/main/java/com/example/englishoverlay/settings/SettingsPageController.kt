@@ -136,7 +136,15 @@ class SettingsPageController(
     private val glassScrollBar: GlassScrollBarView? =
         root.findViewById(R.id.settingsGlassScrollBar)
 
+    // ---- V8.2 二级页（应用外观 / 悬浮窗与玻璃，常驻预览+下方滚动调整） ----
+    private var homeScroll: ScrollView? = null
+    private var pageAppearance: View? = null
+    private var pageOverlayGlass: View? = null
+    private var currentSubPage: View? = null
+    private val entryAccentViews = mutableListOf<TextView>()
+
     init {
+        setupSubPages()
         // 竖条与设置页滚动双向同步（监听走 viewTreeObserver，
         // 不覆盖宿主的背景快照滚动监听）。
         val settingsScroll = root.findViewById<ScrollView>(R.id.settingsScroll)
@@ -159,6 +167,237 @@ class SettingsPageController(
                 if (!destroyed) refresh(settings)
             }
         }
+    }
+
+
+    // ------------------------------------------------------------------
+    // V8.2 二级页重构：设置主页只留入口+朗读识别/其他/操作；
+    // 「应用外观」= 应用主题色/配色方案/色相/色值，顶部常驻应用控件预览；
+    // 「悬浮窗与玻璃」= 玻璃效果/悬浮窗颜色/外观/排版，顶部常驻
+    // 面板+悬浮球+可拖玻璃胶囊预览。下方滚动调整，预览不随滚动消失，
+    // 调任一参数经 AppSettings 流实时刷新预览。控件对象与持久化键不变。
+    // ------------------------------------------------------------------
+
+    private fun dpPx(v: Float): Int =
+        (v * activity.resources.displayMetrics.density).roundToInt()
+
+    private fun subText(text: String, sizeSp: Float, colorRes: Int, bold: Boolean = false): TextView =
+        TextView(activity).apply {
+            this.text = text
+            textSize = sizeSp
+            setTextColor(ContextCompat.getColor(activity, colorRes))
+            if (bold) typeface = android.graphics.Typeface.create(
+                "sans-serif-medium", android.graphics.Typeface.NORMAL
+            )
+        }
+
+    private fun sectionLabel(text: String): TextView = subText(text, 13f, R.color.text_3).apply {
+        layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dpPx(22f); marginStart = dpPx(4f) }
+    }
+
+    private fun previewCardOf(children: List<View>): LinearLayout =
+        LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundResource(R.drawable.bg_card_large)
+            setPadding(dpPx(18f), dpPx(14f), dpPx(18f), dpPx(14f))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginStart = dpPx(20f); marginEnd = dpPx(20f); topMargin = dpPx(8f) }
+            children.forEach { child ->
+                (child.parent as? android.view.ViewGroup)?.removeView(child)
+                addView(child)
+            }
+        }
+
+    private fun buildSubPage(
+        title: String,
+        subtitle: String,
+        preview: View,
+        sections: List<View>
+    ): Pair<LinearLayout, ScrollView> {
+        val page = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(ContextCompat.getColor(activity, R.color.bg_base))
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
+            )
+            visibility = View.GONE
+        }
+        // 头部：返回 + 标题（常驻）
+        val header = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dpPx(12f), dpPx(20f), dpPx(20f), 0)
+        }
+        val back = subText("‹ 返回", 16f, R.color.accent, bold = true).apply {
+            setPadding(dpPx(8f), dpPx(8f), dpPx(12f), dpPx(8f))
+            isClickable = true
+            contentDescription = "返回设置"
+            setOnClickListener { showSubPage(null) }
+        }
+        entryAccentViews += back
+        header.addView(back)
+        val titleCol = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        titleCol.addView(subText(title, 24f, R.color.text_1, bold = true))
+        titleCol.addView(subText(subtitle, 13f, R.color.text_2))
+        header.addView(titleCol)
+        page.addView(header)
+        // 常驻预览（不随下方滚动消失）
+        val previewLabel = sectionLabel("常驻预览 · 调下方设置实时变化").apply {
+            (layoutParams as LinearLayout.LayoutParams).apply {
+                marginStart = dpPx(24f); topMargin = dpPx(14f)
+            }
+        }
+        page.addView(previewLabel)
+        page.addView(preview)
+        // 下方滚动调整区
+        val scroll = ScrollView(activity).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
+            )
+            isVerticalScrollBarEnabled = false
+            clipToPadding = false
+        }
+        val content = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dpPx(20f), 0, dpPx(20f), dpPx(120f))
+        }
+        sections.forEach { section ->
+            (section.parent as? android.view.ViewGroup)?.removeView(section)
+            content.addView(section)
+        }
+        scroll.addView(content)
+        page.addView(scroll)
+        return page to scroll
+    }
+
+    private fun entryCard(title: String, desc: String, onClick: () -> Unit): LinearLayout =
+        LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundResource(R.drawable.bg_card_large)
+            setPadding(dpPx(18f), dpPx(16f), dpPx(18f), dpPx(16f))
+            isClickable = true
+            contentDescription = title
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dpPx(12f) }
+            val col = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            col.addView(subText(title, 17f, R.color.text_1, bold = true))
+            col.addView(subText(desc, 13f, R.color.text_2).apply {
+                (layoutParams as? LinearLayout.LayoutParams)?.topMargin = dpPx(4f)
+            })
+            addView(col)
+            val chevron = subText("›", 24f, R.color.accent, bold = true)
+            entryAccentViews += chevron
+            addView(chevron)
+            setOnClickListener { onClick() }
+        }
+
+    private fun setupSubPages() {
+        val frame = root as? FrameLayout ?: return
+        val scroll = root.findViewById<ScrollView>(R.id.settingsScroll) ?: return
+        val contentRoot = root.findViewById<LinearLayout>(R.id.settingsContentRoot) ?: return
+        if (contentRoot.childCount < 18) return
+        homeScroll = scroll
+        val sections = (0 until contentRoot.childCount).map { contentRoot.getChildAt(it) }
+        // sections: 0标题 1副标题 2预览标签 3预览卡 4玻璃标签 5玻璃卡 6颜色标签 7颜色卡
+        //           8外观标签 9外观卡 10排版标签 11排版卡 12朗读标签 13朗读卡
+        //           14其他标签 15其他卡 16操作标签 17操作卡
+        val previewCard = sections[3] as? LinearLayout ?: return
+        val previewChildren = (0 until previewCard.childCount).map { previewCard.getChildAt(it) }
+        if (previewChildren.size < 7) return
+        // 预览拆分：应用页=主按钮/开关/滑杆/强调色文字；悬浮窗页=球行+面板+玻璃胶囊
+        val appearancePreview = previewCardOf(listOf(previewChildren[5], previewChildren[6]))
+        (previewChildren[5].layoutParams as? LinearLayout.LayoutParams)?.topMargin = 0
+        val overlayPreview = previewCardOf(
+            listOf(
+                previewChildren[0], previewChildren[1], previewChildren[2],
+                previewChildren[3], previewChildren[4]
+            )
+        )
+        (previewChildren[2].layoutParams as? LinearLayout.LayoutParams)?.topMargin = dpPx(12f)
+        // 颜色卡拆分：前段应用色留应用页，后段悬浮窗色（跟随/独立色/色值）去悬浮窗页
+        val colorCard = sections[7] as? LinearLayout ?: return
+        val overlayColorChildren =
+            (12 until colorCard.childCount).map { colorCard.getChildAt(it) }
+        val overlayColorCard = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundResource(R.drawable.bg_card_large)
+            setPadding(dpPx(18f), dpPx(18f), dpPx(18f), dpPx(18f))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dpPx(8f) }
+            overlayColorChildren.forEach { child ->
+                colorCard.removeView(child)
+                addView(child)
+            }
+        }
+        (overlayColorChildren.firstOrNull()?.layoutParams as? LinearLayout.LayoutParams)
+            ?.topMargin = 0
+
+        val (appearancePage, appearanceScroll) = buildSubPage(
+            "应用外观", "应用主题色与配色方案",
+            appearancePreview,
+            listOf(sections[6], sections[7])
+        )
+        val (overlayPage, overlayScroll) = buildSubPage(
+            "悬浮窗与玻璃", "玻璃效果、悬浮窗颜色、外观与排版",
+            overlayPreview,
+            listOf(
+                sections[4], sections[5],
+                sectionLabel("悬浮窗颜色"), overlayColorCard,
+                sections[8], sections[9], sections[10], sections[11]
+            )
+        )
+        pageAppearance = appearancePage
+        pageOverlayGlass = overlayPage
+        // 插入到玻璃滚动条之前，保证滚动条在最上层
+        val barIndex = glassScrollBar?.let { frame.indexOfChild(it) } ?: frame.childCount
+        frame.addView(appearancePage, barIndex)
+        frame.addView(overlayPage, barIndex + 1)
+        appearancePage.tag = appearanceScroll
+        overlayPage.tag = overlayScroll
+
+        // 主页：移除旧预览标签/卡，副标题下插入两个入口
+        contentRoot.removeView(sections[2])
+        contentRoot.removeView(sections[3])
+        val entryOverlay = entryCard(
+            "悬浮窗与玻璃", "玻璃档位与滑杆、悬浮窗颜色、大小排版 · 常驻预览"
+        ) { showSubPage(pageOverlayGlass) }
+        val entryAppearance = entryCard(
+            "应用外观", "应用主题色、配色方案、色相与色值 · 常驻预览"
+        ) { showSubPage(pageAppearance) }
+        contentRoot.addView(entryAppearance, 2)
+        contentRoot.addView(entryOverlay, 3)
+    }
+
+    /** 显示二级页（null=回设置主页）；玻璃滚动条跟随当前滚动区。 */
+    private fun showSubPage(page: View?) {
+        currentSubPage = page
+        pageAppearance?.visibility = if (page === pageAppearance) View.VISIBLE else View.GONE
+        pageOverlayGlass?.visibility = if (page === pageOverlayGlass) View.VISIBLE else View.GONE
+        homeScroll?.visibility = if (page == null) View.VISIBLE else View.GONE
+        val targetScroll = (page?.tag as? ScrollView) ?: homeScroll
+        if (targetScroll != null) glassScrollBar?.attachTo(targetScroll)
+        page?.apply {
+            alpha = 0f
+            translationX = dpPx(24f).toFloat()
+            animate().alpha(1f).translationX(0f).setDuration(180).start()
+        }
+        refresh(AppSettings.current)
+    }
+
+    /** 系统返回：二级页先回设置主页。返回 true 表示已处理。 */
+    fun handleBack(): Boolean {
+        if (currentSubPage == null) return false
+        showSubPage(null)
+        return true
     }
 
     /** 进入设置页时调用：同步 OCR 调试开关（可能在 AI设置页改过）并回填最新设置。 */
@@ -537,6 +776,7 @@ class SettingsPageController(
             "${(settings.panelOpacity * 100).roundToInt()}%\n" +
             "应用色 ${hexText(settings.accentColor)} · 悬浮窗色 ${hexText(overlayAccent)}" +
             if (settings.overlayFollowApp) "（跟随）" else "（独立）"
+        entryAccentViews.forEach { it.setTextColor(settings.accentColor) }
         refreshGlassPreview(settings)
         glassScrollBar?.refresh()
     }
