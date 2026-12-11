@@ -103,7 +103,7 @@ data class Settings(
         glassSpringStiffness = glassSpringStiffness.coerceIn(120f, 700f),
         glassSpringDamping = glassSpringDamping.coerceIn(0.35f, 1.0f),
         glassInertia = glassInertia.coerceIn(0f, 1.5f),
-        glassLensSize = glassLensSize.coerceIn(0.70f, 1.30f)
+        glassLensSize = glassLensSize.coerceIn(0.70f, 1.80f)
     )
 
     /** 悬浮窗实际生效的强调色：跟随时取应用色，否则取独立色。 */

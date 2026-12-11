@@ -201,7 +201,7 @@ class SettingsPageController(
         LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundResource(R.drawable.bg_card_large)
-            setPadding(dpPx(18f), dpPx(14f), dpPx(18f), dpPx(14f))
+            setPadding(dpPx(14f), dpPx(10f), dpPx(14f), dpPx(10f))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { marginStart = dpPx(20f); marginEnd = dpPx(20f); topMargin = dpPx(8f) }
@@ -229,7 +229,7 @@ class SettingsPageController(
         val header = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dpPx(12f), dpPx(20f), dpPx(20f), 0)
+            setPadding(dpPx(12f), dpPx(10f), dpPx(20f), 0)
         }
         val back = subText("‹ 返回", 16f, R.color.accent, bold = true).apply {
             setPadding(dpPx(8f), dpPx(8f), dpPx(12f), dpPx(8f))
@@ -240,22 +240,26 @@ class SettingsPageController(
         entryAccentViews += back
         header.addView(back)
         val titleCol = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-        titleCol.addView(subText(title, 24f, R.color.text_1, bold = true))
-        titleCol.addView(subText(subtitle, 13f, R.color.text_2))
+        titleCol.addView(subText(title, 20f, R.color.text_1, bold = true))
+        titleCol.addView(subText(subtitle, 12f, R.color.text_2))
         header.addView(titleCol)
         page.addView(header)
         // 常驻预览（不随下方滚动消失）
-        val previewLabel = sectionLabel("常驻预览 · 调下方设置实时变化").apply {
+        val previewLabel = sectionLabel("常驻预览").apply {
             (layoutParams as LinearLayout.LayoutParams).apply {
-                marginStart = dpPx(24f); topMargin = dpPx(14f)
+                marginStart = dpPx(24f); topMargin = dpPx(8f)
             }
         }
         page.addView(previewLabel)
+        // V8.3：预览:设置区 = 35:65（3:7~4:6 之间），预览不再占大半屏
+        preview.layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, 0, 35f
+        ).apply { marginStart = dpPx(20f); marginEnd = dpPx(20f); topMargin = dpPx(6f) }
         page.addView(preview)
         // 下方滚动调整区
         val scroll = ScrollView(activity).apply {
             layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 65f
             )
             isVerticalScrollBarEnabled = false
             clipToPadding = false
@@ -271,6 +275,38 @@ class SettingsPageController(
         scroll.addView(content)
         page.addView(scroll)
         return page to scroll
+    }
+
+    /** V8.3：预览等比缩小+去掉数值说明，内容在 35% 高度内完整可见。 */
+    private fun compactPreviews(
+        appearancePreview: LinearLayout,
+        overlayPreview: LinearLayout,
+        children: List<View>
+    ) {
+        // 去掉数值说明文字（悬浮球/面板/色值串、玻璃参数串）
+        tvPreviewMeta.visibility = View.GONE
+        tvGlassPreviewMeta.visibility = View.GONE
+        // 悬浮球行：只留小球靠右
+        (children[0] as? LinearLayout)?.gravity = Gravity.END or Gravity.CENTER_VERTICAL
+        tvPreviewBall.textSize = 13f
+        // 面板缩小：内边距/间距/字号压缩，原文译文单行
+        (previewPanel as? LinearLayout)?.setPadding(dpPx(10f), dpPx(7f), dpPx(10f), dpPx(7f))
+        (previewPanel.layoutParams as? LinearLayout.LayoutParams)?.topMargin = dpPx(6f)
+        tvPreviewFirst.maxLines = 1
+        tvPreviewSecond.maxLines = 1
+        (tvPreviewFirst.layoutParams as? LinearLayout.LayoutParams)?.topMargin = dpPx(3f)
+        (tvPreviewSecond.layoutParams as? LinearLayout.LayoutParams)?.topMargin = dpPx(1f)
+        (tvPreviewCapsule.layoutParams as? LinearLayout.LayoutParams)?.topMargin = dpPx(6f)
+        tvPreviewCapsule.textSize = 11f
+        // 玻璃胶囊画布吸收剩余高度（可拖区不被裁切），下限 36dp
+        glassPreviewCanvas.minimumHeight = dpPx(36f)
+        glassPreviewCanvas.layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
+        ).apply { topMargin = dpPx(4f) }
+        // 应用外观预览内容垂直居中，避免 35% 区域内贴顶留大片空白
+        appearancePreview.gravity = Gravity.CENTER_VERTICAL
+        (children[6].layoutParams as? LinearLayout.LayoutParams)?.topMargin = dpPx(6f)
+        overlayPreview.clipChildren = true
     }
 
     private fun entryCard(title: String, desc: String, onClick: () -> Unit): LinearLayout =
@@ -321,7 +357,8 @@ class SettingsPageController(
                 previewChildren[3], previewChildren[4]
             )
         )
-        (previewChildren[2].layoutParams as? LinearLayout.LayoutParams)?.topMargin = dpPx(12f)
+        (previewChildren[2].layoutParams as? LinearLayout.LayoutParams)?.topMargin = dpPx(6f)
+        compactPreviews(appearancePreview, overlayPreview, previewChildren)
         // 颜色卡拆分：前段应用色留应用页，后段悬浮窗色（跟随/独立色/色值）去悬浮窗页
         val colorCard = sections[7] as? LinearLayout ?: return
         val overlayColorChildren =
@@ -742,11 +779,11 @@ class SettingsPageController(
         val enFirst = settings.textOrder == 0
         tvPreviewFirst.text = if (enFirst) "Knowledge is power." else "知识就是力量。"
         tvPreviewSecond.text = if (enFirst) "知识就是力量。" else "Knowledge is power."
-        tvPreviewFirst.textSize = 16f * settings.panelFontScale
-        tvPreviewSecond.textSize = 15f * settings.panelFontScale
+        tvPreviewFirst.textSize = 13f * settings.panelFontScale
+        tvPreviewSecond.textSize = 12f * settings.panelFontScale
         // 胶囊示意：高度随胶囊高（预览按 0.75 缩放），文案随按钮排版。
         tvPreviewCapsule.layoutParams = tvPreviewCapsule.layoutParams.apply {
-            height = (settings.capsuleHeightDp * 0.75f * density).roundToInt()
+            height = (settings.capsuleHeightDp * 0.55f * density).roundToInt()
         }
         tvPreviewCapsule.text = when (settings.buttonLayout) {
             1 -> "朗读 · 开始记忆 · 背诵辅助\n刷新 · 收起 · 关闭"
@@ -760,7 +797,7 @@ class SettingsPageController(
             setStroke((1f * density).toInt().coerceAtLeast(1), overlayAccent)
         }
         // 悬浮球示意：直径随球大小（预览按 0.8 缩放），状态环用悬浮窗强调色。
-        val ballPx = (settings.ballSizeDp * 0.8f * density).roundToInt()
+        val ballPx = (settings.ballSizeDp * 0.55f * density).roundToInt()
         tvPreviewBall.layoutParams = tvPreviewBall.layoutParams.apply {
             width = ballPx
             height = ballPx
@@ -770,12 +807,7 @@ class SettingsPageController(
             setColor(ContextCompat.getColor(activity, R.color.surface_2))
             setStroke((2f * density).toInt().coerceAtLeast(1), overlayAccent)
         }
-        tvPreviewMeta.text = "悬浮球 ${settings.ballSizeDp}dp · 面板 " +
-            "${(settings.panelWidthFraction * 100).roundToInt()}% · 圆角 " +
-            "${settings.panelCornerDp}dp · 不透明 " +
-            "${(settings.panelOpacity * 100).roundToInt()}%\n" +
-            "应用色 ${hexText(settings.accentColor)} · 悬浮窗色 ${hexText(overlayAccent)}" +
-            if (settings.overlayFollowApp) "（跟随）" else "（独立）"
+        tvPreviewMeta.text = "" // V8.3 数值说明已去掉
         entryAccentViews.forEach { it.setTextColor(settings.accentColor) }
         refreshGlassPreview(settings)
         glassScrollBar?.refresh()
@@ -1047,28 +1079,7 @@ class SettingsPageController(
                 "按系统自动选：本机 Android $androidVer 低于 13，用简化"
             }
         }
-        tvGlassPreviewMeta.text = "拖动透镜试手感 · " + when (effective) {
-            3 -> "关闭档：88% 不透明纯色，无折射/模糊/高光边；下方参数仍保存，切回后生效"
-            2 -> "简化档：无折射示意（条纹不弯折）；色调 " +
-                "${(settings.glassTintOpacity * 100).roundToInt()}% · 高光边 " +
-                String.format(Locale.US, "%.1f×", settings.glassRimStrength) +
-                " · 放大 " + String.format(Locale.US, "%.2f×", settings.glassMagnify) +
-                " · 弹簧 ${settings.glassSpringStiffness.roundToInt()}/" +
-                String.format(Locale.US, "%.2f", settings.glassSpringDamping) +
-                " · 惯性 ${(settings.glassInertia * 100).roundToInt()}%"
-            else -> "完整档示意：折射 " +
-                String.format(Locale.US, "%.1f", settings.glassRefractionDp) +
-                "dp · 边缘带 ${settings.glassEdgeBandDp.roundToInt()}dp · 模糊 " +
-                String.format(Locale.US, "%.1f", settings.glassBlurDp) +
-                "dp · 色散 " + String.format(Locale.US, "%.2f", settings.glassDispersionDp) +
-                "dp · 色调 ${(settings.glassTintOpacity * 100).roundToInt()}% · 高光边 " +
-                String.format(Locale.US, "%.1f×", settings.glassRimStrength) +
-                " · 放大 " + String.format(Locale.US, "%.2f×", settings.glassMagnify) +
-                " · 弹簧 ${settings.glassSpringStiffness.roundToInt()}/" +
-                String.format(Locale.US, "%.2f", settings.glassSpringDamping) +
-                " · 惯性 ${(settings.glassInertia * 100).roundToInt()}%" +
-                "（条纹弯折为参数示意，非真实背景折射）"
-        }
+        tvGlassPreviewMeta.text = "" // V8.3 参数说明已去掉，档位保留在标题行
     }
 
     /**
@@ -1539,7 +1550,7 @@ class SettingsPageController(
         var pressScale: Float = 1f
 
         fun lensWidthPx(w: Float): Float =
-            (w - dp(24f)) * 0.42f * settings.glassLensSize.coerceIn(0.70f, 1.30f)
+            (w - dp(24f)) * 0.42f * settings.glassLensSize.coerceIn(0.70f, 1.80f)
         fun minCenterPx(w: Float): Float = dp(12f) + lensWidthPx(w) / 2f
         fun maxCenterPx(w: Float): Float = w - dp(12f) - lensWidthPx(w) / 2f
         fun lensCenterPx(w: Float): Float =
@@ -1584,13 +1595,14 @@ class SettingsPageController(
             drawStripes(canvas, w, h, offsetX = 0f, alphaScale = 1f, scaleAboutX = -1f)
 
             // 胶囊轨道 + 透镜几何
-            val trackH = dp(46f)
+            val trackH = minOf(dp(46f), h * 0.72f)
             val trackTop = (h - trackH) / 2f
             rect.set(dp(12f), trackTop, w - dp(12f), trackTop + trackH)
-            val sizeScale = settings.glassLensSize.coerceIn(0.70f, 1.30f)
+            val sizeScale = settings.glassLensSize.coerceIn(0.70f, 1.80f)
             val lensW = rect.width() * 0.42f * stretch * pressScale * sizeScale
-            val lensH = ((dp(40f) * settings.glassMagnify).coerceAtMost(trackH) *
-                pressScale / stretch.coerceAtLeast(0.5f) * sizeScale).coerceAtMost(trackH)
+            // V8.3 预览透镜可超出轨道高（上限为画布高，溢出可见）
+            val lensH = (dp(40f) * settings.glassMagnify *
+                pressScale / stretch.coerceAtLeast(0.5f) * sizeScale).coerceAtMost(h * 0.98f)
             val lensCx = lensCenterPx(w) + dp(springOffsetDp)
             lens.set(
                 lensCx - lensW / 2f, h / 2f - lensH / 2f,

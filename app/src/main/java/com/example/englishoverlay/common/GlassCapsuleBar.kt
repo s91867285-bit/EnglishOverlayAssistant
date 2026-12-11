@@ -535,6 +535,9 @@ class GlassCapsuleBar @JvmOverloads constructor(
             }
         }
         clipToOutline = false
+        // V8.3 大透镜溢出：本栏不裁切子内容/透镜
+        clipChildren = false
+        clipToPadding = false
         if (Build.VERSION.SDK_INT >= 28) {
             outlineAmbientShadowColor = 0x47000000 // 黑 28%
             outlineSpotShadowColor = 0x40000000 // 黑 25%
@@ -693,13 +696,21 @@ class GlassCapsuleBar @JvmOverloads constructor(
      * 滑块消失后脏区回到上一帧位置，保证残影被擦除。
      */
     private fun invalidateLens() {
+        // V8.3 大透镜溢出栏外：整栏+父级失效防残影
+        if (AppSettings.current.glassLensSize > 1.02f) {
+            invalidate()
+            (parent as? View)?.invalidate()
+            lastLensDirtyLeft = -1f
+            lastLensDirtyRight = -1f
+            return
+        }
         if (width == 0 || height == 0) {
             invalidate()
             return
         }
         val pad = dpF(18f)
         val half = lensWidth * lensStretch *
-            AppSettings.current.glassLensSize.coerceIn(0.70f, 1.30f) / 2f
+            AppSettings.current.glassLensSize.coerceIn(0.70f, 1.80f) / 2f
         var left = lensCenterX - half - pad
         var right = lensCenterX + half + pad
         if (lastLensDirtyLeft >= 0f) {
@@ -1081,12 +1092,11 @@ class GlassCapsuleBar @JvmOverloads constructor(
     private fun computeLensRect(): Boolean {
         if (lensAlpha <= 0.01f || lensWidth <= 0f || width == 0 || height == 0) return false
         val stretch = if (linearMotion) 1f else lensStretch
-        // V8.1 滑块大小：宽高同步缩放（70%–130%），高不超栏高。
-        val sizeScale = AppSettings.current.glassLensSize.coerceIn(0.70f, 1.30f)
+        // V8.3 滑块大小 70%–180%：宽高同步缩放，可超出功能格与栏高溢出。
+        val sizeScale = AppSettings.current.glassLensSize.coerceIn(0.70f, 1.80f)
         val w = lensWidth * stretch * pressScale * sizeScale
-        val lensH = ((height - dpF(8f)).coerceAtLeast(dpF(24f)) *
-            pressScale * LiquidGlassMath.volumeScaleY(stretch) * sizeScale)
-            .coerceAtMost(height.toFloat())
+        val lensH = (height - dpF(8f)).coerceAtLeast(dpF(24f)) *
+            pressScale * LiquidGlassMath.volumeScaleY(stretch) * sizeScale
         val lensTop = (height - lensH) / 2f
         lensRect.set(
             lensCenterX - w / 2f, lensTop,
@@ -1170,7 +1180,8 @@ class GlassCapsuleBar @JvmOverloads constructor(
             tapPaint.alpha = (kotlin.math.sin(pr * Math.PI).toFloat() * 64f).toInt()
             canvas.drawRoundRect(pressRect, pressRect.height() / 2f, pressRect.height() / 2f, tapPaint)
         }
-        // 滑块 Lens（裁切在胶囊内；投影先行，按下抬起投影变大）
+        canvas.restore() // 段底/反馈裁切结束，透镜溢出不裁切（V8.3）
+        // 滑块 Lens（可超出胶囊溢出绘制；投影先行，按下抬起投影变大）
         if (computeLensRect()) {
             val a = lensAlpha.coerceIn(0f, 1f)
             val lift = (pressScale - 1f).coerceIn(0f, 0.14f) / 0.14f
@@ -1200,6 +1211,8 @@ class GlassCapsuleBar @JvmOverloads constructor(
             )
         }
         // 触点光：半径 56dp 白 18% 径向渐变，裁切在胶囊内
+        canvas.save()
+        canvas.clipPath(clipPath)
         if (touchLightAlpha > 0.01f) {
             val radius = dpF(56f)
             gradientMatrix.setScale(radius, radius)
@@ -2208,6 +2221,15 @@ class GlassCapsuleBar @JvmOverloads constructor(
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        // V8.3：透镜可超出功能格与栏高向外溢出，近祖先不裁切
+        var ancestor = parent
+        var levels = 0
+        while (ancestor is ViewGroup && levels < 4) {
+            ancestor.clipChildren = false
+            ancestor.clipToPadding = false
+            ancestor = ancestor.parent
+            levels++
+        }
         refreshEnvironment()
         // 订阅设置变化：玻璃参数/主题色改动即时重绘真生效（静止也更新）
         settingsScope?.cancel()
@@ -2216,6 +2238,7 @@ class GlassCapsuleBar @JvmOverloads constructor(
                 AppSettings.settings.collect {
                     backdropDirty = true
                     invalidate()
+                    (parent as? View)?.invalidate() // 溢出透镜残影清理
                 }
             }
         }
