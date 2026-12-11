@@ -509,8 +509,11 @@ class SettingsPageController(
     /** 进入设置页时调用：同步 OCR 调试开关（可能在 AI设置页改过）并回填最新设置。 */
     fun onResume() {
         if (destroyed) return
-        refresh(AppSettings.current)
-        syncOcrDebugSwitch()
+        // V8.8 防闪退：进页刷新异常降级，页面保持可进。
+        runCatching {
+            refresh(AppSettings.current)
+            syncOcrDebugSwitch()
+        }
     }
 
     fun onDestroy() {

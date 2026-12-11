@@ -41,6 +41,11 @@ class GlassSeekBar @JvmOverloads constructor(
     private val density = resources.displayMetrics.density
     private fun dp(v: Float): Float = v * density
 
+    /** RectF.inset 为 API26+，minSdk23 手动内缩防低版本 NoSuchMethod。 */
+    private fun RectF.insetBy(dx: Float, dy: Float) {
+        left += dx; top += dy; right -= dx; bottom -= dy
+    }
+
     /** 色相模式：轨道内嵌彩虹色谱，透镜染当前色。设置页开启。 */
     var hueSpectrum: Boolean = false
         set(value) {
@@ -174,6 +179,13 @@ class GlassSeekBar @JvmOverloads constructor(
     }
 
     override fun onDraw(canvas: Canvas) {
+        if (width <= 0 || height <= 0) return
+        // V8.8 防闪退：两页首次可见时 24 条滑杆同帧首绘，任一
+        // 绘制异常只降级本条滑杆，绝不拖垮进程。
+        runCatching { drawGlass(canvas) }
+    }
+
+    private fun drawGlass(canvas: Canvas) {
         val accent = ThemeAccent.current.accent
         val accentPressed = ThemeAccent.current.pressed
         val left = paddingLeft.toFloat()
@@ -184,7 +196,9 @@ class GlassSeekBar @JvmOverloads constructor(
         val rtl = layoutDirection == LAYOUT_DIRECTION_RTL
         val lensCx = if (rtl) right - fraction * range else left + fraction * range
         val layerAlpha = if (isEnabled) 255 else 115
-        val save = canvas.saveLayerAlpha(0f, 0f, width.toFloat(), height.toFloat(), layerAlpha)
+        val save = if (layerAlpha < 255) canvas.saveLayerAlpha(
+            0f, 0f, width.toFloat(), height.toFloat(), layerAlpha
+        ) else canvas.save()
 
         // ---------- 玻璃胶囊轨道 ----------
         val trackH = dp(30f)
@@ -284,7 +298,7 @@ class GlassSeekBar @JvmOverloads constructor(
         paint.strokeWidth = dp(1f)
         paint.color = 0x40FFFFFF
         canvas.drawRoundRect(trackRect, trackRadius, trackRadius, paint)
-        innerRect.set(trackRect); innerRect.inset(dp(1.2f), dp(1.2f))
+        innerRect.set(trackRect); innerRect.insetBy(dp(1.2f), dp(1.2f))
         paint.color = 0x1AFFFFFF
         canvas.drawRoundRect(innerRect, trackRadius - dp(1.2f), trackRadius - dp(1.2f), paint)
         // 轨道顶部反光带
@@ -334,7 +348,7 @@ class GlassSeekBar @JvmOverloads constructor(
         paint.style = Paint.Style.STROKE
         paint.strokeWidth = dp(3f)
         paint.color = 0x26FFFFFF
-        innerRect.set(lensRect); innerRect.inset(dp(1.8f), dp(1.8f))
+        innerRect.set(lensRect); innerRect.insetBy(dp(1.8f), dp(1.8f))
         canvas.drawRoundRect(
             innerRect, (lensRadius - dp(1.8f)).coerceAtLeast(0f),
             (lensRadius - dp(1.8f)).coerceAtLeast(0f), paint)
@@ -371,7 +385,7 @@ class GlassSeekBar @JvmOverloads constructor(
         paint.strokeWidth = dp(1.2f)
         paint.color = 0xB3FFFFFF.toInt()
         canvas.drawRoundRect(lensRect, lensRadius, lensRadius, paint)
-        innerRect.set(lensRect); innerRect.inset(dp(1.6f), dp(1.6f))
+        innerRect.set(lensRect); innerRect.insetBy(dp(1.6f), dp(1.6f))
         paint.strokeWidth = dp(1f)
         paint.color = ColorUtils.setAlphaComponent(lensTint, 0xB3)
         canvas.drawRoundRect(

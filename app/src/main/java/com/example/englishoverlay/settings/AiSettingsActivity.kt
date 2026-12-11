@@ -124,6 +124,11 @@ class AiSettingsController(
      */
     fun onResume() {
         if (destroyed) return
+        // V8.8 防闪退：进页回填/额度刷新异常降级，页面保持可进。
+        runCatching { onResumeInternal() }
+    }
+
+    private fun onResumeInternal() {
         // OCR 调试开关与设置页共用同一数据源，进页即同步（设置页可能改过）。
         root.findViewById<SwitchCompat>(R.id.switchOcrDebug)?.let { switch ->
             if (switch.isChecked != AppState.ocrDebugEnabled.value) {

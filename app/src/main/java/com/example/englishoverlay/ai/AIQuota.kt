@@ -216,6 +216,13 @@ object AIUsageStore {
         context: Context,
         provider: AIProviderType,
         nowMs: Long = System.currentTimeMillis()
+    ): UsageStats = runCatching { statsInternal(context, provider, nowMs) }
+        .getOrDefault(UsageStats(0, 0, 0, 0L, 0, 0, 0, 0L))
+
+    private fun statsInternal(
+        context: Context,
+        provider: AIProviderType,
+        nowMs: Long
     ): UsageStats {
         val prefs = context.applicationContext
             .getSharedPreferences(PREFS, Context.MODE_PRIVATE)

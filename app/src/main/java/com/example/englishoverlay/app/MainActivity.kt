@@ -447,8 +447,8 @@ class MainActivity : AppCompatActivity() {
         refreshStatus()
         // 内嵌页回到前台时刷新（记忆库 AI 可用性、AI 设置状态）。
         if (currentPage == PAGE_MEMORY) memoryController?.onResume()
-        if (currentPage == PAGE_AI) aiController?.onResume()
-        if (currentPage == PAGE_SETTINGS) settingsController?.onResume()
+        if (currentPage == PAGE_AI) runCatching { aiController?.onResume() }
+        if (currentPage == PAGE_SETTINGS) runCatching { settingsController?.onResume() }
         // 回到前台补换色：离开期间绑定的列表项/状态点可能还是默认黄铜。
         applyCurrentTheme()
         // 回到前台背景可能已变（状态/列表刷新）：采样刷新一帧。
@@ -953,11 +953,11 @@ class MainActivity : AppCompatActivity() {
                 ensureAiPage()
                 // 页面开始进入视野即算进入 AI设置：回填 Key，避免空框闪现；
                 // 记忆库自动补全不在滑动预览触发，等停稳确认进入再跑。
-                aiController?.onResume()
-                applyCurrentTheme()
+                runCatching { aiController?.onResume() }
+                runCatching { applyCurrentTheme() }
             }
             if (low == PAGE_SETTINGS || high == PAGE_SETTINGS) {
-                settingsController?.onResume()
+                runCatching { settingsController?.onResume() }
             }
             pageViews.forEachIndexed { i, view ->
                 view.animate().cancel()
@@ -1053,7 +1053,10 @@ class MainActivity : AppCompatActivity() {
         if (index !in pageViews.indices) return
         if (index == PAGE_MEMORY) ensureMemoryPage()
         if (index == PAGE_AI) ensureAiPage()
-        if (index == PAGE_SETTINGS) settingsController?.onResume()
+        if (index == PAGE_SETTINGS) {
+            if (settingsController == null) setupSettingsPage()
+            runCatching { settingsController?.onResume() }
+        }
         pageTransitionGeneration++
         currentPage = index
         lastScrubPos = index.toFloat()
@@ -1085,8 +1088,8 @@ class MainActivity : AppCompatActivity() {
     private fun refreshCurrentPageData() {
         if (isDestroyed) return
         if (currentPage == PAGE_MEMORY) memoryController?.onResume()
-        if (currentPage == PAGE_AI) aiController?.onResume()
-        if (currentPage == PAGE_SETTINGS) settingsController?.onResume()
+        if (currentPage == PAGE_AI) runCatching { aiController?.onResume() }
+        if (currentPage == PAGE_SETTINGS) runCatching { settingsController?.onResume() }
         refreshStatus()
         // 数据刷新后栏后内容可能已变：采样刷新一帧。
         markBackdropDirty()
@@ -1138,10 +1141,13 @@ class MainActivity : AppCompatActivity() {
         if (index == PAGE_MEMORY) ensureMemoryPage()
         if (index == PAGE_AI) {
             ensureAiPage()
-            aiController?.onResume()
-            applyCurrentTheme()
+            runCatching { aiController?.onResume() }
+            runCatching { applyCurrentTheme() }
         }
-        if (index == PAGE_SETTINGS) settingsController?.onResume()
+        if (index == PAGE_SETTINGS) {
+            if (settingsController == null) setupSettingsPage()
+            runCatching { settingsController?.onResume() }
+        }
         val fromIndex = currentPage
         val to = pageViews[index]
         val direction = if (index > fromIndex) 1f else -1f
@@ -1421,9 +1427,15 @@ class MainActivity : AppCompatActivity() {
 
     /** 设置页控制器（随主布局 inflate，六页预加载的一部分）。 */
     private fun setupSettingsPage() {
-        settingsController = SettingsPageController(
-            this, findViewById(R.id.pageSettings)
-        ) { accent -> applyCurrentTheme(accent) }
+        // V8.8：设置页构造异常降级不拖垮启动，进页时再重试构造。
+        runCatching {
+            settingsController = SettingsPageController(
+                this, findViewById(R.id.pageSettings)
+            ) { accent -> applyCurrentTheme(accent) }
+        }.onFailure {
+            settingsController = null
+            AppState.lastError.value = "设置页面创建失败，请重试"
+        }
     }
 
     /**

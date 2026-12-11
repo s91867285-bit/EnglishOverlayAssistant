@@ -13,6 +13,10 @@ import kotlinx.coroutines.flow.asStateFlow
  * 所有字段在写入与读出时都会按 [sanitized] 钳制到合法范围，
  * 存储里出现越界/损坏值时也不会把非法值带进 UI。
  */
+/** NaN/Infinity 兜底：coerceIn 不清除 NaN，roundToInt 会抛异常。 */
+private fun Float.finiteOr(default: Float): Float =
+    if (isFinite()) this else default
+
 data class Settings(
     /** 应用主题强调色，默认黄铜 #F5B94C。 */
     val accentColor: Int = DEFAULT_ACCENT,
@@ -84,29 +88,29 @@ data class Settings(
         accentColor = accentColor or OPAQUE,
         overlayAccentColor = overlayAccentColor or OPAQUE,
         ballSizeDp = ballSizeDp.coerceIn(40, 72),
-        panelWidthFraction = panelWidthFraction.coerceIn(0.65f, 0.96f),
-        panelFontScale = panelFontScale.coerceIn(0.85f, 1.30f),
+        panelWidthFraction = panelWidthFraction.finiteOr(0.82f).coerceIn(0.65f, 0.96f),
+        panelFontScale = panelFontScale.finiteOr(1.0f).coerceIn(0.85f, 1.30f),
         capsuleHeightDp = capsuleHeightDp.coerceIn(44, 64),
         buttonLayout = buttonLayout.coerceIn(0, 2),
         textOrder = textOrder.coerceIn(0, 1),
         panelCornerDp = panelCornerDp.coerceIn(8, 36),
-        panelOpacity = panelOpacity.coerceIn(0.60f, 1.0f),
-        speechRate = speechRate.coerceIn(0.5f, 2.0f),
-        speechPitch = speechPitch.coerceIn(0.5f, 2.0f),
+        panelOpacity = panelOpacity.finiteOr(1.0f).coerceIn(0.60f, 1.0f),
+        speechRate = speechRate.finiteOr(1.0f).coerceIn(0.5f, 2.0f),
+        speechPitch = speechPitch.finiteOr(1.0f).coerceIn(0.5f, 2.0f),
         ocrIntervalMs = ocrIntervalMs.coerceIn(800, 4000),
         glassMode = glassMode.coerceIn(0, 3),
-        glassRefractionDp = glassRefractionDp.coerceIn(0f, 24f),
-        glassEdgeBandDp = glassEdgeBandDp.coerceIn(6f, 32f),
-        glassBlurDp = glassBlurDp.coerceIn(0f, 20f),
-        glassDispersionDp = glassDispersionDp.coerceIn(0f, 0.8f),
-        glassTintOpacity = glassTintOpacity.coerceIn(0f, 0.30f),
-        glassRimStrength = glassRimStrength.coerceIn(0f, 2f),
-        glassMagnify = glassMagnify.coerceIn(1.0f, 1.16f),
-        glassSpringStiffness = glassSpringStiffness.coerceIn(120f, 700f),
-        glassSpringDamping = glassSpringDamping.coerceIn(0.35f, 1.0f),
-        glassInertia = glassInertia.coerceIn(0f, 1.5f),
-        glassLensSize = glassLensSize.coerceIn(0.70f, 1.80f),
-        glassLensCorner = glassLensCorner.coerceIn(0.10f, 1.0f)
+        glassRefractionDp = glassRefractionDp.finiteOr(12f).coerceIn(0f, 24f),
+        glassEdgeBandDp = glassEdgeBandDp.finiteOr(16f).coerceIn(6f, 32f),
+        glassBlurDp = glassBlurDp.finiteOr(10f).coerceIn(0f, 20f),
+        glassDispersionDp = glassDispersionDp.finiteOr(0.35f).coerceIn(0f, 0.8f),
+        glassTintOpacity = glassTintOpacity.finiteOr(0.07f).coerceIn(0f, 0.30f),
+        glassRimStrength = glassRimStrength.finiteOr(1.0f).coerceIn(0f, 2f),
+        glassMagnify = glassMagnify.finiteOr(1.08f).coerceIn(1.0f, 1.16f),
+        glassSpringStiffness = glassSpringStiffness.finiteOr(380f).coerceIn(120f, 700f),
+        glassSpringDamping = glassSpringDamping.finiteOr(0.72f).coerceIn(0.35f, 1.0f),
+        glassInertia = glassInertia.finiteOr(0.45f).coerceIn(0f, 1.5f),
+        glassLensSize = glassLensSize.finiteOr(1.0f).coerceIn(0.70f, 1.80f),
+        glassLensCorner = glassLensCorner.finiteOr(0.55f).coerceIn(0.10f, 1.0f)
     )
 
     /** 悬浮窗实际生效的强调色：跟随时取应用色，否则取独立色。 */
