@@ -917,7 +917,10 @@ class GlassCapsuleBar @JvmOverloads constructor(
         val blurDp = if (isLens) {
             // V7.1 滑块模糊下限 0.8dp：旧版可为 0，放大 1.08 后
             // 滑块下整字锐利印入；抬起时仍按规格归 0 变清澈。
-            maxOf((settings.glassBlurDp * 0.2f).coerceIn(0f, 2f), 0.8f) * (1f - lift)
+            // V8.7 印字回归：透镜模糊下限抬到 1.6dp、抬起也不归零
+            // （保留 0.8dp），挖空露底后采样文字不得锐利成字。
+            maxOf((settings.glassBlurDp * 0.2f).coerceIn(0f, 2f), 1.6f) *
+                (1f - 0.5f * lift)
         } else settings.glassBlurDp
         val rimWidthDp = if (isLens) LiquidGlassTuning.LENS_RIM_WIDTH_DP
             else LiquidGlassTuning.RIM_WIDTH_DP
@@ -939,7 +942,9 @@ class GlassCapsuleBar @JvmOverloads constructor(
                     brightness = if (isLens) 0.02f else 0.04f,
                     // V7.1 防印字对比度压制：栏 0.45、滑块 0.28，
                     // 随色调设置微调（色调越大压制越强）。
-                    suppress = (if (isLens) 0.28f else 0.45f) +
+                    // V8.7 压制加强：栏 0.62、透镜 0.45（V7.1 为
+                    // 0.45/0.28，V8.5 挖空后透镜内采样全露须更强）。
+                    suppress = (if (isLens) 0.45f else 0.62f) +
                         settings.glassTintOpacity * 0.5f
                 ),
                 backdrop, backdropMarginPx(settings)
@@ -973,7 +978,8 @@ class GlassCapsuleBar @JvmOverloads constructor(
         canvas.clipPath(path)
         // V7.1 降采样倍率随模糊设置：栏模糊越大降得越狠
         // （默认 10dp -> 1/8），滑块保持 1/2 更清澈。
-        val divisor = if (isLens) 2 else when {
+        // V8.7 简化档透镜也级联到 1/4（旧 1/2 字形仍可辨）。
+        val divisor = if (isLens) 4 else when {
             settings.glassBlurDp <= 2f -> 2
             settings.glassBlurDp <= 6f -> 4
             else -> 8
@@ -1039,7 +1045,7 @@ class GlassCapsuleBar @JvmOverloads constructor(
         // 玻璃感（栏 0.40、滑块 0.24，随色调设置微调）。
         fillPaint.shader = null
         fillPaint.color = 0xFF0B1020.toInt()
-        fillPaint.alpha = (alpha * ((if (isLens) 0.24f else 0.40f) +
+        fillPaint.alpha = (alpha * ((if (isLens) 0.42f else 0.52f) +
             settings.glassTintOpacity * 0.5f) * 255f).toInt().coerceIn(0, 255)
         canvas.drawRect(rect, fillPaint)
         // 叠白（栏 glassTintOpacity / 滑块 10%）
@@ -1335,6 +1341,14 @@ class GlassCapsuleBar @JvmOverloads constructor(
         lensClearPaint.alpha =
             (lensAlpha.coerceIn(0f, 1f) * 255f).toInt().coerceIn(0, 255)
         canvas.drawRect(lensRect, lensClearPaint)
+        // V8.7 挖空后补深墨压制层：旧版挖空直露透镜玻璃采样，
+        // 栏下文字在透镜内锐利印出（印字回归主因之一）。压制层
+        // 随透镜 alpha 淡入，点亮层在其上，字形只剩氛围不成字。
+        fillPaint.shader = null
+        fillPaint.color = 0xFF0B1020.toInt()
+        fillPaint.alpha = (lensAlpha.coerceIn(0f, 1f) * 0.34f * 255f)
+            .toInt().coerceIn(0, 255)
+        canvas.drawRect(lensRect, fillPaint)
         // 放大只取中心放大倍率：按下抬起已缩放透镜矩形本身，
         // 旧版再乘 pressScale 使内容二次放大、与底层错位更重。
         // 锚点=透镜中心，内容绕中心连续放大不漂移。
@@ -2287,14 +2301,13 @@ class GlassCapsuleBar @JvmOverloads constructor(
 
     private fun onAttachedInternal() {
         super.onAttachedToWindow()
-        // V8.3：透镜可超出功能格与栏高向外溢出，近祖先不裁切
-        var ancestor = parent
-        var levels = 0
-        while (ancestor is ViewGroup && levels < 4) {
-            ancestor.clipChildren = false
-            ancestor.clipToPadding = false
-            ancestor = ancestor.parent
-            levels++
+        // V8.7 裁剪只关直接父级：V8.3 连关四层祖先把主页
+        // ScrollView/rootFrame 裁剪也关了，滚动内容溢出到栏下
+        // 锐利透出（印字连带）且主页滚动裁剪失效。透镜溢出
+        // 只需直接父级放行，其余祖先保持系统裁剪。
+        (parent as? ViewGroup)?.let { direct ->
+            direct.clipChildren = false
+            direct.clipToPadding = false
         }
         refreshEnvironment()
         // 订阅设置变化：玻璃参数/主题色改动即时重绘真生效（静止也更新）

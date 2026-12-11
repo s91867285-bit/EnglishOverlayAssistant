@@ -167,6 +167,11 @@ class MainActivity : AppCompatActivity() {
     // ---- V7.0 背景快照 / 自适应亮度 ----
     /** 0.5x 降采样背景位图（采样区一半，复用；尺寸变化重建）。 */
     private var backdropHalfBitmap: Bitmap? = null
+    /** V8.7 全分辨率采样中间位图：先全尺寸绘页面再双线性缩到
+     *  0.5x（面积平均），杜绝单步 0.5x 缩放绘制的稀疏抽样混叠
+     *  把粗笔画文字锐利印进胶囊（印字回归）。 */
+    private var backdropFullBitmap: Bitmap? = null
+    private val backdropFullCanvas = Canvas()
 
     /** 最近一次采样区（胶囊坐标系，可含负余量）原点，亮度采样映射用。 */
     private var backdropCaptureLeft = 0f
@@ -466,6 +471,8 @@ class MainActivity : AppCompatActivity() {
         backdropSamplerRunning = false
         backdropHalfBitmap?.recycle()
         backdropHalfBitmap = null
+        backdropFullBitmap?.recycle()
+        backdropFullBitmap = null
         if (::pageViews.isInitialized) {
             pageViews.forEach { it.animate().cancel() }
         }
@@ -654,30 +661,49 @@ class MainActivity : AppCompatActivity() {
             backdropHalfBitmap = half
             if (half == null) return null
         }
-        backdropHalfCanvas.setBitmap(half)
-        val saved = backdropHalfCanvas.save()
+        // V8.7 级联采样：页面先全分辨率绘入中间位图，再双线性
+        // 缩到 0.5x。旧版直接 scale(0.5) 绘页面是稀疏抽样，
+        // 粗笔画混叠成锐利残影透过玻璃（印字回归）。
+        val fullW = (right - left).toInt().coerceAtLeast(1)
+        val fullH = (bottom - top).toInt().coerceAtLeast(1)
+        var full = backdropFullBitmap
+        if (full == null || full.width != fullW || full.height != fullH) {
+            full = runCatching {
+                Bitmap.createBitmap(fullW, fullH, Bitmap.Config.ARGB_8888)
+            }.getOrNull()
+            backdropFullBitmap = full
+        }
+        if (full == null) return null
+        backdropFullCanvas.setBitmap(full)
+        val saved = backdropFullCanvas.save()
         runCatching {
-            backdropHalfCanvas.drawColor(bgBaseColor)
-            backdropHalfCanvas.scale(BACKDROP_DOWNSAMPLE, BACKDROP_DOWNSAMPLE)
-            // 胶囊坐标 -> 页面坐标，并把采样区原点移到半图原点。
-            backdropHalfCanvas.translate(
+            backdropFullCanvas.drawColor(bgBaseColor)
+            backdropFullCanvas.translate(
                 -navCapsule.left.toFloat() - left,
                 -navCapsule.top.toFloat() - top
             )
             for (page in pageViews) {
                 if (page.visibility != View.VISIBLE) continue
-                val pageSaved = backdropHalfCanvas.save()
-                backdropHalfCanvas.translate(page.translationX, page.translationY)
+                val pageSaved = backdropFullCanvas.save()
+                backdropFullCanvas.translate(page.translationX, page.translationY)
                 if (page.alpha < 0.999f) {
-                    backdropHalfCanvas.saveLayerAlpha(
+                    backdropFullCanvas.saveLayerAlpha(
                         null, (page.alpha * 255f).toInt().coerceIn(0, 255)
                     )
                 }
-                page.draw(backdropHalfCanvas)
-                backdropHalfCanvas.restoreToCount(pageSaved)
+                page.draw(backdropFullCanvas)
+                backdropFullCanvas.restoreToCount(pageSaved)
             }
         }
-        backdropHalfCanvas.restoreToCount(saved)
+        backdropFullCanvas.restoreToCount(saved)
+        backdropFullCanvas.setBitmap(null)
+        backdropHalfCanvas.setBitmap(half)
+        backdropHalfCanvas.drawBitmap(
+            full,
+            android.graphics.Rect(0, 0, fullW, fullH),
+            android.graphics.RectF(0f, 0f, halfW.toFloat(), halfH.toFloat()),
+            backdropUpscalePaint
+        )
         backdropHalfCanvas.setBitmap(null)
         return half
     }
@@ -1425,6 +1451,19 @@ class MainActivity : AppCompatActivity() {
             AppSettings.settings.collect { settings ->
                 if (::navCapsule.isInitialized) {
                     navCapsule.hapticsEnabled = settings.hapticsEnabled
+                    // V8.7 透镜 180% 溢出留足屏底空间：栏高 64dp、
+                    // 透镜高 (64-8)*size*press，溢出=(透镜高-64)/2，
+                    // 底边距随滑块大小动态补足，不被屏底裁切。
+                    val density = resources.displayMetrics.density
+                    val lensH = 56f * settings.glassLensSize.coerceIn(0.70f, 1.80f) * 1.14f
+                    val overflow = ((lensH - 64f) / 2f).coerceAtLeast(0f)
+                    val lp = navCapsule.layoutParams as? android.widget.FrameLayout.LayoutParams
+                    val wantBottom = ((14f + overflow) * density).toInt()
+                    if (lp != null && lp.bottomMargin != wantBottom) {
+                        lp.bottomMargin = wantBottom
+                        navCapsule.layoutParams = lp
+                        markBackdropDirty()
+                    }
                 }
                 // 玻璃档位变化：背景采样与自适应亮度立即按新档位刷新
                 // （关闭档位采样函数会把叠白归零）。

@@ -701,6 +701,10 @@ class SettingsPageController(
     /** 色相滑杆：彩虹轨道 + 当前色圆点 thumb，自管颜色跳过主题遍历。 */
     private fun setupHueSlider() {
         seekAccentHue.tag = ThemeAccent.TAG_SKIP
+        // V8.7 色相滑杆玻璃内嵌色谱轨道（GlassSeekBar 自绘，
+        // 旧 progressDrawable 彩虹会被自绘吞掉）。
+        (seekAccentHue as? com.example.englishoverlay.common.GlassSeekBar)
+            ?.hueSpectrum = true
         val density = activity.resources.displayMetrics.density
         seekAccentHue.progressDrawable = GradientDrawable(
             GradientDrawable.Orientation.LEFT_RIGHT,

@@ -1006,8 +1006,36 @@ class OverlayService : Service() {
             panel.findViewById<GlassCapsuleBar>(id)?.apply {
                 accentColor = accent()
                 hapticsEnabled = settings.hapticsEnabled
+                // V8.7 空壳跟随胶囊高（旧版只在创建时设一次）。
+                layoutParams = layoutParams.apply {
+                    height = dp(settings.capsuleHeightDp)
+                }
             }
         }
+        // V8.7 空壳跟随字号/胶囊高/面板宽：重测面板并更新固定
+        // 窗口宽高（旧版窗口尺寸创建后不变，改大字号/胶囊高/
+        // 面板宽时内容被固定窗口裁切）。位置钳回屏内，拖动
+        // 钳制读 params 宽高自动跟随新尺寸。
+        runCatching {
+            panel.measure(
+                View.MeasureSpec.makeMeasureSpec(
+                    panelWidth(), View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+            )
+            val newH = panel.measuredHeight.takeIf { it > 0 }
+            if (newH != null) {
+                shell.panelParams.width = panelWidth()
+                shell.panelParams.height = newH
+                shell.panelParams.x = shell.panelParams.x
+                    .coerceIn(0, (screenWidth() - shell.panelParams.width)
+                        .coerceAtLeast(0))
+                shell.panelParams.y = shell.panelParams.y
+                    .coerceIn(0, (screenHeight() - newH).coerceAtLeast(0))
+                if (panel.parent != null) {
+                    safeUpdateLayout(panel, shell.panelParams)
+                }
+            }
+        }.onFailure { Log.e(TAG, "shell remeasure failed", it) }
         shell.ball?.let { ball ->
             (ball.findViewById<View>(R.id.vBallCore) as? GlassBallLayout)?.let { core ->
                 core.glassModeEffective = glassMode
