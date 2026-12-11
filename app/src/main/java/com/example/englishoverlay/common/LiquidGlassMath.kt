@@ -60,8 +60,11 @@ object LiquidGlassTuning {
     /** 跨段滞回：越过段界 ±10% 才切换高亮段。 */
     const val HYSTERESIS_FRACTION = 0.10f
 
-    /** 松手投影时长 s：位置 + 速度×此值选段。 */
+    /** 松手投影时长 s（惯性=1 时）：位置 + 速度×此值选段。 */
     const val RELEASE_PROJECTION_SEC = 0.14f
+
+    /** 默认松手惯性倍率：明显小于旧版满惯性，避免甩过头。 */
+    const val DEFAULT_INERTIA = 0.45f
 
     /** 连续掉帧自动降档阈值（连续慢帧数）。 */
     const val SLOW_FRAME_LIMIT = 30
@@ -175,6 +178,36 @@ object LiquidGlassMath {
         while (index < count - 1 && fractionalPos > index + 0.5f + hysteresis) index++
         while (index > 0 && fractionalPos < index - 0.5f - hysteresis) index--
         return index
+    }
+
+
+    /** 惯性倍率钳制到设置范围 0–1.5。 */
+    fun clampedInertia(inertia: Float): Float = inertia.coerceIn(0f, 1.5f)
+
+    /** 松手投影时长随惯性缩放；默认 0.45 时约 0.063s。 */
+    fun inertiaProjectionSec(inertia: Float): Float =
+        LiquidGlassTuning.RELEASE_PROJECTION_SEC * clampedInertia(inertia)
+
+    /** 松手弹簧初速度随惯性缩放并钳制；惯性为 0 时不带入速度。 */
+    fun inertiaVelocity(velocity: Float, inertia: Float): Float {
+        val scale = clampedInertia(inertia)
+        val cap = 2600f * scale
+        return (velocity * scale).coerceIn(-cap, cap)
+    }
+
+    /**
+     * 有效阻尼比：惯性越小越接近临界阻尼、过冲越小；惯性超过 1
+     * 时略降阻尼保留弹性。仍钳制在设置阻尼的合法范围内。
+     */
+    fun inertiaDampingRatio(dampingRatio: Float, inertia: Float): Float {
+        val base = dampingRatio.coerceIn(0.35f, 1f)
+        val scale = clampedInertia(inertia)
+        val adjusted = if (scale <= 1f) {
+            base + (1f - base) * (1f - scale) * 0.65f
+        } else {
+            base - (scale - 1f) * 0.20f
+        }
+        return adjusted.coerceIn(0.35f, 1f)
     }
 
     /**

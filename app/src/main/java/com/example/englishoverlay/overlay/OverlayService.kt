@@ -805,7 +805,7 @@ class OverlayService : Service() {
      * V7.2 悬浮球完整玻璃参数同步：档位/色调/高光边/主题色实时
      * 反映到 GlassBallLayout；关闭档球体换纯色底（无玻璃层），
      * 恢复时换回 bg_ball。折射/色散/带宽/模糊/放大/弹簧等其余
-     * 9 条滑杆由球/面板绘制时直读 AppSettings.current。
+     * 10 条滑杆由球/面板绘制时直读 AppSettings.current。
      */
     private fun applyBallGlass(settings: SettingsData) {
         val core = ballCore as? GlassBallLayout ?: return
@@ -1031,7 +1031,7 @@ class OverlayService : Service() {
         }
         capsuleBar?.accentColor = accent()
         capsuleBar2?.accentColor = accent()
-        // 9 条玻璃滑杆（折射/带宽/模糊/色散/放大/弹簧）在面板/球
+        // 10 条玻璃滑杆（折射/带宽/模糊/色散/放大/弹簧）在面板/球
         // 绘制与动效时直读 AppSettings，设置变化强制重绘实时反映。
         panel.invalidate()
         ballCore?.invalidate()
@@ -2905,7 +2905,7 @@ private class EqualizerDrawable(
  * 折射是程序化背景模拟、非真折射，不用截屏当背景。
  * 简化档：深色程序化底 + 高光边/内柔光，无折射无色散无扫光。
  * 关闭档：不绘玻璃层，纯色外壳由 OverlayService 切换。
- * 9 条玻璃滑杆直读 AppSettings.current 真生效；文字区
+ * 10 条玻璃滑杆直读 AppSettings.current 真生效；文字区
  * bg_glass_box 深色 ≥92% 不透明，玻璃层在内容之下（onDraw）
  * 与边缘之上（dispatchDraw 只绘边/光，不盖文字）。
  * 无 ?attr 依赖；绘制零分配（Paint/Path/渐变/位图缓存）。

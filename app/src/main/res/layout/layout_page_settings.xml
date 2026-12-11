@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 设置页 V7.0：玻璃效果分区（四档+九滑杆+顶部玻璃预览）；V6.8：照「系统键盘美化」结构——效果预览卡 / 分组小标题 /
+<!-- 设置页 V7.0：玻璃效果分区（四档+十滑杆+顶部玻璃预览）；V6.8：照「系统键盘美化」结构——效果预览卡 / 分组小标题 /
      标题+说明+右侧数值+滑杆行 / 开关行 / 色值输入框 / 恢复默认行。
      保留深夜词典深色与主题色体系，全部设置项真生效。 -->
 <!-- V7.1 外层 FrameLayout：右侧竖向玻璃胶囊滚动条叠在滚动内容上，
@@ -995,6 +995,75 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:text="1.00"
+                    android:textColor="@color/text_3"
+                    android:textSize="11sp" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="18dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="惯性"
+                    android:textColor="@color/text_1"
+                    android:textSize="16sp" />
+
+                <TextView
+                    android:id="@+id/tvGlassInertiaValue"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:fontFamily="sans-serif-medium"
+                    android:maxLines="1"
+                    android:singleLine="true"
+                    android:text=""
+                    android:textColor="@color/accent"
+                    android:textSize="14sp" />
+            </LinearLayout>
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:lineSpacingMultiplier="1.35"
+                android:text="滑块松手惯性，越小投影选段越收敛、过冲越小；默认 45%"
+                android:textColor="@color/text_2"
+                android:textSize="13sp" />
+
+            <SeekBar
+                android:id="@+id/seekGlassInertia"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:max="150"
+                android:paddingStart="10dp"
+                android:paddingEnd="10dp"
+                android:progress="45"
+                android:progressDrawable="@drawable/seekbar_progress"
+                android:thumb="@drawable/seekbar_thumb" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="0%"
+                    android:textColor="@color/text_3"
+                    android:textSize="11sp" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="150%"
                     android:textColor="@color/text_3"
                     android:textSize="11sp" />
             </LinearLayout>

@@ -319,6 +319,10 @@ class GlassCapsuleBar @JvmOverloads constructor(
     private var hoverIndex = -1
     private var velocityTracker: VelocityTracker? = null
     private var fingerVelocityX = 0f
+    /** 拖动时手指映射出的追赶目标；透镜只以弹簧连续趋向它，永不瞬移。 */
+    private var dragTargetX = 0f
+    /** 拖动追赶中的透镜实际速度 px/s（形变与松手初速度都以它为准）。 */
+    private var lensVelocityX = 0f
 
     // 弹簧吸附状态（松手后）：中心/宽度以物理积分趋向目标段
     private var springActive = false
@@ -1263,7 +1267,9 @@ class GlassCapsuleBar @JvmOverloads constructor(
         springActive = false
         fadeActive = false
         springVelocity = 0f
+        lensVelocityX = 0f
         lensCenterX = segmentCenter(target)
+        dragTargetX = lensCenterX
         lensWidth = segmentLensWidth(target)
         lensAlpha = 1f
         lensStretch = 1f
@@ -1275,7 +1281,7 @@ class GlassCapsuleBar @JvmOverloads constructor(
         invalidateLens()
     }
 
-    /** 弹簧滑到目标段（初速度钳制 ±2600px/s）；落定后常驻或淡出由帧循环按模式决定。 */
+    /** 弹簧滑到目标段（初速度按惯性设置缩放）；落定后常驻或淡出由帧循环按模式决定。 */
     private fun startSpringTo(index: Int, initialVelocity: Float, scrubDrive: Boolean = false) {
         springTargetX = segmentCenter(index)
         springTargetWidth = segmentLensWidth(index)
@@ -1287,7 +1293,9 @@ class GlassCapsuleBar @JvmOverloads constructor(
         } else {
             kept
         }
-        springVelocity = chosen.coerceIn(-2600f, 2600f)
+        springVelocity = LiquidGlassMath.inertiaVelocity(
+            chosen, AppSettings.current.glassInertia)
+        lensVelocityX = springVelocity
         linearFromX = lensCenterX
         linearStartMs = SystemClock.elapsedRealtime()
         springActive = true
@@ -1387,6 +1395,62 @@ class GlassCapsuleBar @JvmOverloads constructor(
     private fun stretchForVelocity(velocityX: Float): Float =
         if (linearMotion) 1f
         else LiquidGlassMath.velocityStretch(velocityX, dpF(1600f))
+
+    /**
+     * V7.4 拖动追赶一帧：透镜以弹簧从当前位置连续趋向手指目标，
+     * 阻尼按相对速度计算（手指匀速移动时不产生固定滞后），因此
+     * 从任意位置按下开始滑都不会瞬移，追赶快但全程连续。
+     * 线性模式用指数平滑同样连续收敛，不做形变。
+     */
+    private fun stepDragChase(dtSec: Float) {
+        if (linearMotion) {
+            val previous = lensCenterX
+            lensCenterX = smoothTowards(lensCenterX, dragTargetX, 28f, dtSec)
+            lensVelocityX = if (dtSec > 0f) {
+                (lensCenterX - previous) / dtSec
+            } else 0f
+            return
+        }
+        val settings = AppSettings.current
+        val stiffness = maxOf(settings.glassSpringStiffness, 720f)
+        val dampingRatio = maxOf(settings.glassSpringDamping, 0.90f)
+        val damping = LiquidGlassMath.dampingCoefficient(stiffness, dampingRatio)
+        val targetVelocity = fingerVelocityX.coerceIn(-3500f, 3500f)
+        val subSteps = 2
+        val subDt = dtSec / subSteps
+        repeat(subSteps) {
+            val accel = stiffness * (dragTargetX - lensCenterX) +
+                damping * (targetVelocity - lensVelocityX)
+            lensVelocityX = (lensVelocityX + accel * subDt)
+                .coerceIn(-4200f, 4200f)
+            lensCenterX += lensVelocityX * subDt
+            val minX = dpF(8f)
+            val maxX = (width - dpF(8f)).coerceAtLeast(minX)
+            if (lensCenterX < minX) {
+                lensCenterX = minX
+                if (lensVelocityX < 0f) lensVelocityX = 0f
+            } else if (lensCenterX > maxX) {
+                lensCenterX = maxX
+                if (lensVelocityX > 0f) lensVelocityX = 0f
+            }
+        }
+    }
+
+    /** 拖动中按透镜实际位置推进跨段高亮与页面 scrub（不按手指跳变）。 */
+    private fun updateDragPositionCallbacks() {
+        val index = LiquidGlassMath.hysteresisIndex(
+            fractionalSegmentPosition(lensCenterX), hoverIndex,
+            segmentViews.size
+        )
+        if (index >= 0 && index != hoverIndex) {
+            hoverIndex = index
+            if (hapticsEnabled) {
+                performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            }
+            onDragSegmentChanged?.invoke(index)
+        }
+        onDragScrub?.invoke(fractionalSegmentPosition(lensCenterX))
+    }
 
     /**
      * vsync 帧循环：触摸中平滑 alpha/收缩/长出/拉伸衰减（位置由
@@ -1500,16 +1564,21 @@ class GlassCapsuleBar @JvmOverloads constructor(
             stepPressScaleSpring(
                 if (linearMotion) 1f else LiquidGlassTuning.PRESS_LIFT_SCALE, dtSec)
             growFactor = smooth(growFactor, 1f, 16f)
-            // 速度形变向当前手指速度目标平滑；手指停住时速度归零自然恢复
-            lensStretch = smooth(lensStretch, stretchForVelocity(fingerVelocityX), 14f)
-            // 手指停住不再有 MOVE：速度逐帧衰减，形变自然回位不僵住
+            // V7.4：透镜从当前位置弹簧追赶手指目标，任意按下位置都不瞬移；
+            // 页面 scrub 与跨段高亮都跟随透镜实际位置连续推进。
+            stepDragChase(dtSec)
+            updateDragPositionCallbacks()
+            // 速度形变以透镜实际速度为准；手指停住时速度归零自然恢复
+            lensStretch = smooth(lensStretch, stretchForVelocity(lensVelocityX), 14f)
+            // 手指停住不再有 MOVE：目标速度逐帧衰减，追赶自然收敛不僵住
             fingerVelocityX *= kotlin.math.exp(-7f * dtSec)
             lensWidth = interpolatedLensWidth(lensCenterX) * growFactor
             invalidateLens()
             if (pressGlow > 0.01f) invalidateSegment(pressIndex)
-            // 手指按住不动（速度衰减到零）且各状态收敛：停帧循环，
-            // 下一个 MOVE 在 onTouchEvent 里唤醒，透镜位置本就由 MOVE 决定。
-            if (abs(fingerVelocityX) < 1f &&
+            // 手指按住不动且透镜已追上目标、各状态收敛：停帧循环，
+            // 下一个 MOVE 在 onTouchEvent 里唤醒并更新追赶目标。
+            if (abs(dragTargetX - lensCenterX) < dpF(0.5f) &&
+                abs(lensVelocityX) < dpF(30f) && abs(fingerVelocityX) < 1f &&
                 pressGlow <= 0.002f && abs(pressSegScale - 1f) < 0.002f &&
                 abs(pressSegScaleY - 1f) < 0.002f &&
                 abs(pressSegVelocityX) < 0.02f && abs(pressSegVelocityY) < 0.02f &&
@@ -1532,6 +1601,8 @@ class GlassCapsuleBar @JvmOverloads constructor(
                 growFactor = 1f
                 lensStretch = 1f
                 fingerVelocityX = 0f
+                lensCenterX = dragTargetX
+                lensVelocityX = 0f
                 lensWidth = interpolatedLensWidth(lensCenterX)
                 invalidateLens()
                 stopFrameLoop()
@@ -1707,10 +1778,13 @@ class GlassCapsuleBar @JvmOverloads constructor(
             val settings = AppSettings.current
             val stiffness = settings.glassSpringStiffness
             val damping = LiquidGlassMath.dampingCoefficient(
-                stiffness, settings.glassSpringDamping)
+                stiffness,
+                LiquidGlassMath.inertiaDampingRatio(
+                    settings.glassSpringDamping, settings.glassInertia))
             val accel = stiffness * (springTargetX - lensCenterX) -
                 damping * springVelocity
             springVelocity += accel * dtSec
+            lensVelocityX = springVelocity
             lensCenterX += springVelocity * dtSec
             lensWidth = smoothTowards(lensWidth, springTargetWidth, 18f, dtSec)
             lensAlpha = smoothTowards(lensAlpha, 1f, 22f, dtSec)
@@ -1726,8 +1800,10 @@ class GlassCapsuleBar @JvmOverloads constructor(
         if (settled) {
             springActive = false
             lensCenterX = springTargetX
+            dragTargetX = lensCenterX
             lensWidth = springTargetWidth
             springVelocity = 0f
+            lensVelocityX = 0f
             backdropDirty = true // 落定后背景采样刷新一帧（页面已切完）
             if (persistentSelection) {
                 fadeActive = false
@@ -1758,7 +1834,7 @@ class GlassCapsuleBar @JvmOverloads constructor(
     }
 
     /**
-     * 松手吸附：以手指速度为初速度（钳制 ±2600px/s 防惯性失控）
+     * 松手吸附：以透镜实际速度为初速度并按惯性设置缩放（防甩过头）
      * 弹簧吸附到目标段中心，落定后淡出。triggerIndex>=0 时松手
      * 立即触发该按钮（不等落定）；-1 表示滑出/取消不触发。
      * 常驻模式：触发段成为新选中段、透镜落定常驻不淡出；不触发
@@ -1785,7 +1861,9 @@ class GlassCapsuleBar @JvmOverloads constructor(
         } else {
             springTargetX = lensCenterX
             springTargetWidth = lensWidth
-            springVelocity = initialVelocity.coerceIn(-2600f, 2600f)
+            springVelocity = LiquidGlassMath.inertiaVelocity(
+                initialVelocity, AppSettings.current.glassInertia)
+            lensVelocityX = springVelocity
             linearFromX = lensCenterX
             linearStartMs = SystemClock.elapsedRealtime()
             springActive = true
@@ -1813,6 +1891,9 @@ class GlassCapsuleBar @JvmOverloads constructor(
                 // V5.7 点按动画期间再按下打断接管：记住是否有动画在飞，
                 // 透镜保持当前位置不瞬移到选中段，后续点按/滑动从此处接管。
                 val wasAnimating = springActive || tapActive
+                // 打断弹簧时保留透镜实际速度，后续追赶从当前状态连续接管。
+                lensVelocityX = if (springActive) springVelocity else 0f
+                dragTargetX = lensCenterX
                 if (scrubSpringActive) {
                     // scrub 收尾被新按下打断：透镜停在当前位置，
                     // 页面保留当前过渡画面由新触摸接管。
@@ -1866,51 +1947,39 @@ class GlassCapsuleBar @JvmOverloads constructor(
                 startFrameLoop()
                 velocityTracker?.addMovement(event)
                 velocityTracker?.computeCurrentVelocity(1000)
-                fingerVelocityX = velocityTracker?.xVelocity ?: 0f
+                fingerVelocityX = (velocityTracker?.xVelocity ?: 0f)
+                    .coerceIn(-3500f, 3500f)
                 val dist = kotlin.math.hypot(event.x - downX, event.y - downY)
                 if (dist > maxMoveDist) maxMoveDist = dist
                 if (!sliding) {
                     // 待判定：未超 10dp 只保持按压反馈，不滑动、不长滑块
                     if (dist <= dpF(10f)) return true
-                    // 判定为滑动：滑块在手指处平滑长出，进入 V4.4 真跟手
+                    // V7.4 判定为滑动：只更新追赶目标，透镜留在当前位置
+                    // 以弹簧连续滑向手指，绝不瞬移到手指处。透镜此前
+                    // 不可见且无有效位置时，从按下段出发长出并追赶。
                     sliding = true
-                    lensCenterX = clampLensCenter(event.x)
+                    if (lensAlpha <= 0.01f && lensWidth <= 0f) {
+                        val from = clampedIndex(downIndex)
+                        lensCenterX = segmentCenter(from)
+                        lensVelocityX = 0f
+                    }
+                    dragTargetX = clampLensCenter(event.x)
                     growFactor = if (persistentSelection) 1f else 0.72f
                     lensWidth = interpolatedLensWidth(lensCenterX) * growFactor
-                    hoverIndex = segmentIndexAt(event.x)
+                    hoverIndex = segmentIndexAt(lensCenterX)
                     if (hapticsEnabled) {
                         performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                     }
-                    // V5.7：滑动判定成立瞬间同步预览当前段（手指可能已
-                    // 不在按下段），页面立即跟随，不等松手。
-                    if (hoverIndex >= 0) onDragSegmentChanged?.invoke(hoverIndex)
+                    // scrub 从透镜实际位置连续推进，不按手指位置跳页。
                     onDragScrub?.invoke(fractionalSegmentPosition(lensCenterX))
                     invalidateLens()
                     return true
                 }
-                // 真跟手 1:1：中心直接等于手指 x（两端橡皮筋），段位不参与定位
+                // V7.4：MOVE 只更新手指目标（两端橡皮筋）；透镜中心由
+                // 帧循环弹簧追赶，跨段高亮/scrub 随透镜实际位置推进。
                 touchLightX = event.x
                 touchLightY = event.y
-                lensCenterX = clampLensCenter(event.x)
-                lensWidth = interpolatedLensWidth(lensCenterX) * growFactor
-                // 跨段滞回 ±10%：越过段界再多 10% 才切高亮段 + CLOCK_TICK，
-                // 边界抖动不反复切段/震动；不改变滑块位置（无瞬移）
-                val index = LiquidGlassMath.hysteresisIndex(
-                    fractionalSegmentPosition(lensCenterX), hoverIndex,
-                    segmentViews.size
-                )
-                if (index >= 0 && index != hoverIndex) {
-                    hoverIndex = index
-                    if (hapticsEnabled) {
-                        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                    }
-                    // V5.7：透镜中心进入新段的同一 MOVE 内同步预览回调，
-                    // 调用方立即切页；回调须零分配/零 IO 以免拖慢滑动帧。
-                    onDragSegmentChanged?.invoke(index)
-                }
-                // V6.0：每个 MOVE 同步 scrub 连续位置，页面过渡
-                // 跟随手指进度（段内移动也有效），不等跨段/松手。
-                onDragScrub?.invoke(fractionalSegmentPosition(lensCenterX))
+                dragTargetX = clampLensCenter(event.x)
                 invalidateLens()
                 return true
             }
@@ -1919,7 +1988,8 @@ class GlassCapsuleBar @JvmOverloads constructor(
                 touching = false
                 velocityTracker?.addMovement(event)
                 velocityTracker?.computeCurrentVelocity(1000)
-                val velocityX = velocityTracker?.xVelocity ?: 0f
+                val velocityX = (velocityTracker?.xVelocity ?: 0f)
+                    .coerceIn(-3500f, 3500f)
                 velocityTracker?.recycle()
                 velocityTracker = null
                 fingerVelocityX = 0f
@@ -1939,7 +2009,13 @@ class GlassCapsuleBar @JvmOverloads constructor(
                         // V5.5：短距离滑动（未超 10dp 意图阈值）已滑入相邻
                         // 区域松手 = 滑动触发，立即触发松手所在区域，
                         // 不要求停留、也不受点按时长门拦截。
-                        lensCenterX = clampLensCenter(event.x)
+                        // 短滑松手同样不瞬移：透镜从当前位置弹簧吸附，
+                        // 触发仍按手指所在区域立即发生。
+                        dragTargetX = clampLensCenter(event.x)
+                        if (lensAlpha <= 0.01f && lensWidth <= 0f) {
+                            lensCenterX = segmentCenter(clampedIndex(downIndex))
+                            lensVelocityX = 0f
+                        }
                         lensWidth = interpolatedLensWidth(lensCenterX)
                         lensAlpha = 1f
                         if (isDisabled(releaseIndex)) {
@@ -1994,33 +2070,44 @@ class GlassCapsuleBar @JvmOverloads constructor(
                     return true
                 }
                 sliding = false
-                // 松手瞬间先同步 scrub 到释放点进度，收尾弹簧从此处连续接管。
-                onDragScrub?.invoke(
-                    fractionalSegmentPosition(clampLensCenter(event.x))
-                )
+                // 松手不把 scrub/透镜跳到释放点；收尾弹簧从透镜实际
+                // 位置连续接管。触发判定仍只看手指位置，立即反应。
+                val fingerCenterX = clampLensCenter(event.x)
+                dragTargetX = fingerCenterX
                 if (!inside) {
                     // 滑出胶囊松手：不触发，弹簧回最近段中心后淡出（常驻模式回选中段常驻）。
                     // V5.7：先同步回退滑动预览（页面/选中段回拖动前），再弹簧。
                     onDragReverted?.invoke()
-                    val nearest = segmentIndexAt(lensCenterX)
-                    releaseWithSpring(nearest, velocityX, triggerIndex = -1, scrubDrive = true)
+                    releaseWithSpring(
+                        releaseIndex, lensVelocityX,
+                        triggerIndex = -1, scrubDrive = true
+                    )
                 } else {
                     // 滑动：松手瞬间立即触发目标段按钮，不等弹簧吸附。
-                    // 常驻导航按位置+速度投影选段（快速甩动落到甩向的段）；
-                    // 悬浮窗操作栏是动作按钮，仍按手指所在段触发防误触。
-                    // 滑入互斥置灰段松手：不触发，只提示，弹簧照常落定淡出（常驻模式回选中段）。
+                    // 常驻导航按手指位置+惯性投影选段（投影时长随惯性
+                    // 设置缩放，默认明显收敛）；悬浮窗操作栏仍按手指
+                    // 所在段触发防误触。滑入互斥置灰段松手：不触发，
+                    // 只提示，弹簧照常落定淡出（常驻模式回选中段）。
                     val index = if (persistentSelection) {
                         LiquidGlassMath.projectedIndex(
-                            lensCenterX, velocityX, segmentCenters()
+                            fingerCenterX, velocityX, segmentCenters(),
+                            LiquidGlassMath.inertiaProjectionSec(
+                                AppSettings.current.glassInertia)
                         ).coerceAtLeast(0)
                     } else releaseIndex
                     if (isDisabled(index)) {
                         // V5.7：置灰段不确认，滑动预览回退到拖动前。
                         onDragReverted?.invoke()
                         onDisabledSegment?.invoke(index)
-                        releaseWithSpring(index, velocityX, triggerIndex = -1, scrubDrive = true)
+                        releaseWithSpring(
+                            index, lensVelocityX,
+                            triggerIndex = -1, scrubDrive = true
+                        )
                     } else {
-                        releaseWithSpring(index, velocityX, triggerIndex = index, scrubDrive = true)
+                        releaseWithSpring(
+                            index, lensVelocityX,
+                            triggerIndex = index, scrubDrive = true
+                        )
                     }
                 }
                 performClick()
@@ -2055,7 +2142,8 @@ class GlassCapsuleBar @JvmOverloads constructor(
             // 先同步回退滑动预览（页面回拖动前）。
             onDragReverted?.invoke()
             releaseWithSpring(
-                segmentIndexAt(lensCenterX), 0f, triggerIndex = -1, scrubDrive = true
+                segmentIndexAt(lensCenterX), lensVelocityX,
+                triggerIndex = -1, scrubDrive = true
             )
         } else {
             // 待判定取消：不触发，按压反馈衰减，透镜回选中段
@@ -2096,6 +2184,7 @@ class GlassCapsuleBar @JvmOverloads constructor(
         velocityTracker?.recycle()
         velocityTracker = null
         springActive = false
+        lensVelocityX = 0f
         scrubSpringActive = false
         fadeActive = false
         sliding = false

@@ -6,7 +6,7 @@ import org.junit.Test
 import kotlin.math.abs
 import kotlin.math.sqrt
 
-/** V7.0 液态玻璃：SDF/三次方弯曲/弹簧/形变/橡皮筋/滞回/投影/档位纯数学验证。 */
+/** V7.0/V7.4 液态玻璃：SDF/弯曲/弹簧/形变/橡皮筋/滞回/投影/惯性/档位验证。 */
 class LiquidGlassMathTest {
 
     @Test
@@ -185,5 +185,43 @@ class LiquidGlassMathTest {
         assertEquals(GlassTier.FALLBACK, LiquidGlassMath.glassTier(2, 35, false, false, true))
         assertTrue(LiquidGlassMath.shouldAutoDowngrade(LiquidGlassTuning.SLOW_FRAME_LIMIT))
         assertTrue(!LiquidGlassMath.shouldAutoDowngrade(LiquidGlassTuning.SLOW_FRAME_LIMIT - 1))
+    }
+
+    @Test
+    fun inertia_defaultConvergesProjectionVelocityAndOvershoot() {
+        val centers = floatArrayOf(0f, 100f, 200f, 300f)
+        // 默认 45%：投影时长 0.063s，同样甩速不再多跳一段
+        assertEquals(0.063f, LiquidGlassMath.inertiaProjectionSec(0.45f), 0.0001f)
+        assertEquals(
+            1,
+            LiquidGlassMath.projectedIndex(
+                60f, 1000f, centers,
+                LiquidGlassMath.inertiaProjectionSec(0.45f)
+            )
+        )
+        // 初速度同比例缩放并钳制；0% 完全不带入，150% 上限 3900
+        assertEquals(450f, LiquidGlassMath.inertiaVelocity(1000f, 0.45f), 0.001f)
+        assertEquals(1170f, LiquidGlassMath.inertiaVelocity(5000f, 0.45f), 0.001f)
+        assertEquals(0f, LiquidGlassMath.inertiaVelocity(5000f, 0f), 0.001f)
+        assertEquals(3900f, LiquidGlassMath.inertiaVelocity(5000f, 1.5f), 0.001f)
+        // 小惯性提高有效阻尼（过冲收敛），大惯性略降阻尼
+        assertTrue(
+            LiquidGlassMath.inertiaDampingRatio(0.72f, 0.45f) > 0.72f
+        )
+        assertEquals(
+            0.72f,
+            LiquidGlassMath.inertiaDampingRatio(0.72f, 1f),
+            0.001f
+        )
+        assertTrue(
+            LiquidGlassMath.inertiaDampingRatio(0.72f, 1.5f) < 0.72f
+        )
+        // 越界输入钳制
+        assertEquals(0f, LiquidGlassMath.inertiaProjectionSec(-1f), 0.001f)
+        assertEquals(
+            LiquidGlassMath.inertiaVelocity(1000f, 1.5f),
+            LiquidGlassMath.inertiaVelocity(1000f, 9f),
+            0.001f
+        )
     }
 }

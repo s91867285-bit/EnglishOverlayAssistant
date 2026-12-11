@@ -434,6 +434,9 @@ class SettingsPageController(
     private var previewLastX = 0f
     private var previewLastMs = 0L
     private var previewSpringCallback: Choreographer.FrameCallback? = null
+    private var previewChaseCallback: Choreographer.FrameCallback? = null
+    private var previewTargetCx = 0f
+    private var previewLensVelocityPx = 0f
     private val previewSpringOut = FloatArray(2)
 
     private fun setupGlassPreview() {
@@ -448,9 +451,9 @@ class SettingsPageController(
     }
 
     /**
-     * 预览 Lens 拖动（V7.1）：按下抬起放大、1:1 跟手（抓取偏移保留，
-     * 两端橡皮筋）、速度形变、松手按位置+速度投影吸附到六段之一
-     * （与底部栏同段数同弹簧参数），折射/色散随参数实时变。
+     * 预览 Lens 拖动（V7.4）：按下只更新追赶目标，透镜从当前位置
+     * 弹簧连续滑向手指（抓取偏移保留、两端橡皮筋），不瞬移；
+     * 速度形变以透镜实际速度为准，松手按手指位置+惯性投影吸附。
      * 父级 ScrollView 不拦截横向拖动。
      */
     private fun handlePreviewTouch(view: View, event: MotionEvent): Boolean {
@@ -468,14 +471,16 @@ class SettingsPageController(
                 previewDragging = true
                 view.parent?.requestDisallowInterceptTouchEvent(true)
                 val cx = glassPreview.lensCenterPx(w)
-                // 抓在 Lens 上保留偏移；点轨道空白处 Lens 中心跳到手指。
+                // 抓在 Lens 上保留偏移；点轨道空白处只设目标，透镜弹簧追赶。
                 previewGrabOffsetPx = if (kotlin.math.abs(event.x - cx) <=
                     glassPreview.lensWidthPx(w) / 2f) cx - event.x else 0f
                 previewVelocityPx = 0f
+                previewLensVelocityPx = 0f
                 previewLastX = event.x
                 previewLastMs = event.eventTime
-                glassPreview.pressScale = 1.14f
-                movePreviewLens(event.x + previewGrabOffsetPx, w, rubber = true)
+                previewTargetCx = previewRubberCenter(
+                    event.x + previewGrabOffsetPx, w)
+                startPreviewChase(w)
                 if (AppSettings.current.hapticsEnabled) {
                     view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                 }
@@ -484,20 +489,21 @@ class SettingsPageController(
                 if (!previewDragging) return false
                 val dt = ((event.eventTime - previewLastMs) / 1000f)
                     .coerceIn(0.001f, 0.1f)
-                val v = (event.x - previewLastX) / dt
+                val v = ((event.x - previewLastX) / dt)
+                    .coerceIn(-3500f, 3500f)
                 previewVelocityPx = previewVelocityPx * 0.6f + v * 0.4f
                 previewLastX = event.x
                 previewLastMs = event.eventTime
-                // 速度形变：横向拉伸、纵向体积守恒（同底部栏公式）。
-                val stretch = 1f + (kotlin.math.abs(previewVelocityPx) /
-                    (w.coerceAtLeast(1f))).coerceIn(0f, 0.22f)
-                glassPreview.stretch = stretch
-                movePreviewLens(event.x + previewGrabOffsetPx, w, rubber = true)
+                // MOVE 只更新目标；追赶帧连续移动透镜并更新速度形变。
+                previewTargetCx = previewRubberCenter(
+                    event.x + previewGrabOffsetPx, w)
+                startPreviewChase(w)
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 if (!previewDragging) return false
                 previewDragging = false
                 view.parent?.requestDisallowInterceptTouchEvent(false)
+                cancelPreviewChase()
                 startPreviewSpring(w)
             }
             else -> return false
@@ -506,15 +512,65 @@ class SettingsPageController(
         return true
     }
 
-    private fun movePreviewLens(centerPx: Float, w: Float, rubber: Boolean) {
-        val minCx = glassPreview.minCenterPx(w)
-        val maxCx = glassPreview.maxCenterPx(w)
-        val cx = if (rubber) {
-            LiquidGlassMath.rubberBand(centerPx, minCx, maxCx)
-        } else {
-            centerPx.coerceIn(minCx, maxCx)
+    private fun previewRubberCenter(centerPx: Float, w: Float): Float =
+        LiquidGlassMath.rubberBand(
+            centerPx, glassPreview.minCenterPx(w), glassPreview.maxCenterPx(w))
+
+    /** 预览追赶帧：与底部栏同为相对速度阻尼弹簧，连续趋向手指目标。 */
+    private fun startPreviewChase(w: Float) {
+        if (previewChaseCallback != null) return
+        var lastNanos = 0L
+        lateinit var callback: Choreographer.FrameCallback
+        callback = Choreographer.FrameCallback { frameNanos ->
+            if (destroyed || !previewDragging) {
+                previewChaseCallback = null
+                return@FrameCallback
+            }
+            val dt = if (lastNanos == 0L) 1f / 60f else
+                ((frameNanos - lastNanos) / 1_000_000_000f)
+                    .coerceIn(0.001f, 0.05f)
+            lastNanos = frameNanos
+            val settings = AppSettings.current
+            val stiffness = maxOf(settings.glassSpringStiffness, 720f)
+            val damping = LiquidGlassMath.dampingCoefficient(
+                stiffness, maxOf(settings.glassSpringDamping, 0.90f))
+            var x = glassPreview.lensCenterPx(w)
+            val subDt = dt / 2f
+            repeat(2) {
+                val accel = stiffness * (previewTargetCx - x) +
+                    damping * (previewVelocityPx - previewLensVelocityPx)
+                previewLensVelocityPx = (previewLensVelocityPx + accel * subDt)
+                    .coerceIn(-4200f, 4200f)
+                x += previewLensVelocityPx * subDt
+            }
+            val minCx = glassPreview.minCenterPx(w)
+            val maxCx = glassPreview.maxCenterPx(w)
+            val clamped = x.coerceIn(minCx - w * 0.08f, maxCx + w * 0.08f)
+            if (clamped != x &&
+                ((clamped < x && previewLensVelocityPx > 0f) ||
+                    (clamped > x && previewLensVelocityPx < 0f))) {
+                previewLensVelocityPx = 0f
+            }
+            x = clamped
+            glassPreview.lensFraction = glassPreview.centerToFraction(x, w)
+            glassPreview.stretch = 1f +
+                (kotlin.math.abs(previewLensVelocityPx) /
+                    w.coerceAtLeast(1f)).coerceIn(0f, 0.22f)
+            glassPreview.pressScale += (1.14f - glassPreview.pressScale) *
+                (1f - kotlin.math.exp(-18f * dt))
+            previewVelocityPx *= kotlin.math.exp(-7f * dt)
+            glassPreviewCanvas.invalidate()
+            Choreographer.getInstance().postFrameCallback(callback)
         }
-        glassPreview.lensFraction = glassPreview.centerToFraction(cx, w)
+        previewChaseCallback = callback
+        Choreographer.getInstance().postFrameCallback(callback)
+    }
+
+    private fun cancelPreviewChase() {
+        previewChaseCallback?.let {
+            Choreographer.getInstance().removeFrameCallback(it)
+        }
+        previewChaseCallback = null
     }
 
     /** 松手弹簧吸附：目标=位置+速度投影最近的六段中心，参数读设置。 */
@@ -524,11 +580,13 @@ class SettingsPageController(
         val minCx = glassPreview.minCenterPx(w)
         val maxCx = glassPreview.maxCenterPx(w)
         val span = (maxCx - minCx).coerceAtLeast(1f)
-        val projected = glassPreview.lensCenterPx(w) + previewVelocityPx * 0.12f
+        val projected = previewTargetCx + previewVelocityPx *
+            LiquidGlassMath.inertiaProjectionSec(settings.glassInertia)
         val segFloat = ((projected - minCx) / span * 5f).coerceIn(0f, 5f)
         val targetCx = minCx + (segFloat.roundToInt() / 5f) * span
         var x = glassPreview.lensCenterPx(w)
-        var velocity = previewVelocityPx
+        var velocity = LiquidGlassMath.inertiaVelocity(
+            previewLensVelocityPx, settings.glassInertia)
         var stretch = glassPreview.stretch
         var stretchVelocity = 0f
         var press = glassPreview.pressScale
@@ -542,13 +600,17 @@ class SettingsPageController(
             lastNanos = frameNanos
             LiquidGlassMath.springStep(
                 x, velocity, targetCx,
-                settings.glassSpringStiffness, settings.glassSpringDamping,
+                settings.glassSpringStiffness,
+                LiquidGlassMath.inertiaDampingRatio(
+                    settings.glassSpringDamping, settings.glassInertia),
                 dt, previewSpringOut
             )
             x = previewSpringOut[0]; velocity = previewSpringOut[1]
             LiquidGlassMath.springStep(
                 stretch, stretchVelocity, 1f,
-                settings.glassSpringStiffness, settings.glassSpringDamping,
+                settings.glassSpringStiffness,
+                LiquidGlassMath.inertiaDampingRatio(
+                    settings.glassSpringDamping, settings.glassInertia),
                 dt, previewSpringOut
             )
             stretch = previewSpringOut[0]; stretchVelocity = previewSpringOut[1]
@@ -581,6 +643,7 @@ class SettingsPageController(
     }
 
     private fun cancelPreviewSpring() {
+        cancelPreviewChase()
         previewSpringCallback?.let {
             Choreographer.getInstance().removeFrameCallback(it)
         }
@@ -633,7 +696,8 @@ class SettingsPageController(
                 String.format(Locale.US, "%.1f×", settings.glassRimStrength) +
                 " · 放大 " + String.format(Locale.US, "%.2f×", settings.glassMagnify) +
                 " · 弹簧 ${settings.glassSpringStiffness.roundToInt()}/" +
-                String.format(Locale.US, "%.2f", settings.glassSpringDamping)
+                String.format(Locale.US, "%.2f", settings.glassSpringDamping) +
+                " · 惯性 ${(settings.glassInertia * 100).roundToInt()}%"
             else -> "完整档示意：折射 " +
                 String.format(Locale.US, "%.1f", settings.glassRefractionDp) +
                 "dp · 边缘带 ${settings.glassEdgeBandDp.roundToInt()}dp · 模糊 " +
@@ -644,6 +708,7 @@ class SettingsPageController(
                 " · 放大 " + String.format(Locale.US, "%.2f×", settings.glassMagnify) +
                 " · 弹簧 ${settings.glassSpringStiffness.roundToInt()}/" +
                 String.format(Locale.US, "%.2f", settings.glassSpringDamping) +
+                " · 惯性 ${(settings.glassInertia * 100).roundToInt()}%" +
                 "（条纹弯折为参数示意，非真实背景折射）"
         }
     }
@@ -760,6 +825,11 @@ class SettingsPageController(
             AppSettings.update { it.copy(glassSpringDamping = 0.35f + p / 100f) }
             playSpringPreview()
         }
+        bindSlider(
+            R.id.seekGlassInertia, R.id.tvGlassInertiaValue,
+            toProgress = { (it.glassInertia * 100).roundToInt() },
+            format = { "${(it.glassInertia * 100).roundToInt()}%" }
+        ) { p -> AppSettings.update { it.copy(glassInertia = p / 100f) } }
         // 悬浮窗外观
         bindSlider(
             R.id.seekBallSize, R.id.tvBallSizeValue,
