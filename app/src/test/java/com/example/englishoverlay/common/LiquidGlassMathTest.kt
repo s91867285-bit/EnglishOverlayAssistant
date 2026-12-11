@@ -241,4 +241,17 @@ class LiquidGlassMathTest {
         assertTrue(!LiquidGlassMath.releaseInside(-80f, 30f, 600f, 60f, 56f, 44f))
         assertTrue(!LiquidGlassMath.releaseInside(300f, 140f, 600f, 60f, 56f, 44f))
     }
+
+    @Test
+    fun lensCornerRadius_arcFraction() {
+        // 默认 55%：短边一半的 55%，不再全圆
+        assertEquals(27.5f, LiquidGlassMath.lensCornerRadius(200f, 100f, 0.55f), 0.001f)
+        // 100% 全圆、10% 小圆角、越界钳制、零尺寸为 0
+        assertEquals(50f, LiquidGlassMath.lensCornerRadius(200f, 100f, 1f), 0.001f)
+        assertEquals(5f, LiquidGlassMath.lensCornerRadius(200f, 100f, 0.10f), 0.001f)
+        assertEquals(50f, LiquidGlassMath.lensCornerRadius(200f, 100f, 9f), 0.001f)
+        assertEquals(0f, LiquidGlassMath.lensCornerRadius(0f, 100f, 0.55f), 0.001f)
+        // 窄透镜以宽为短边
+        assertEquals(22f, LiquidGlassMath.lensCornerRadius(80f, 200f, 0.55f), 0.001f)
+    }
 }

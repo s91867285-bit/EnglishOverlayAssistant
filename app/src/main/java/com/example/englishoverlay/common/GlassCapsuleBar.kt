@@ -522,6 +522,10 @@ class GlassCapsuleBar @JvmOverloads constructor(
         colorFilter = PorterDuffColorFilter(0xB8FFFFFF.toInt(), PorterDuff.Mode.SRC_IN)
     }
     private val selectedTintPaint = Paint()
+    /** V8.5 双层裁切挖空画笔：透镜内先擦除底层副本，只留点亮层，杜绝重影。 */
+    private val lensClearPaint = Paint().apply {
+        xfermode = android.graphics.PorterDuffXfermode(PorterDuff.Mode.CLEAR)
+    }
     private var selectedTintColor = 0
     private val capsuleRect = RectF()
     private val segRect = RectF()
@@ -1131,6 +1135,11 @@ class GlassCapsuleBar @JvmOverloads constructor(
         return true
     }
 
+    /** V8.5 当前透镜圆角半径（滑块圆弧度设置，默认 0.55 不再全圆）。 */
+    private fun lensCornerRadius(): Float = LiquidGlassMath.lensCornerRadius(
+        lensRect.width(), lensRect.height(), AppSettings.current.glassLensCorner
+    )
+
     override fun onDraw(canvas: Canvas) {
         val savedCount = canvas.saveCount
         runCatching { onDrawInternal(canvas) }.onFailure { e ->
@@ -1219,8 +1228,9 @@ class GlassCapsuleBar @JvmOverloads constructor(
                 lensRect.left - spread, lensRect.top - spread + dpF(2f + 4f * lift),
                 lensRect.right + spread, lensRect.bottom + spread + dpF(2f + 4f * lift)
             )
+            val lensCorner = lensCornerRadius()
             canvas.drawRoundRect(
-                shadowRect, shadowRect.height() / 2f, shadowRect.height() / 2f,
+                shadowRect, lensCorner + spread, lensCorner + spread,
                 lensShadowPaint)
             lensShadowPaint.alpha = (40 + 40 * lift).toInt()
             shadowRect.set(
@@ -1230,10 +1240,10 @@ class GlassCapsuleBar @JvmOverloads constructor(
                 lensRect.bottom + spread / 2f + dpF(1f + 2f * lift)
             )
             canvas.drawRoundRect(
-                shadowRect, shadowRect.height() / 2f, shadowRect.height() / 2f,
+                shadowRect, lensCorner + spread / 2f, lensCorner + spread / 2f,
                 lensShadowPaint)
             drawGlassSurface(
-                canvas, lensRect, lensRect.height() / 2f, a,
+                canvas, lensRect, lensCorner, a,
                 isLens = true, settings, tierToUse, backdrop
             )
         }
@@ -1289,10 +1299,18 @@ class GlassCapsuleBar @JvmOverloads constructor(
         baseTintPaint.colorFilter = if (persistentSelection) {
             PorterDuffColorFilter(0xB8FFFFFF.toInt(), PorterDuff.Mode.SRC_IN)
         } else null
+        // V8.5 子内容先合成到独立图层：透镜内挖空底层副本再画点亮层。
+        // 旧版底层整幅保留、点亮层放大叠加，同一图标文字出现两份
+        // 错位重影（透镜越大越明显）；挖空后透镜内只有一份放大内容，
+        // 与底层同位置同尺寸、仅中心放大提亮，边缘连续不跳动。
+        val compositeLayer = canvas.saveLayer(null, null)
         val baseLayer = canvas.saveLayer(null, baseTintPaint)
         super.dispatchDraw(canvas)
         canvas.restoreToCount(baseLayer)
-        if (!computeLensRect()) return
+        if (!computeLensRect()) {
+            canvas.restoreToCount(compositeLayer)
+            return
+        }
         if (persistentSelection) {
             val accent = accentColor ?: settings.accentColor
             if (accent != selectedTintColor) {
@@ -1308,17 +1326,25 @@ class GlassCapsuleBar @JvmOverloads constructor(
         }
         selectedTintPaint.alpha =
             (lensAlpha.coerceIn(0f, 1f) * 255f).toInt().coerceIn(0, 255)
-        val corner = lensRect.height() / 2f
+        val corner = lensCornerRadius()
         lensClipPath.reset()
         lensClipPath.addRoundRect(lensRect, corner, corner, Path.Direction.CW)
         val saved = canvas.save()
         canvas.clipPath(lensClipPath)
-        val iconScale = settings.glassMagnify * pressScale
-        canvas.scale(iconScale, iconScale, lensCenterX, height / 2f)
+        // 挖空透镜内底层（alpha 随透镜淡入淡出平滑过渡，不留洞）
+        lensClearPaint.alpha =
+            (lensAlpha.coerceIn(0f, 1f) * 255f).toInt().coerceIn(0, 255)
+        canvas.drawRect(lensRect, lensClearPaint)
+        // 放大只取中心放大倍率：按下抬起已缩放透镜矩形本身，
+        // 旧版再乘 pressScale 使内容二次放大、与底层错位更重。
+        // 锚点=透镜中心，内容绕中心连续放大不漂移。
+        val iconScale = settings.glassMagnify
+        canvas.scale(iconScale, iconScale, lensRect.centerX(), lensRect.centerY())
         val selectedLayer = canvas.saveLayer(null, selectedTintPaint)
         super.dispatchDraw(canvas)
         canvas.restoreToCount(selectedLayer)
         canvas.restoreToCount(saved)
+        canvas.restoreToCount(compositeLayer)
     }
 
     // ---------------- 动效状态机（V4.4 真跟手） ----------------

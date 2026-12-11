@@ -1204,6 +1204,11 @@ class SettingsPageController(
             toProgress = { ((it.glassLensSize - 0.70f) * 100).roundToInt() },
             format = { "${(it.glassLensSize * 100).roundToInt()}%" }
         ) { p -> AppSettings.update { it.copy(glassLensSize = 0.70f + p / 100f) } }
+        bindSlider(
+            R.id.seekGlassLensCorner, R.id.tvGlassLensCornerValue,
+            toProgress = { ((it.glassLensCorner - 0.10f) * 100).roundToInt() },
+            format = { "${(it.glassLensCorner * 100).roundToInt()}%" }
+        ) { p -> AppSettings.update { it.copy(glassLensCorner = 0.10f + p / 100f) } }
         // 悬浮窗外观
         bindSlider(
             R.id.seekBallSize, R.id.tvBallSizeValue,
@@ -1609,7 +1614,8 @@ class SettingsPageController(
                 lensCx + lensW / 2f, h / 2f + lensH / 2f
             )
             val trackRadius = trackH / 2f
-            val lensRadius = lensH / 2f
+            val lensRadius = com.example.englishoverlay.common.LiquidGlassMath
+                .lensCornerRadius(lensW, lensH, settings.glassLensCorner)
 
             when (effectiveMode) {
                 3 -> {

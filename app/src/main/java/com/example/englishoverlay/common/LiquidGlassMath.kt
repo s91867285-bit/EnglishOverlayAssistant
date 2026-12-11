@@ -280,6 +280,17 @@ object LiquidGlassMath {
         }
     }
 
+    /**
+     * V8.5 滑块圆弧度：透镜圆角半径 = 短边一半 × 圆弧度
+     * （0.10 小圆角 … 1.0 全圆/胶囊端）。旧版恒取高/2，
+     * 透镜放大溢出时变成大圆球；默认 0.55 收敛为圆角矩形，
+     * 与 LiquidTab 适中圆弧观感一致。纯函数供单测。
+     */
+    fun lensCornerRadius(width: Float, height: Float, arcFraction: Float): Float {
+        if (width <= 0f || height <= 0f) return 0f
+        return min(width, height) / 2f * arcFraction.coerceIn(0.10f, 1.0f)
+    }
+
     /** 连续慢帧达到阈值应自动降档（调用方负责计数与提示一次）。 */
     fun shouldAutoDowngrade(consecutiveSlowFrames: Int): Boolean =
         consecutiveSlowFrames >= LiquidGlassTuning.SLOW_FRAME_LIMIT

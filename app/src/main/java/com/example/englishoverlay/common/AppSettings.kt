@@ -74,8 +74,10 @@ data class Settings(
     val glassSpringDamping: Float = 0.72f,
     /** 滑块松手惯性倍率（0–1.5，默认 0.45；影响投影选段、初速度与过冲）。 */
     val glassInertia: Float = 0.45f,
-    /** V8.1 滑块（透镜）大小倍率（0.70–1.30，默认 1.0；宽高同步缩放）。 */
-    val glassLensSize: Float = 1.0f
+    /** V8.1 滑块（透镜）大小倍率（0.70–1.80，默认 1.0；宽高同步缩放）。 */
+    val glassLensSize: Float = 1.0f,
+    /** V8.5 滑块圆弧度（0.10–1.00，默认 0.55；1.0=全圆，越小越方）。 */
+    val glassLensCorner: Float = 0.55f
 ) {
     /** 钳制全部字段到合法范围；颜色强制不透明。 */
     fun sanitized(): Settings = copy(
@@ -103,7 +105,8 @@ data class Settings(
         glassSpringStiffness = glassSpringStiffness.coerceIn(120f, 700f),
         glassSpringDamping = glassSpringDamping.coerceIn(0.35f, 1.0f),
         glassInertia = glassInertia.coerceIn(0f, 1.5f),
-        glassLensSize = glassLensSize.coerceIn(0.70f, 1.80f)
+        glassLensSize = glassLensSize.coerceIn(0.70f, 1.80f),
+        glassLensCorner = glassLensCorner.coerceIn(0.10f, 1.0f)
     )
 
     /** 悬浮窗实际生效的强调色：跟随时取应用色，否则取独立色。 */
@@ -201,7 +204,8 @@ object AppSettings {
             glassSpringStiffness = d.glassSpringStiffness,
             glassSpringDamping = d.glassSpringDamping,
             glassInertia = d.glassInertia,
-            glassLensSize = d.glassLensSize
+            glassLensSize = d.glassLensSize,
+            glassLensCorner = d.glassLensCorner
         )
     }
 
@@ -238,7 +242,8 @@ object AppSettings {
             glassSpringStiffness = p.getFloat(KEY_GLASS_STIFFNESS, d.glassSpringStiffness),
             glassSpringDamping = p.getFloat(KEY_GLASS_DAMPING, d.glassSpringDamping),
             glassInertia = p.getFloat(KEY_GLASS_INERTIA, d.glassInertia),
-            glassLensSize = p.getFloat(KEY_GLASS_LENS_SIZE, d.glassLensSize)
+            glassLensSize = p.getFloat(KEY_GLASS_LENS_SIZE, d.glassLensSize),
+            glassLensCorner = p.getFloat(KEY_GLASS_LENS_CORNER, d.glassLensCorner)
         )
     }
 
@@ -275,6 +280,7 @@ object AppSettings {
             .putFloat(KEY_GLASS_DAMPING, s.glassSpringDamping)
             .putFloat(KEY_GLASS_INERTIA, s.glassInertia)
             .putFloat(KEY_GLASS_LENS_SIZE, s.glassLensSize)
+            .putFloat(KEY_GLASS_LENS_CORNER, s.glassLensCorner)
             .apply()
     }
 
@@ -309,4 +315,5 @@ object AppSettings {
     private const val KEY_GLASS_DAMPING = "glass_spring_damping"
     private const val KEY_GLASS_INERTIA = "glass_inertia"
     private const val KEY_GLASS_LENS_SIZE = "glass_lens_size"
+    private const val KEY_GLASS_LENS_CORNER = "glass_lens_corner"
 }
