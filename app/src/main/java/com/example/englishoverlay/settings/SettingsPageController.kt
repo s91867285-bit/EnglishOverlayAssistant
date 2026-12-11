@@ -103,6 +103,13 @@ class SettingsPageController(
     private var accentDots: List<PresetDot> = emptyList()
     private var overlayDots: List<PresetDot> = emptyList()
 
+    /** 配色方案行：整行可点一键应用，描边表当前方案。 */
+    private class SchemeRow(
+        val container: LinearLayout,
+        val scheme: com.example.englishoverlay.common.ColorScheme
+    )
+    private var schemeRows: List<SchemeRow> = emptyList()
+
     private val seekAccentHue: SeekBar = root.findViewById(R.id.seekAccentHue)
     private val tvAccentHex: TextView = root.findViewById(R.id.tvAccentHex)
     private val llOverlayPresets: LinearLayout = root.findViewById(R.id.llOverlayPresets)
@@ -136,6 +143,7 @@ class SettingsPageController(
         if (settingsScroll != null) glassScrollBar?.attachTo(settingsScroll)
         setupGlassPreview()
         setupAccentPresets()
+        setupColorSchemes()
         setupHueSlider()
         setupOverlayPresets()
         setupHexInputs()
@@ -190,12 +198,122 @@ class SettingsPageController(
         }
     }
 
+    /** V7.7 配色方案：一键主色→应用主题、辅色→悬浮窗强调（关跟随）。 */
+    private fun setupColorSchemes() {
+        val container = root.findViewById<LinearLayout>(R.id.llColorSchemes) ?: return
+        val density = activity.resources.displayMetrics.density
+        fun dp(v: Float) = (v * density).toInt()
+        schemeRows = ThemeAccent.COLOR_SCHEMES.map { scheme ->
+            val row = LinearLayout(activity).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(8f) }
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(14f), dp(12f), dp(14f), dp(12f))
+                tag = ThemeAccent.TAG_SKIP
+                isClickable = true
+                isFocusable = true
+                contentDescription = "配色方案 ${scheme.name}"
+                setOnClickListener {
+                    haptic(this)
+                    val old = AppSettings.current.accentColor
+                    AppSettings.update {
+                        it.copy(
+                            accentColor = scheme.appAccent,
+                            overlayAccentColor = scheme.overlayAccent,
+                            overlayFollowApp = false
+                        )
+                    }
+                    if (old != scheme.appAccent) onAccentChanged(scheme.appAccent)
+                    toast("已应用配色方案：${scheme.name}")
+                }
+            }
+            val texts = LinearLayout(activity).apply {
+                layoutParams = LinearLayout.LayoutParams(0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                orientation = LinearLayout.VERTICAL
+            }
+            texts.addView(TextView(activity).apply {
+                text = scheme.name
+                textSize = 15f
+                setTextColor(ContextCompat.getColor(activity, R.color.text_1))
+            })
+            texts.addView(TextView(activity).apply {
+                text = scheme.description
+                textSize = 12f
+                setTextColor(ContextCompat.getColor(activity, R.color.text_2))
+            })
+            row.addView(texts)
+            // 色带：方案全部色小圆点横排
+            val strip = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            for (color in scheme.colors) {
+                strip.addView(View(activity).apply {
+                    layoutParams = LinearLayout.LayoutParams(dp(20f), dp(20f))
+                        .apply { marginStart = dp(4f) }
+                    background = GradientDrawable().apply {
+                        shape = GradientDrawable.OVAL
+                        setColor(color)
+                        setStroke(dp(1f).coerceAtLeast(1),
+                            ContextCompat.getColor(activity, R.color.outline_strong))
+                    }
+                })
+            }
+            row.addView(strip)
+            container.addView(row)
+            SchemeRow(row, scheme)
+        }
+        refreshSchemeRows(AppSettings.current)
+    }
+
+    private fun refreshSchemeRows(settings: Settings) {
+        val density = activity.resources.displayMetrics.density
+        for (row in schemeRows) {
+            val selected = !settings.overlayFollowApp &&
+                settings.accentColor == row.scheme.appAccent &&
+                settings.overlayAccentColor == row.scheme.overlayAccent
+            row.container.background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = 14f * density
+                setColor(ContextCompat.getColor(activity, R.color.surface_2))
+                setStroke(
+                    ((if (selected) 2f else 1f) * density).toInt().coerceAtLeast(1),
+                    if (selected) row.scheme.appAccent
+                    else ContextCompat.getColor(activity, R.color.outline)
+                )
+            }
+            row.container.isSelected = selected
+            row.container.contentDescription =
+                if (selected) "配色方案 ${row.scheme.name}，已应用"
+                else "配色方案 ${row.scheme.name}"
+        }
+    }
+
     private fun buildPresetDots(
         container: LinearLayout,
         onPick: (com.example.englishoverlay.common.AccentPreset) -> Unit
     ): List<PresetDot> {
         val density = activity.resources.displayMetrics.density
-        return ThemeAccent.PRESETS.map { preset ->
+        // V7.7 预设扩充到 28 色：容器改纵向，每行 7 个换行排布。
+        container.orientation = LinearLayout.VERTICAL
+        var row: LinearLayout? = null
+        return ThemeAccent.PRESETS.mapIndexed { index, preset ->
+            if (index % 7 == 0) {
+                row = LinearLayout(activity).apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    )
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                container.addView(row)
+            }
+            val currentRow = row!!
             val cell = FrameLayout(activity).apply {
                 layoutParams = LinearLayout.LayoutParams(
                     0, (44f * density).toInt(), 1f
@@ -230,7 +348,7 @@ class SettingsPageController(
             }
             cell.addView(ring)
             cell.addView(inner)
-            container.addView(cell)
+            currentRow.addView(cell)
             PresetDot(cell, ring, preset.color, preset.name)
         }
     }
@@ -1083,6 +1201,7 @@ class SettingsPageController(
                 enabled = !settings.overlayFollowApp
             )
             llOverlayPresets.alpha = if (settings.overlayFollowApp) 0.35f else 1f
+            refreshSchemeRows(settings)
             // 色值输入框回填当前色（正在编辑时不打扰）；跟随时悬浮窗色值禁用。
             if (!etAccentHex.hasFocus()) {
                 val text = hexText(settings.accentColor)

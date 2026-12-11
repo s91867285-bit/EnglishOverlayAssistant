@@ -1131,6 +1131,30 @@
                 android:gravity="center_vertical"
                 android:orientation="horizontal" />
 
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="18dp"
+                android:text="配色方案"
+                android:textColor="@color/text_1"
+                android:textSize="16sp" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:lineSpacingMultiplier="1.35"
+                android:text="一键应用主色到应用主题、辅色到悬浮窗强调（自动关闭跟随）"
+                android:textColor="@color/text_2"
+                android:textSize="13sp" />
+
+            <LinearLayout
+                android:id="@+id/llColorSchemes"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:orientation="vertical" />
+
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"

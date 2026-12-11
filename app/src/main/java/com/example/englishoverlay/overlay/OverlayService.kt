@@ -214,6 +214,23 @@ class OverlayService : Service() {
     private var panelFlingVy = 0f
     private var panelFlingActive = false
 
+    // ---- V7.7 面板弹性尺寸动效 ----
+    // 内容长短/模式切换导致宽高变化时，窗口尺寸用弹簧从旧值滑向新值
+    // （轻微过冲、速度形变、高光边随速度增亮），不跳变；动画中内容
+    // 再变只改目标、保留速度接续。静止零动画，移除动画直接落定。
+    private var panelSizeAnimRunning = false
+    private var panelSizeAnimLastNanos = 0L
+    private var panelAnimW = 0f
+    private var panelAnimH = 0f
+    private var panelAnimTargetW = 0f
+    private var panelAnimTargetH = 0f
+    private var panelAnimVelW = 0f
+    private var panelAnimVelH = 0f
+    /** 展开/收起缩放动画期间抑制尺寸弹簧，避免双动画打架。 */
+    private var panelSizeAnimSuppressUntilMs = 0L
+    private val panelSizeAnimCallback =
+        Choreographer.FrameCallback { t -> onPanelSizeAnimFrame(t) }
+
     /** 记忆 session 的串行操作链（开始/结束/保存排队执行，避免竞态）。 */
     private var memoryJob: Job? = null
     private var closing = false
@@ -607,8 +624,15 @@ class OverlayService : Service() {
         // 整面板非按钮区可拖动（内容区长内容时纵向内滚、横向/不可滚时拖面板）。
         attachPanelDrag(view, params)
         // 面板高度随内容变化时同步 OCR 排除矩形（用实际尺寸）。
-        view.addOnLayoutChangeListener { _: View, _: Int, top: Int, _: Int, bottom: Int, _: Int, oldTop: Int, _: Int, oldBottom: Int ->
-            if (isPanelVisible && (bottom - top) != (oldBottom - oldTop)) publishPanelRect()
+        view.addOnLayoutChangeListener { _: View, left: Int, top: Int, right: Int, bottom: Int, oldLeft: Int, oldTop: Int, oldRight: Int, oldBottom: Int ->
+            val newH = bottom - top
+            val oldH = oldBottom - oldTop
+            val newW = right - left
+            val oldW = oldRight - oldLeft
+            if (isPanelVisible && (newH != oldH || newW != oldW)) {
+                onPanelSizeChanged(oldW, oldH, newW, newH)
+                publishPanelRect()
+            }
         }
         view.visibility = View.GONE
         panelView = view
@@ -836,7 +860,21 @@ class OverlayService : Service() {
     private fun applyPanelWindow(settings: SettingsData) {
         val panel = panelView ?: return
         val params = panelParams ?: return
-        params.width = panelWidth()
+        val targetW = panelWidth()
+        if (isPanelVisible && panel.width > 0 && targetW != panel.width &&
+            !reducedMotion()
+        ) {
+            // V7.7 宽度变化走弹性尺寸弹簧，不跳变（高度目标保持当前）。
+            startPanelSizeAnim(
+                fromW = panel.width.toFloat(), fromH = panel.height.toFloat(),
+                targetW = targetW.toFloat(),
+                targetH = if (panelSizeAnimRunning) panelAnimTargetH
+                else panel.height.toFloat()
+            )
+            params.width = panelAnimW.toInt().coerceAtLeast(1)
+        } else {
+            params.width = targetW
+        }
         params.x = params.x.coerceIn(0, (screenWidth() - params.width).coerceAtLeast(0))
         params.y = params.y.coerceIn(0, (screenHeight() - dp(160)).coerceAtLeast(0))
         applyBlurBehind(params, settings)
@@ -1857,6 +1895,8 @@ class OverlayService : Service() {
         if (isPanelVisible) return
         panelGeneration++
         hiddenForCapture = false
+        cancelPanelSizeAnim()
+        panelSizeAnimSuppressUntilMs = SystemClock.elapsedRealtime() + 450L
         isPanelVisible = true
         refreshKeepScreenOn()
         // 球即将隐藏：停旋转环无限动画；面板骨架/均衡器按当前状态恢复。
@@ -1988,6 +2028,8 @@ class OverlayService : Service() {
         // 收起一开始就置不可见：收起动画期间点球能立即重新展开，
         // 不被「面板还算可见」吞掉点击；实时识别/排除矩形同步停。
         isPanelVisible = false
+        cancelPanelSizeAnim()
+        panelSizeAnimSuppressUntilMs = SystemClock.elapsedRealtime() + 450L
         refreshKeepScreenOn()
         AppState.panelRectNorm = null
         val generation = ++panelGeneration
@@ -2641,6 +2683,156 @@ class OverlayService : Service() {
             return
         }
         Choreographer.getInstance().postFrameCallback(panelDragFxCallback)
+    }
+
+    // ---------------- V7.7 面板弹性尺寸动效 ----------------
+
+    /**
+     * 布局尺寸变化入口：内容长短/模式切换/排版变化触发。
+     * 动画中再次变化时以实测期望高为新目标、保留速度接续打断。
+     */
+    private fun onPanelSizeChanged(oldW: Int, oldH: Int, newW: Int, newH: Int) {
+        if (!isPanelVisible || reducedMotion()) return
+        if (SystemClock.elapsedRealtime() < panelSizeAnimSuppressUntilMs) return
+        val panel = panelView ?: return
+        if (oldH <= 0 || newH <= 0) return
+        if (panelSizeAnimRunning) {
+            // 窗口高被动画钳制，实测期望高才是内容真实目标。
+            val desiredH = measurePanelDesiredHeight()
+            if (desiredH > 0 && abs(desiredH - panelAnimTargetH) > dp(2)) {
+                panelAnimTargetH = desiredH.toFloat()
+            }
+            return
+        }
+        if (abs(newH - oldH) <= dp(2) && abs(newW - oldW) <= dp(2)) return
+        startPanelSizeAnim(
+            fromW = oldW.toFloat(), fromH = oldH.toFloat(),
+            targetW = newW.toFloat(), targetH = newH.toFloat()
+        )
+        // 立刻把窗口拉回旧尺寸，下一帧起弹簧滑向新尺寸，消除跳变。
+        panelParams?.let { pp ->
+            pp.width = oldW.coerceAtLeast(1)
+            pp.height = oldH.coerceAtLeast(1)
+            safeUpdateLayout(panel, pp)
+        }
+    }
+
+    private fun measurePanelDesiredHeight(): Int {
+        val panel = panelView ?: return 0
+        val w = panelParams?.width?.takeIf { it > 0 } ?: panelWidth()
+        return runCatching {
+            panel.measure(
+                View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+            )
+            panel.measuredHeight
+        }.getOrDefault(0)
+    }
+
+    private fun startPanelSizeAnim(
+        fromW: Float, fromH: Float, targetW: Float, targetH: Float
+    ) {
+        if (!panelSizeAnimRunning) {
+            panelAnimW = fromW; panelAnimH = fromH
+            panelAnimVelW = 0f; panelAnimVelH = 0f
+            panelSizeAnimRunning = true
+            panelSizeAnimLastNanos = 0L
+            panelView?.let {
+                HighRefresh.requestSurfaceFrameRate(it, HighRefresh.targetFps(this))
+            }
+            Choreographer.getInstance().postFrameCallback(panelSizeAnimCallback)
+        }
+        panelAnimTargetW = targetW
+        panelAnimTargetH = targetH
+    }
+
+    private fun cancelPanelSizeAnim() {
+        if (!panelSizeAnimRunning) return
+        panelSizeAnimRunning = false
+        Choreographer.getInstance().removeFrameCallback(panelSizeAnimCallback)
+        panelParams?.let { pp ->
+            pp.width = panelWidth()
+            pp.height = WindowManager.LayoutParams.WRAP_CONTENT
+            panelView?.let { safeUpdateLayout(it, pp) }
+        }
+        if (!panelDragFxRunning) {
+            (panelView as? GlassPanelLayout)?.setGlassFx(0f, 0f)
+        }
+    }
+
+    private fun onPanelSizeAnimFrame(frameTimeNanos: Long) {
+        if (!panelSizeAnimRunning) return
+        val panel = panelView
+        val params = panelParams
+        if (panel == null || params == null || !isPanelVisible) {
+            panelSizeAnimRunning = false
+            return
+        }
+        val dt = if (panelSizeAnimLastNanos == 0L) {
+            1f / HighRefresh.targetFps(this).coerceAtLeast(30f)
+        } else {
+            ((frameTimeNanos - panelSizeAnimLastNanos) / 1_000_000_000f)
+                .coerceIn(0.001f, 0.05f)
+        }
+        panelSizeAnimLastNanos = frameTimeNanos
+        // 刚度/阻尼读玻璃设置；阻尼上限 0.85 保轻微过冲的液态感。
+        val stiffness = currentSettings.glassSpringStiffness
+        val damping = LiquidGlassMath.dampingCoefficient(
+            stiffness, currentSettings.glassSpringDamping.coerceAtMost(0.85f))
+        fun spring(cur: Float, target: Float, vel: Float): Pair<Float, Float> {
+            val v = vel + (stiffness * (target - cur) - damping * vel) * dt
+            return Pair(cur + v * dt, v)
+        }
+        spring(panelAnimW, panelAnimTargetW, panelAnimVelW)
+            .let { panelAnimW = it.first; panelAnimVelW = it.second }
+        spring(panelAnimH, panelAnimTargetH, panelAnimVelH)
+            .let { panelAnimH = it.first; panelAnimVelH = it.second }
+        val maxW = (screenWidth() - dp(8)).coerceAtLeast(dp(120)).toFloat()
+        val maxH = (screenHeight() - dp(24)).coerceAtLeast(dp(120)).toFloat()
+        panelAnimW = panelAnimW.coerceIn(dp(120).toFloat(), maxW)
+        panelAnimH = panelAnimH.coerceIn(dp(80).toFloat(), maxH)
+        params.width = panelAnimW.toInt().coerceAtLeast(1)
+        params.height = panelAnimH.toInt().coerceAtLeast(1)
+        params.x = params.x.coerceIn(
+            0, (screenWidth() - params.width).coerceAtLeast(0))
+        params.y = params.y.coerceIn(
+            0, (screenHeight() - params.height).coerceAtLeast(0))
+        safeUpdateLayout(panel, params)
+        publishPanelRect()
+        // 速度形变 + 高光边跟随：纵向速度拉伸、横向体积补偿，
+        // 拖动动效运行时不抢 scale（拖动优先）。
+        if (!panelDragFxRunning) {
+            val stretchY = (panelAnimVelH / 14000f).coerceIn(-0.025f, 0.025f)
+            val stretchX = (panelAnimVelW / 14000f).coerceIn(-0.025f, 0.025f)
+            panel.pivotX = panel.width / 2f
+            panel.pivotY = 0f
+            panel.scaleY = 1f + stretchY - stretchX * 0.45f
+            panel.scaleX = 1f + stretchX - stretchY * 0.45f
+            val speed = kotlin.math.hypot(panelAnimVelW, panelAnimVelH)
+            (panel as? GlassPanelLayout)?.setGlassFx(
+                (panelAnimVelW * 0.01f).coerceIn(-dp(24).toFloat(), dp(24).toFloat()),
+                (speed / 2200f).coerceIn(0f, 0.8f)
+            )
+        }
+        val settled = abs(panelAnimW - panelAnimTargetW) < 0.6f &&
+            abs(panelAnimH - panelAnimTargetH) < 0.6f &&
+            abs(panelAnimVelW) < 8f && abs(panelAnimVelH) < 8f
+        if (settled) {
+            panelSizeAnimRunning = false
+            params.width = panelAnimTargetW.toInt().coerceAtLeast(1)
+            params.height = WindowManager.LayoutParams.WRAP_CONTENT
+            safeUpdateLayout(panel, params)
+            publishPanelRect()
+            if (!panelDragFxRunning) {
+                panel.scaleX = 1f; panel.scaleY = 1f
+                (panel as? GlassPanelLayout)?.setGlassFx(0f, 0f)
+                if (capsuleBar?.isTouchingOrAnimating != true) {
+                    HighRefresh.clearSurfaceFrameRate(panel)
+                }
+            }
+            return
+        }
+        Choreographer.getInstance().postFrameCallback(panelSizeAnimCallback)
     }
 
     private fun ringDrawable(color: Int, strokePx: Int): GradientDrawable =

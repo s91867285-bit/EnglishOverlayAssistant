@@ -47,6 +47,20 @@ data class AccentPalette(
 data class AccentPreset(val name: String, val color: Int)
 
 /**
+ * 一键配色方案（V7.7）：[colors] 为方案全部色（设置页色带展示），
+ * 一键应用时应用主题取 [appAccent]、悬浮窗独立强调取 [overlayAccent]
+ * （主色 + 辅色），并关闭悬浮窗跟随以便两色同时生效。
+ * 深色界面上过暗/过浅的原色只作色带与单色预设，方案落点选可读色。
+ */
+data class ColorScheme(
+    val name: String,
+    val description: String,
+    val colors: List<Int>,
+    val appAccent: Int,
+    val overlayAccent: Int
+)
+
+/**
  * 应用主题色引擎：运行时遍历视图树，把旧强调色（含派生色）全面换成新强调色，
  * 不重启、不重建 Activity，当前页与表单状态保留。
  *
@@ -88,7 +102,56 @@ object ThemeAccent {
         AccentPreset("紫罗兰", 0xFFA78BFA.toInt()),
         AccentPreset("琥珀橙", 0xFFFF9F43.toInt()),
         AccentPreset("青绿", 0xFF2DD4BF.toInt()),
-        AccentPreset("珊瑚红", 0xFFFF7A7A.toInt())
+        AccentPreset("珊瑚红", 0xFFFF7A7A.toInt()),
+        // V7.7 新增指定色
+        AccentPreset("蒂芙尼蓝", 0xFF81D8D0.toInt()),
+        AccentPreset("克莱因蓝", 0xFF002FA7.toInt()),
+        AccentPreset("经典蓝", 0xFF0F4C81.toInt()),
+        AccentPreset("活珊瑚", 0xFFFF6F61.toInt()),
+        AccentPreset("洋红", 0xFFBB2649.toInt()),
+        AccentPreset("蜜桃粉", 0xFFFFBE98.toInt()),
+        // V7.7 配色组合单色
+        AccentPreset("Nord深灰", 0xFF2E3440.toInt()),
+        AccentPreset("Nord冰蓝", 0xFF88C0D0.toInt()),
+        AccentPreset("Nord雾蓝", 0xFF81A1C1.toInt()),
+        AccentPreset("Nord苔绿", 0xFFA3BE8C.toInt()),
+        AccentPreset("Nord暖黄", 0xFFEBCB8B.toInt()),
+        AccentPreset("莫兰迪灰褐", 0xFFB8A99A.toInt()),
+        AccentPreset("莫兰迪奶咖", 0xFFC9B6A9.toInt()),
+        AccentPreset("莫兰迪灰绿", 0xFF9CAF9F.toInt()),
+        AccentPreset("莫兰迪灰蓝", 0xFF8F9BA8.toInt()),
+        AccentPreset("莫兰迪米白", 0xFFE3D9CF.toInt()),
+        AccentPreset("近白", 0xFFF5F5F5.toInt()),
+        AccentPreset("炭黑", 0xFF1A1A1A.toInt()),
+        AccentPreset("雾白", 0xFFF7F7F7.toInt()),
+        AccentPreset("浅灰", 0xFFE5E5E5.toInt())
+    )
+
+    /** V7.7 一键配色方案：主色落应用主题、辅色落悬浮窗强调。 */
+    val COLOR_SCHEMES: List<ColorScheme> = listOf(
+        ColorScheme(
+            "Nord 冷静风", "应用 Nord冰蓝 · 悬浮窗 Nord苔绿",
+            listOf(0xFF2E3440.toInt(), 0xFF88C0D0.toInt(), 0xFF81A1C1.toInt(),
+                0xFFA3BE8C.toInt(), 0xFFEBCB8B.toInt()),
+            appAccent = 0xFF88C0D0.toInt(), overlayAccent = 0xFFA3BE8C.toInt()
+        ),
+        ColorScheme(
+            "莫兰迪低饱和", "应用 莫兰迪奶咖 · 悬浮窗 莫兰迪灰绿",
+            listOf(0xFFB8A99A.toInt(), 0xFFC9B6A9.toInt(), 0xFF9CAF9F.toInt(),
+                0xFF8F9BA8.toInt(), 0xFFE3D9CF.toInt()),
+            appAccent = 0xFFC9B6A9.toInt(), overlayAccent = 0xFF9CAF9F.toInt()
+        ),
+        ColorScheme(
+            "蓝配橙", "应用 活珊瑚 · 悬浮窗 经典蓝",
+            listOf(0xFF0F4C81.toInt(), 0xFFFF6F61.toInt(), 0xFFF5F5F5.toInt()),
+            appAccent = 0xFFFF6F61.toInt(), overlayAccent = 0xFF0F4C81.toInt()
+        ),
+        ColorScheme(
+            "黑白灰加亮色", "应用 活珊瑚 · 悬浮窗 雾白",
+            listOf(0xFF1A1A1A.toInt(), 0xFFF7F7F7.toInt(), 0xFFE5E5E5.toInt(),
+                0xFFFF6F61.toInt()),
+            appAccent = 0xFFFF6F61.toInt(), overlayAccent = 0xFFF7F7F7.toInt()
+        )
     )
 
     /**
