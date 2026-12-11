@@ -244,7 +244,7 @@ class GlassSeekBar @JvmOverloads constructor(
         // 高光边：外白边 + 内主题色边
         paint.style = Paint.Style.STROKE
         paint.strokeWidth = dp(1.2f)
-        paint.color = 0x8CFFFFFF
+        paint.color = 0x8CFFFFFF.toInt()
         canvas.drawRoundRect(lensRect, lensRadius, lensRadius, paint)
         val innerRect = RectF(lensRect).apply { inset(dp(1.6f), dp(1.6f)) }
         paint.strokeWidth = dp(1f)
